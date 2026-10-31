@@ -23,7 +23,22 @@ GENERATED_SUBDIR = "modern"
 LEGACY_HOME = Path.home() / "Документы" / "WallGen"
 LEGACY_BACKUP = LEGACY_HOME / "background-backup.txt"
 
-ALL_STYLES = ("aurora", "deepfield", "copperdusk", "contour", "orbit", "gridhorizon")
+ALL_STYLES = (
+    "aurora",
+    "deepfield",
+    "orbit",
+    "gridhorizon",
+    "dune",
+    "rain",
+    "marble",
+    "mist",
+    "lattice",
+    "bokeh",
+    "ridge",
+    "ripple",
+    "mesh",
+    "strata",
+)
 MODES = ("modern", "classic")
 
 

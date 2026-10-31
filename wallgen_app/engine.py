@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat, PngImagePlugin
+from PIL import Image, ImageDraw, ImageFilter, ImageStat, PngImagePlugin
 
 TAU = 2.0 * math.pi
 COARSE_DIV = 8
@@ -376,7 +376,13 @@ def _bg_luts():
         "dusk": gradient(
             [(0.0, scale(BG, 0.38)), (0.55, mix(BG, ACCENT2, 0.06)), (1.0, mix(BG, ACCENT2, 0.12))]
         ),
-        "contour": gradient([(0.0, deep), (0.55, mix(BG, ACCENT, 0.10)), (1.0, scale(BG, 0.45))]),
+        "dune": gradient([(0.0, scale(BG, 0.74)), (0.5, mix(BG, ACCENT, 0.07)), (1.0, scale(BG, 0.40))]),
+        "marble": gradient([(0.0, scale(BG, 0.66)), (1.0, scale(BG, 0.44))]),
+        "mist": gradient(
+            [(0.0, scale(BG, 0.52)), (0.45, mix(BG, ACCENT2, 0.09)), (1.0, scale(BG, 0.48))]
+        ),
+        "ripple": gradient([(0.0, scale(BG, 0.58)), (0.5, mix(BG, ACCENT, 0.10)), (1.0, scale(BG, 0.42))]),
+        "strata": gradient([(0.0, scale(BG, 0.60)), (1.0, scale(BG, 0.42))]),
         "tunnel": gradient([(0.0, deep), (0.55, mix(BG, ACCENT, 0.07)), (1.0, scale(BG, 0.42))]),
         "sky": gradient(
             [(0.0, scale(BG, 0.42)), (0.65, mix(BG, ACCENT2, 0.14)), (1.0, mix(BG, ACCENT2, 0.24))]
@@ -396,14 +402,12 @@ def _accent_ramp():
 
 _BG = _bg_luts()
 _AURORA = gradient(_accent_ramp(), 128)
-CONTOUR_LINE = mix(ACCENT, TEXT, 0.18)
-CONTOUR_GLOW = mix(ACCENT, BG, 0.30)
 
 
 def apply_palette(tokens: dict) -> None:
     """Переключает акцент движка на выбранный вариант палитры."""
     global BG, SURFACE, LINE, TEXT, MUTED, ACCENT, ACCENT2, WARN, LINK
-    global _BG, _AURORA, CONTOUR_LINE, CONTOUR_GLOW
+    global _BG, _AURORA
 
     def rgb(name: str, fallback: tuple[int, int, int]) -> tuple[int, int, int]:
         value = tokens.get(name)
@@ -429,8 +433,6 @@ def apply_palette(tokens: dict) -> None:
 
     _BG = _bg_luts()
     _AURORA = gradient(_accent_ramp(), 128)
-    CONTOUR_LINE = mix(ACCENT, TEXT, 0.18)
-    CONTOUR_GLOW = mix(ACCENT, BG, 0.30)
 
 
 def style_aurora(w: int, h: int, seed: int, layout: Layout, k: float = 1.0) -> bytes:
@@ -500,83 +502,34 @@ def style_deepfield(w: int, h: int, seed: int, layout: Layout, k: float = 1.0) -
     return bytes(out)
 
 
-def style_copperdusk(w: int, h: int, seed: int, layout: Layout, k: float = 1.0) -> bytes:
-    aspect = layout.aspect
-    horizon = 0.72
-    sun_x = 0.66
-    sky = _BG["dusk"]
+def style_dune(w: int, h: int, seed: int, layout: Layout, k: float = 1.0) -> bytes:
+    """Песчаные гряды: волна с медленным шумом и мягкий свет сверху."""
+    base_lut = _BG["dune"]
+    cols = []
+    for x in range(w):
+        u = x / max(1, w - 1)
+        n = fbm(u * 1.6, 0.5, seed + 13, 3)
+        cols.append(u * 5.2 + (n - 0.5) * 2.2)
     out = bytearray()
     for y in range(h):
         v = y / max(1, h - 1)
+        base = base_lut[int(v * 255)]
         row = bytearray()
-        if v < horizon:
-            base = sky[int((v / horizon) * 255)]
-        else:
-            base = scale(BG, 0.60)
         for x in range(w):
-            u = x / max(1, w - 1)
-            dx = (u - sun_x) * aspect
-            dy = v - horizon
-            d = math.hypot(dx, dy)
-            disk = smoothstep(0.145, 0.085, d)
-            halo = math.exp(-0.5 * (d / 0.34) ** 2)
-            band = 0.94 + 0.06 * math.cos(d / 0.125 * math.pi * 3.0)
-            col = add(base, (214, 138, 72), (0.50 * disk * band + 0.20 * halo) * k)
-            col = add(col, (64, 32, 18), halo * 0.12 * k)
-            if v > horizon:
-                refl = math.exp(-(v - horizon) / 0.16) * math.exp(-0.5 * (dx / 0.32) ** 2)
-                col = add(col, (176, 108, 56), refl * 0.13 * k)
-            line = math.exp(-0.5 * ((v - horizon) / 0.0024) ** 2) * math.exp(
-                -0.5 * (dx / 0.85) ** 2
+            p = cols[x]
+            wave = (
+                0.52
+                + 0.085 * math.sin(p)
+                + 0.050 * math.sin(p * 1.73 + 1.1)
+                + 0.030 * math.sin(p * 2.90 + 2.4)
             )
-            col = add(col, (74, 42, 22), line * 0.40 * k)
+            crest = math.exp(-0.5 * ((v - wave) / 0.035) ** 2)
+            relief = 0.5 + 0.5 * math.sin((v - wave) * 11.0)
+            col = mix(base, mix(BG, ACCENT, 0.42), crest * 0.55 * k)
+            col = scale(col, 0.93 + 0.12 * relief * crest)
             row += bytes(col)
         out += row
     return bytes(out)
-
-
-def contour_field(w: int, h: int, seed: int, layout: Layout) -> bytearray:
-    f1 = fbm_grid(w, h, seed + 3, 4, 2.2, 2.2)
-    f2 = fbm_grid(w, h, seed + 17, 3, 5.4, 5.4)
-    return bytearray(
-        max(0, min(255, int((0.62 * f1[i] + 0.38 * f2[i]) * 255))) for i in range(w * h)
-    )
-
-
-def contour_pipeline(seed: int, layout: Layout, k: float) -> Image.Image:
-    """Топография: поле апскейлится, из него получаются тонкие линии контуров."""
-    wc, hc = coarse_size(layout)
-    field = Image.frombytes("L", (wc, hc), bytes(contour_field(wc, hc, seed, layout))).resize(
-        (layout.width, layout.height), Image.Resampling.BICUBIC
-    )
-    levels = 9
-    # фаза полосы: frac(field * levels), вычисляется таблицей значений
-    phase = field.point([(v * levels) & 0xFF for v in range(256)])
-    dist = ImageChops.difference(phase, Image.new("L", field.size, 128))
-    lines = dist.point([255 if v >= 126 else 0 for v in range(256)])
-    glow = lines.filter(ImageFilter.GaussianBlur(2.4)).point([int(v * 0.22 * k) for v in range(256)])
-
-    band_lut = [min(255, (v * levels) // 256 * (256 // levels)) for v in range(256)]
-    banded = field.point(band_lut)
-
-    def step_color(v: int):
-        b = min(levels - 1, v * (levels - 1) // 255)
-        return mix(scale(BG, 0.50), mix(BG, ACCENT, 0.22), b / (levels - 1))
-
-    table = [step_color(v) for v in range(256)]
-    base = Image.merge(
-        "RGB", [banded.point([table[v][c] for v in range(256)]) for c in range(3)]
-    ).convert("RGBA")
-
-    def tint(mask, color):
-        solid = Image.new("RGBA", mask.size, color + (255,))
-        return Image.composite(solid, Image.new("RGBA", mask.size, (0, 0, 0, 0)), mask)
-
-    # яркость линии — единственный рычаг интенсивности: гасим её, а не размываем картинку
-    line_col = scale(CONTOUR_LINE, 0.72 * k)
-    out = Image.alpha_composite(base, tint(glow, CONTOUR_GLOW))
-    out = Image.alpha_composite(out, tint(lines, line_col))
-    return out.convert("RGB")
 
 
 def orbit_pipeline(seed: int, layout: Layout, k: float) -> Image.Image:
@@ -650,6 +603,245 @@ def style_gridhorizon(w: int, h: int, seed: int, layout: Layout, k: float = 1.0)
     return bytes(out)
 
 
+def style_marble(w: int, h: int, seed: int, layout: Layout, k: float = 1.0) -> bytes:
+    """Мрамор: тонкие жилки из гребневого шума."""
+    f1 = fbm_grid(w, h, seed + 3, 5, 2.6, 2.6)
+    f2 = fbm_grid(w, h, seed + 41, 4, 6.5, 6.5)
+    base_lut = _BG["marble"]
+    vein_col = mix(ACCENT, TEXT, 0.30)
+    out = bytearray()
+    for y in range(h):
+        v = y / max(1, h - 1)
+        base = base_lut[int(v * 255)]
+        row = bytearray()
+        off = y * w
+        for x in range(w):
+            u = x / max(1, w - 1)
+            t = f1[off + x] * 3.1 + f2[off + x] * 1.2 + u * 1.4 + v * 0.5
+            ridge = 1.0 - abs(2.0 * (t - math.floor(t)) - 1.0)
+            vein = smoothstep(0.90, 1.0, ridge)
+            soft = smoothstep(0.62, 1.0, ridge)
+            col = mix(base, mix(BG, ACCENT, 0.34), soft * 0.26 * k)
+            col = mix(col, vein_col, vein * 0.26 * k)
+            row += bytes(col)
+        out += row
+    return bytes(out)
+
+
+def style_mist(w: int, h: int, seed: int, layout: Layout, k: float = 1.0) -> bytes:
+    """Туман: слоистые полосы дымки поверх тёмного неба."""
+    n1 = fbm_grid(w, h, seed + 7, 4, 2.0, 5.0)
+    n2 = fbm_grid(w, h, seed + 29, 3, 5.0, 12.0)
+    base_lut = _BG["mist"]
+    out = bytearray()
+    for y in range(h):
+        v = y / max(1, h - 1)
+        base = base_lut[int(v * 255)]
+        row = bytearray()
+        off = y * w
+        for x in range(w):
+            a = n1[off + x]
+            b = n2[off + x]
+            band = smoothstep(0.44, 0.86, a) * (0.55 + 0.45 * math.sin((v * 3.0 + b * 1.6) * math.pi))
+            veil = 0.5 + 0.5 * math.sin(v * 7.0 + a * 3.0)
+            col = mix(base, mix(BG, ACCENT, 0.30), band * 0.50 * k)
+            col = mix(col, mix(BG, ACCENT2, 0.22), veil * 0.16 * k)
+            row += bytes(col)
+        out += row
+    return bytes(out)
+
+
+def ridge_pipeline(seed: int, layout: Layout, k: float) -> Image.Image:
+    """Хребет: слоистые гряды с воздушной перспективой."""
+    W, H = layout.width, layout.height
+    im = _gradient_image(
+        [(0.0, scale(BG, 0.45)), (0.42, mix(BG, ACCENT2, 0.10)), (1.0, scale(BG, 0.34))], W, H
+    )
+    layers = 4
+    offsets = (0.44, 0.58, 0.72, 0.88)
+    amps = (0.105, 0.085, 0.065, 0.045)
+    for i in range(layers):
+        freq = 1.3 + i * 0.9
+        amp = amps[i] * H
+        offs = offsets[i] * H
+        pts = []
+        for x in range(0, W + 1, 3):
+            u = x / max(1, W - 1)
+            n = fbm(u * freq, 0.5 + i, seed + 17 * (i + 1), 4)
+            ridged = 1.0 - abs(2.0 * n - 1.0)
+            pts.append((x, offs + amp * (ridged - 0.5) * 2.0))
+        mask = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(mask).polygon(pts + [(W, H), (0, H)], fill=255)
+        depth = i / (layers - 1)
+        body = mix(scale(BG, 0.72), scale(BG, 0.30), depth)
+        body = mix(body, mix(BG, ACCENT, 0.26), 0.34 - 0.22 * depth)
+        grad = _gradient_image(
+            [(0.0, mix(body, ACCENT2, 0.12)), (0.35, body), (1.0, scale(body, 0.74))], W, H
+        )
+        im.paste(grad, (0, 0), mask)
+        haze = Image.new("L", (W, H), 0)
+        band = pts + [(x, y + H * 0.045) for x, y in reversed(pts)]
+        ImageDraw.Draw(haze).polygon(band, fill=int(90 * k))
+        im.paste(Image.new("RGB", (W, H), mix(BG, ACCENT2, 0.30)), (0, 0), haze)
+    return im
+
+
+def style_ripple(w: int, h: int, seed: int, layout: Layout, k: float = 1.0) -> bytes:
+    """Рябь: концентрические круги от точки на воде."""
+    cx, cy = 0.38, 0.46
+    aspect = layout.aspect
+    n = fbm_grid(w, h, seed + 9, 3, 4.0, 4.0)
+    base_lut = _BG["ripple"]
+    out = bytearray()
+    for y in range(h):
+        v = y / max(1, h - 1)
+        base = base_lut[int(v * 255)]
+        row = bytearray()
+        off = y * w
+        for x in range(w):
+            u = x / max(1, w - 1)
+            dx = (u - cx) * aspect * 0.55
+            dy = v - cy
+            r = math.hypot(dx, dy)
+            phase = r * 26.0 + n[off + x] * 3.2
+            ring = 0.5 + 0.5 * math.sin(phase)
+            amp = math.exp(-r * 1.7)
+            col = mix(base, mix(BG, ACCENT, 0.34), ring * amp * 0.45 * k)
+            col = mix(col, mix(ACCENT, TEXT, 0.25), ring * amp * amp * 0.18 * k)
+            row += bytes(col)
+        out += row
+    return bytes(out)
+
+
+def style_mesh(w: int, h: int, seed: int, layout: Layout, k: float = 1.0) -> bytes:
+    """Сетка: плавные пятна цвета, перетекающие друг в друга."""
+    aspect = layout.aspect
+    rng = random.Random(seed ^ 0x4E5)
+    blobs = [
+        (
+            rng.uniform(0.08, 0.92),
+            rng.uniform(0.08, 0.92),
+            rng.uniform(0.30, 0.75),
+            rng.uniform(0.05, 0.20),
+        )
+        for _ in range(5)
+    ]
+    out = bytearray()
+    for y in range(h):
+        v = y / max(1, h - 1)
+        row = bytearray()
+        for x in range(w):
+            u = x / max(1, w - 1)
+            col = scale(BG, 0.52)
+            for i, (bx, by, rad, weight) in enumerate(blobs):
+                dx = (u - bx) * aspect * 0.55
+                dy = v - by
+                d2 = (dx * dx + dy * dy) / (rad * rad)
+                g = math.exp(-d2)
+                if g < 0.002:
+                    continue
+                tint = ACCENT if i % 2 == 0 else ACCENT2
+                col = mix(col, mix(BG, tint, 0.40), g * weight * 2.4 * k)
+            row += bytes(col)
+        out += row
+    return bytes(out)
+
+
+def style_strata(w: int, h: int, seed: int, layout: Layout, k: float = 1.0) -> bytes:
+    """Страты: осадочные слои с тонкими границами."""
+    n = fbm_grid(w, h, seed + 23, 4, 1.6, 4.0)
+    base_lut = _BG["strata"]
+    out = bytearray()
+    for y in range(h):
+        v = y / max(1, h - 1)
+        base = base_lut[int(v * 255)]
+        row = bytearray()
+        off = y * w
+        for x in range(w):
+            t = v * 6.0 + n[off + x] * 1.5
+            idx = math.floor(t)
+            layer = t - idx
+            edge = min(layer, 1.0 - layer)
+            line = 1.0 - smoothstep(0.0, 0.05, edge)
+            tone = 0.5 + 0.5 * math.sin(idx * 2.1)
+            col = mix(base, mix(BG, ACCENT, 0.30), tone * 0.38)
+            col = mix(col, mix(ACCENT, TEXT, 0.40), line * 0.12 * k)
+            row += bytes(col)
+        out += row
+    return bytes(out)
+
+
+def _gradient_image(stops, w: int, h: int, horizontal: bool = False) -> Image.Image:
+    """Растянутый градиент: полоска в 256 пикселей и ресайз."""
+    lut = gradient(stops, 256)
+    strip = Image.new("RGB", (256, 1) if horizontal else (1, 256))
+    strip.putdata([lut[i] for i in range(256)])
+    return strip.resize((w, h), Image.Resampling.BILINEAR)
+
+
+def rain_pipeline(seed: int, layout: Layout, k: float) -> Image.Image:
+    """Дождь по стеклу: мягкий градиент и редкие вертикальные штрихи."""
+    W, H = layout.width, layout.height
+    base = _gradient_image(
+        [(0.0, scale(BG, 0.55)), (0.55, mix(BG, ACCENT, 0.12)), (1.0, scale(BG, 0.40))], W, H
+    )
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    rng = random.Random(seed ^ 0x2A1)
+    count = max(80, int(W * H / 9000))
+    for _ in range(count):
+        x = rng.randrange(W)
+        y0 = rng.randrange(H)
+        length = int(H * rng.uniform(0.10, 0.42))
+        alpha = rng.randint(12, 44)
+        d.line(
+            [(x, y0), (x + rng.randint(-2, 2), y0 + length)],
+            fill=mix(ACCENT, TEXT, 0.35) + (int(alpha * k),),
+            width=rng.choice((1, 1, 2)),
+        )
+    overlay = overlay.filter(ImageFilter.GaussianBlur(0.7))
+    return Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
+
+
+def lattice_pipeline(seed: int, layout: Layout, k: float) -> Image.Image:
+    """Решётка: тонкая ромбовидная сетка по всему полотну."""
+    W, H = layout.width, layout.height
+    base = _gradient_image(
+        [(0.0, scale(BG, 0.60)), (0.6, mix(BG, ACCENT, 0.08)), (1.0, scale(BG, 0.45))], W, H
+    )
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    step = max(26, W // 30)
+    line_col = mix(ACCENT, TEXT, 0.35)
+    for i in range(-H // step, W // step + 2):
+        x0 = i * step
+        d.line([(x0, 0), (x0 + H, H)], fill=line_col + (int(40 * k),), width=1)
+        d.line([(x0, 0), (x0 - H, H)], fill=line_col + (int(26 * k),), width=1)
+    return Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
+
+
+def bokeh_pipeline(seed: int, layout: Layout, k: float) -> Image.Image:
+    """Боке: мягкие круги света, как расфокусированные фонари."""
+    W, H = layout.width, layout.height
+    base = _gradient_image(
+        [(0.0, scale(BG, 0.42)), (0.45, mix(BG, ACCENT, 0.14)), (1.0, scale(BG, 0.38))], W, H
+    )
+    sw, sh = max(2, W // 4), max(2, H // 4)
+    small = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+    d = ImageDraw.Draw(small)
+    rng = random.Random(seed ^ 0xB0C)
+    unit = min(sw, sh)
+    for _ in range(52):
+        x = rng.randrange(sw)
+        y = rng.randrange(sh)
+        r = max(2, int(unit * rng.uniform(0.02, 0.085)))
+        alpha = rng.randint(18, 56)
+        col = mix(ACCENT, TEXT, rng.uniform(0.10, 0.55))
+        d.ellipse((x - r, y - r, x + r, y + r), fill=col + (int(alpha * k),))
+    overlay = small.resize((W, H), Image.Resampling.BICUBIC)
+    return Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
+
+
 # --------------------------------------------------------------------------
 # Детализация в полном разрешении
 
@@ -695,10 +887,6 @@ def _detail_grid(im: Image.Image, seed: int, layout: Layout, k: float = 1.0):
     return Image.alpha_composite(im.convert("RGBA"), overlay).convert("RGB")
 
 
-def _detail_stars_dusk(im: Image.Image, seed: int, layout: Layout, k: float = 1.0):
-    return _detail_stars(im, seed, layout, count=170, max_y=int(im.size[1] * 0.72), peak=54, k=k)
-
-
 def _detail_deepfield(im: Image.Image, seed: int, layout: Layout, k: float = 1.0):
     return _detail_stars(im, seed, layout, count=760, peak=104, k=k)
 
@@ -727,14 +915,20 @@ STYLES: dict[str, Style] = {
     "deepfield": Style(
         "deepfield", "Deep Field", "тихое звёздное поле", style_deepfield, _detail_deepfield
     ),
-    "copperdusk": Style(
-        "copperdusk", "Copper Dusk", "тёплый закат без неона", style_copperdusk, _detail_stars_dusk
-    ),
-    "contour": Style("contour", "Contour", "топографические линии", pipeline=contour_pipeline),
     "orbit": Style("orbit", "Orbit", "тонкие орбиты вокруг свечения", pipeline=orbit_pipeline),
     "gridhorizon": Style(
         "gridhorizon", "Grid Horizon", "перспективная сетка", style_gridhorizon, _detail_grid_stars
     ),
+    "dune": Style("dune", "Dune", "песчаные гряды", style_dune),
+    "rain": Style("rain", "Rain", "дождь по стеклу", pipeline=rain_pipeline),
+    "marble": Style("marble", "Marble", "тонкие жилки камня", style_marble),
+    "mist": Style("mist", "Mist", "слоистый туман", style_mist),
+    "lattice": Style("lattice", "Lattice", "ромбовидная сетка", pipeline=lattice_pipeline),
+    "bokeh": Style("bokeh", "Bokeh", "мягкие пятна света", pipeline=bokeh_pipeline),
+    "ridge": Style("ridge", "Ridge", "слоистые хребты", pipeline=ridge_pipeline),
+    "ripple": Style("ripple", "Ripple", "круги по воде", style_ripple),
+    "mesh": Style("mesh", "Mesh", "плавные пятна цвета", style_mesh),
+    "strata": Style("strata", "Strata", "осадочные слои", style_strata),
 }
 
 
