@@ -33,7 +33,7 @@ def cmd_generate(args):
         )
     if args.sheet:
         paths = [Path(r["path"]) for r in results]
-        out = service.contact_sheet(paths, Path(args.sheet))
+        out = contact_sheet(paths, Path(args.sheet))
         print("контактный лист:", out)
     return 0
 
