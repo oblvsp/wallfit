@@ -1,4 +1,20 @@
+<div align="center">
+
 # WallGen
+
+**Процедурные обои для Linux Mint / Cinnamon: 14 современных стилей, 4 палитры, честная геометрия двух мониторов и ротация по таймеру.**
+
+![Язык](https://img.shields.io/badge/Python-3%20%2B%20Pillow-3776AB?logo=python&logoColor=white)
+![Интерфейс](https://img.shields.io/badge/GTK-3-4CC38A?logo=gtk&logoColor=white)
+![Платформа](https://img.shields.io/badge/Linux%20Mint-22.3-87CF3E?logo=linuxmint&logoColor=white)
+![Стили](https://img.shields.io/badge/стилей-14-5A45FF)
+![Без GPU](https://img.shields.io/badge/без%20GPU%20%2F%20сети%20%2F%20ML-2ea44f)
+
+</div>
+
+---
+
+## Что это
 
 Процедурные обои для Linux Mint / Cinnamon: 14 спокойных современных стилей и 20 демосцена-техник,
 физически честная геометрия двух мониторов, четыре палитры, GTK-интерфейс и ротация по
@@ -28,37 +44,6 @@ systemd-таймеру. Движок — чистый Python + Pillow: без с
 | Ротация | пользовательский systemd-таймер `wallgen-app-rotate.timer` |
 | Бюджет | 8.79 с и пик 109 МБ на все 14 стилей (замер на машине автора) |
 
-## Быстрый старт
-
-```bash
-git clone https://github.com/oblvsp/wallgen.git
-cd wallgen
-
-./wallgenctl status                       # что видит система
-./wallgenctl generate --style aurora --apply   # сгенерировать и положить на стол
-./wallgen-gui                             # интерфейс: библиотека, генерация, расписание
-```
-
-Один цикл ротации без расписания:
-
-```bash
-./wallgenctl tick
-```
-
-Вернуть исходный фон в любой момент:
-
-```bash
-./wallgenctl restore
-```
-
-## Идея
-
-Идея родом из [oblvsp/curly-tribble](https://github.com/oblvsp/curly-tribble) — демосцен-подход
-(шум, палитры, дизеринг). Но там CRT-эстетика и неон, а нужен был фон, на котором **читаются
-иконки**: спокойный, тёмный, без резких границ в левой части экрана. Отсюда comfort-guard,
-палитры вместо «красивого случайного шума» и честная геометрия стола вместо «растянуть картинку
-на два экрана».
-
 ## Возможности
 
 - **Два режима.** `modern` — 14 спокойных стилей, `classic` — 20 демосцена-техник из апстрима.
@@ -85,6 +70,14 @@ cd wallgen
   360): `tick` генерирует следующий стиль по кругу, применяет его и чистит старые файлы.
 - **Адаптация к машине.** Полотно берётся из `xrandr --listmonitors`, зона иконок считается по
   левому монитору. Ничего не «зашито» под конкретную конфигурацию.
+
+## Идея
+
+Идея родом из [oblvsp/curly-tribble](https://github.com/oblvsp/curly-tribble) — демосцен-подход
+(шум, палитры, дизеринг). Но там CRT-эстетика и неон, а нужен был фон, на котором **читаются
+иконки**: спокойный, тёмный, без резких границ в левой части экрана. Отсюда comfort-guard,
+палитры вместо «красивого случайного шума» и честная геометрия стола вместо «растянуть картинку
+на два экрана».
 
 ## Режимы и палитры
 
@@ -159,26 +152,6 @@ WallGen считает стол физически.
 Классический движок рамки не учитывает: там каждый монитор рисуется отдельной сценой, и вывод
 совпадает с апстримом точно при любых значениях рамок.
 
-## CLI
-
-```
-wallgenctl generate --style aurora|all [--seed N] [--apply] [--sheet FILE]
-wallgenctl list [--kind all|modern|classic|legacy]
-wallgenctl apply PATH
-wallgenctl tick                     # один цикл ротации (генерация + смена)
-wallgenctl status [--json]
-wallgenctl schedule status|enable|disable|set [--interval MIN]
-wallgenctl restore                  # вернуть исходный фон
-wallgenctl migrate-legacy           # отключить старые таймеры wallgen-rotate/verify
-wallgenctl prune [--keep N]         # N=0 — удалить все сгенерированные обои
-wallgenctl sheet [--out FILE]       # контактный лист по библиотеке
-wallgenctl bench                    # бюджет: время и пиковый RSS по стилям
-```
-
-`--style all` проходит по 14 современным стилям. Классические пресеты из CLI доступны, когда в
-конфиге стоит `"mode": "classic"` — тогда `--style 07-rotozoom` и т.д. (переключатель режима в
-GUI пишет это же поле).
-
 ## Расписание
 
 ```bash
@@ -237,6 +210,94 @@ Classic-движок отрисовывает те же техники, что �
 `~/.cache/wallgen/upstream-curly-tribble` (`git clone --depth 1`); скрипт сверки в этот репозиторий
 не перенесён.
 
+## Пункт в меню Mint и иконка
+
+```bash
+python3 tools/install-menu.py
+```
+
+Скрипт кладёт `~/.local/share/applications/wallgen.desktop`, иконку в
+`~/.local/share/icons/hicolor/256x256/apps/wallgen.png` и обновляет кэши — WallGen появляется
+в меню в категории «Графика» и запускается как обычное приложение.
+
+Иконка не нарисована вручную: `python3 tools/make-icon.py` рендерит её тем же движком, что и обои
+(стиль Aurora в квадратном полотне), поэтому пересобирается тем же кодом.
+
+## Миграция со старой установки WallGen
+
+Раньше на машине автора крутились два пользовательских таймера — `wallgen-rotate.timer` (ротация
+20 готовых PNG раз в 6 часов) и `wallgen-verify.timer` (отчёт в 06:45). Они умели только
+переключать готовые картинки, перегенерации не было.
+
+`wallgenctl migrate-legacy` (или кнопка «Отключить старые таймеры WallGen» в GUI) останавливает и
+отключает оба таймера, **переносит** их unit-файлы в `~/.local/state/wallgen-app/legacy-units/`
+(не удаляет) и убирает симлинки из `timers.target.wants`. Старые обои на диске остаются и видны
+в библиотеке как «legacy».
+
+## Стек
+
+| Слой | Что используется |
+|---|---|
+| Движок | Python 3 + Pillow: без numpy, сети, GPU и ML-моделей |
+| Интерфейсы | CLI `wallgenctl`, GTK 3 через PyGObject (`wallgen-gui`) |
+| Платформа | Linux Mint 22.3 / Cinnamon 6.6, два монитора (полотно 2944×1280) |
+| Ротация | systemd-таймер пользователя: `wallgenctl schedule enable --interval 360` |
+| Системное | `tools/install-menu.py` — пункт и иконка в меню Mint |
+| Проверки | `scripts/preflight.sh` |
+
+## Требования
+
+- Python 3.10+ и Pillow (`python3 -c "import PIL; print(PIL.__version__)"`, проверялось на 13.0.0)
+- PyGObject 3 + GTK3 — только для GUI (`python3 -c "import gi; gi.require_version('Gtk','3.0')"`)
+- X11 + Cinnamon: `gsettings`, `xrandr`, `systemctl --user`
+- Сеть, GPU и ML-модели не используются вообще
+
+Файла зависимостей (`requirements.txt` / `pyproject.toml`) в репозитории нет — зависимости
+перечислены здесь.
+
+## Установка
+
+```bash
+git clone https://github.com/oblvsp/wallgen.git
+cd wallgen
+
+./wallgenctl status                       # что видит система
+./wallgenctl generate --style aurora --apply   # сгенерировать и положить на стол
+./wallgen-gui                             # интерфейс: библиотека, генерация, расписание
+```
+
+Один цикл ротации без расписания:
+
+```bash
+./wallgenctl tick
+```
+
+Вернуть исходный фон в любой момент:
+
+```bash
+./wallgenctl restore
+```
+
+## Использование
+
+```
+wallgenctl generate --style aurora|all [--seed N] [--apply] [--sheet FILE]
+wallgenctl list [--kind all|modern|classic|legacy]
+wallgenctl apply PATH
+wallgenctl tick                     # один цикл ротации (генерация + смена)
+wallgenctl status [--json]
+wallgenctl schedule status|enable|disable|set [--interval MIN]
+wallgenctl restore                  # вернуть исходный фон
+wallgenctl migrate-legacy           # отключить старые таймеры wallgen-rotate/verify
+wallgenctl prune [--keep N]         # N=0 — удалить все сгенерированные обои
+wallgenctl sheet [--out FILE]       # контактный лист по библиотеке
+wallgenctl bench                    # бюджет: время и пиковый RSS по стилям
+```
+
+`--style all` проходит по 14 современным стилям. Классические пресеты из CLI доступны, когда в
+конфиге стоит `"mode": "classic"` — тогда `--style 07-rotozoom` и т.д. (переключатель режима в
+GUI пишет это же поле).
+
 ## Структура
 
 ```
@@ -268,41 +329,7 @@ docs/           контактные листы для этого README
 | превью библиотеки | `~/.cache/wallgen-app/thumbs` |
 | сгенерированные обои | `~/Изображения/WallGen/{modern,classic}/` |
 
-## Пункт в меню Mint и иконка
-
-```bash
-python3 tools/install-menu.py
-```
-
-Скрипт кладёт `~/.local/share/applications/wallgen.desktop`, иконку в
-`~/.local/share/icons/hicolor/256x256/apps/wallgen.png` и обновляет кэши — WallGen появляется
-в меню в категории «Графика» и запускается как обычное приложение.
-
-Иконка не нарисована вручную: `python3 tools/make-icon.py` рендерит её тем же движком, что и обои
-(стиль Aurora в квадратном полотне), поэтому пересобирается тем же кодом.
-
-## Миграция со старой установки WallGen
-
-Раньше на машине автора крутились два пользовательских таймера — `wallgen-rotate.timer` (ротация
-20 готовых PNG раз в 6 часов) и `wallgen-verify.timer` (отчёт в 06:45). Они умели только
-переключать готовые картинки, перегенерации не было.
-
-`wallgenctl migrate-legacy` (или кнопка «Отключить старые таймеры WallGen» в GUI) останавливает и
-отключает оба таймера, **переносит** их unit-файлы в `~/.local/state/wallgen-app/legacy-units/`
-(не удаляет) и убирает симлинки из `timers.target.wants`. Старые обои на диске остаются и видны
-в библиотеке как «legacy».
-
-## Требования
-
-- Python 3.10+ и Pillow (`python3 -c "import PIL; print(PIL.__version__)"`, проверялось на 13.0.0)
-- PyGObject 3 + GTK3 — только для GUI (`python3 -c "import gi; gi.require_version('Gtk','3.0')"`)
-- X11 + Cinnamon: `gsettings`, `xrandr`, `systemctl --user`
-- Сеть, GPU и ML-модели не используются вообще
-
-Файла зависимостей (`requirements.txt` / `pyproject.toml`) в репозитории нет — зависимости
-перечислены здесь.
-
-## Чего нет
+## Ограничения
 
 - Поддержки Wayland — только X11.
 - Анимаций и видео-обоев.
@@ -310,7 +337,10 @@ python3 tools/install-menu.py
 - Тестов и CI: проверка — это `wallgenctl bench` и визуальная приёмка на реальном столе.
 - Пакета в репозитории: установка — клон и запуск launcher-скриптов.
 
-## Лицензии и благодарность
+## Лицензия и отказ от гарантий
 
 Движок и интерфейс — этот репозиторий. Демосцена-техники и палитры — из
 [oblvsp/curly-tribble](https://github.com/oblvsp/curly-tribble); файл `LICENSE` пока не добавлен.
+
+Лицензия не выбрана. Код и материалы предоставляются «как есть» (AS IS), без каких-либо
+гарантий, явных или подразумеваемых; автор не отвечает за последствия использования.
