@@ -2,15 +2,9 @@
 //! сдвиг в миллиметрах. Окно НЕ зажимается в границы источника: выход
 //! наружу легален и означает `FillPlan` в Task 8.
 
-use crate::desk::Desk;
+use crate::desk::{px_per_mm, Desk};
 use crate::error::Error;
 use crate::geom::RectF64;
-
-/// Эталонная плотность растра стола: 10 px/мм = 0.1 мм/px (~254 DPI). Это та
-/// базовая шкала, на которой построены фикстуры спеки §5: панорама
-/// 8930x3400 px для стола 893x340 мм даёт `upscale() == 1.0` — источник
-/// ровно 1:1 относительно стола, растяжения нет.
-const REF_PX_PER_MM: f64 = 10.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Anchor {
@@ -40,6 +34,12 @@ pub struct Window {
     pub src_w: u32,
     pub src_h: u32,
     pub mm_per_px: f64,
+    /// Во сколько раз пиксели окна нужно растянуть до пикселей
+    /// панели — по худшей панели стола (максимум px/мм по осям и по
+    /// панелям). Это же число сравнивается с `--allow-upscale` в двери
+    /// `desk_fit`; значение 1.0 означает «растягивать не нужно».
+    /// Поле, а не вычисление: `Window` не знает плотности панелей.
+    pub upscale: f64,
     pub x_px: f64,
     pub y_px: f64,
     pub w_px: f64,
@@ -51,33 +51,51 @@ impl Window {
         RectF64::new(self.x_px, self.y_px, self.w_px, self.h_px)
     }
 
-    /// Во сколько раз нужно растянуть источник относительно эталонной
-    /// плотности стола (10 px/мм), чтобы cover-окно накрыло стол.
-    /// Больше 1.0 — апскейл. Ровно это число сравнивает с `--allow-upscale`
-    /// дверь в `desk_fit`.
+    /// Во сколько раз пиксели окна нужно растянуть до пикселей
+    /// панели (худшая панель стола). Больше 1.0 — апскейл. Ровно это
+    /// число сравнивает с `--allow-upscale` дверь `desk_fit` и ровно оно
+    /// же попадает в `Error::SourceTooSmall { need, .. }`.
     pub fn upscale(&self) -> f64 {
-        upscale_factor(
-            self.mm_per_px,
-            f64::from(self.src_w.max(1)),
-            f64::from(self.src_h.max(1)),
-            self.w_px,
-            self.h_px,
-        )
+        self.upscale
     }
 }
 
-/// Осевая потребность в апскейле по каждой оси, взятая по минимуму.
+/// Худшая плотность панели стола: `max` по панелям от `max` по осям
+/// `px_per_mm`. Агрегация — максимум, потому что дверь обязана отвергнуть
+/// источник, если хоть бы одна панель требует растяжения больше
+/// порога; среднее или «первая панель в списке» занизили бы порог.
 ///
-/// По определению cover-окна хотя бы одна ось окна равна размеру источника,
-/// поэтому `max(w_px/fw, h_px/fh)` тождественно 1.0 и как дверь не годится
-/// вовсе. min же превышает `allow` ровно тогда, когда стола не хватает в
-/// источнике по обеим осям — то есть источник физически мал (замечание
-/// плана к Task 7: «need > allow возможно только когда стол не влезает в
-/// источник по обеим осям»).
-fn upscale_factor(mm_per_px: f64, fw: f64, fh: f64, w_px: f64, h_px: f64) -> f64 {
-    let by_w = REF_PX_PER_MM * mm_per_px * w_px / fw;
-    let by_h = REF_PX_PER_MM * mm_per_px * h_px / fh;
-    by_w.min(by_h)
+/// Плотность нигде не выдумывается: `px_per_mm` отдаёт `None` на битых мм
+/// панели или пустой стороне канваса, и это `GeometryUnavailable` (rc 4).
+/// Пустой `desk.panels` — то же самое: `desk_fit` принимает `Desk` по
+/// ссылке, поэтому индексация `panels[0]` здесь недопустима.
+fn worst_panel_px_per_mm(desk: &Desk) -> Result<f64, Error> {
+    if desk.panels.is_empty() {
+        return Err(Error::GeometryUnavailable {
+            reason: "desk has no panels; required upscale cannot be computed".to_string(),
+        });
+    }
+    let mut worst = 0.0f64;
+    for p in &desk.panels {
+        let Some((px, py)) = px_per_mm(p) else {
+            return Err(Error::GeometryUnavailable {
+                reason: format!("panel `{}` has no usable px/mm density", p.name),
+            });
+        };
+        let axis = px.max(py);
+        // делить на плотность и умножать на неё можно только
+        // конечное строго положительное число (R17)
+        if !axis.is_finite() || axis <= 0.0 {
+            return Err(Error::GeometryUnavailable {
+                reason: format!(
+                    "panel `{}` density {axis} px/mm is not finite and positive",
+                    p.name
+                ),
+            });
+        }
+        worst = worst.max(axis);
+    }
+    Ok(worst)
 }
 
 /// Cover-окно источника в мм-столе: `s = max(desk.width_mm/src_w,
@@ -86,7 +104,9 @@ fn upscale_factor(mm_per_px: f64, fw: f64, fh: f64, w_px: f64, h_px: f64) -> f64
 /// прибавляется к позиции после якоря (спека §5.1).
 ///
 /// Проверка `need` стоит до якорей и сдвига, чтобы `SourceTooSmall`
-/// возвращал честное число даже при якорях 0/1.
+/// возвращал честное число даже при якорях 0/1. `need` здесь —
+/// физический апскейл `mm_per_px * худшая плотность панели`, а не
+/// отношение осей окна к источнику (оно для cover-окна равно 1.0).
 pub fn desk_fit(
     src: (u32, u32),
     desk: &Desk,
@@ -120,7 +140,17 @@ pub fn desk_fit(
     let w_px = desk.width_mm / mm_per_px;
     let h_px = desk.height_mm / mm_per_px;
 
-    let need = upscale_factor(mm_per_px, fw, fh, w_px, h_px);
+    // need = честный апскейл cover-окна до пикселей худшей панели
+    // (спека §8, строка 248: `SourceTooSmall` ⇔ required upscale >
+    // `--allow-upscale`). `max(w_px/fw, h_px/fh)` для cover-окна тождественно
+    // 1.0, а номинальные плотности врут на ровном источнике
+    // 2944x1280, поэтому только физическая плотность панели.
+    let need = mm_per_px * worst_panel_px_per_mm(desk)?;
+    if !need.is_finite() {
+        return Err(Error::GeometryUnavailable {
+            reason: format!("required upscale {need} is not finite at scale {mm_per_px} mm/px"),
+        });
+    }
     if need > allow_upscale {
         return Err(Error::SourceTooSmall { need, allow: allow_upscale });
     }
@@ -153,6 +183,7 @@ pub fn desk_fit(
         src_w: sw,
         src_h: sh,
         mm_per_px,
+        upscale: need,
         x_px,
         y_px,
         w_px,
@@ -163,7 +194,8 @@ pub fn desk_fit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desk::desk_geometry;
+    use crate::desk::{desk_geometry, Desk, DeskPanel};
+    use crate::geom::RectPx;
     use crate::layout::{Layout, Monitor};
     use rstest::rstest;
     use std::collections::BTreeMap;
@@ -232,13 +264,16 @@ mod tests {
     }
 
     #[rstest]
-    // need = min по осям от (desk.axis_mm / src_axis_px), нормированное на
-    // эталонную плотность стола 10 px/мм: для 8930x3400 need == 1.0,
-    // для 2000x1000 need == 3.4, для 100x40 need == 85. Дверь обязан
-    // срабатывать только когда стол не влезает в источник по обеим осям.
+    // need = честный апскейл окна до пикселей панели (спека §8, строка 248):
+    // need = mm_per_px * максимальная плотность панели стола.
+    // На столе автора худшая панель — HDMI-0 (3.79259 px/мм). Граница
+    // строгого `>` пинится с обеих сторон: 1693x1000 (need 2.000464)
+    // отказывает, 1694x1000 (need 1.999283) проходит.
     #[case(8930, 3400, 2.0, true)]
-    #[case(2000, 1000, 2.0, false)]
+    #[case(2000, 1000, 2.0, true)]
     #[case(100, 40, 2.0, false)]
+    #[case(1693, 1000, 2.0, false)]
+    #[case(1694, 1000, 2.0, true)]
     fn upscale_gate_reports_needed_factor(
         #[case] sw: u32,
         #[case] sh: u32,
@@ -300,6 +335,209 @@ mod tests {
         let e = desk_fit((8930, 3400), &d, Anchor::TopLeft, (1e308, 0.0), 4.0)
             .expect_err("inf позиция окна обязана быть ошибкой");
         assert_eq!(e.rc(), 3, "{e}");
+    }
+
+    #[rstest]
+    // Числа двери — физический апскейл окна до пикселей худшей
+    // панели: need = mm_per_px * 3.7925926. Порог 4.0 здесь только чтобы
+    // пропустить дверь и прочитать число у самого окна.
+    #[case(8930, 3400, 0.3792593)]
+    #[case(2944, 1280, 1.1504033)]
+    #[case(4592, 6888, 0.7375400)]
+    #[case(2000, 8000, 1.6933931)]
+    #[case(2000, 1000, 1.6933931)]
+    #[case(1694, 1000, 1.9992834)]
+    fn need_is_physical_upscale_to_worst_panel(
+        #[case] sw: u32,
+        #[case] sh: u32,
+        #[case] want: f64,
+    ) {
+        let w = desk_fit((sw, sh), &authors_desk(), Anchor::Center, (0.0, 0.0), 4.0)
+            .expect("порог 4.0 пропускает эти источники");
+        assert!((w.upscale() - want).abs() < 5e-4, "{} vs {want}", w.upscale());
+    }
+
+    #[rstest]
+    // То же число обязано попадать в самотверждающееся сообщение:
+    // Error::SourceTooSmall { need, allow } на отказывающих источниках.
+    #[case(1693, 1000, 2.0004640)]
+    #[case(100, 40, 33.8678519)]
+    #[case(1, 1, 3386.7851852)]
+    fn rejected_source_reports_the_same_need_number(
+        #[case] sw: u32,
+        #[case] sh: u32,
+        #[case] want: f64,
+    ) {
+        let e = desk_fit((sw, sh), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0)
+            .expect_err("дверь обязана отказать");
+        assert_eq!(e.rc(), 8);
+        let Error::SourceTooSmall { need, allow } = e else {
+            panic!("unexpected {e}");
+        };
+        assert!((need - want).abs() < 5e-4, "need {need} vs {want}");
+        assert!((allow - 2.0).abs() < 1e-12, "{allow}");
+        assert!(need > allow, "{need} не больше {allow}");
+    }
+
+    #[test]
+    fn need_is_honest_at_every_anchor_and_shift() {
+        // дверь стоит до якорей и сдвига: одно и то же число
+        // при u,v ∈ {0, 0.5, 1} и любом --shift
+        let d = authors_desk();
+        let anchors = [
+            Anchor::TopLeft,
+            Anchor::Center,
+            Anchor::BottomRight,
+            Anchor::Focus(0.0, 1.0),
+            Anchor::Focus(1.0, 0.0),
+        ];
+        for a in anchors {
+            for shift in [(0.0, 0.0), (150.0, -150.0), (0.0, 400.0)] {
+                let e = desk_fit((100, 40), &d, a, shift, 2.0).expect_err("малый источник");
+                let Error::SourceTooSmall { need, .. } = e else {
+                    panic!("unexpected {e} at {a:?} {shift:?}");
+                };
+                assert!((need - 33.8678519).abs() < 5e-4, "{a:?} {shift:?} need {need}");
+            }
+            let w = desk_fit((4592, 6888), &d, a, (0.0, 0.0), 2.0).expect("fit");
+            assert!((w.upscale() - 0.7375400).abs() < 5e-4, "{a:?} {}", w.upscale());
+        }
+    }
+
+    /// Панель стола автора собирается вручную: порядок и
+    /// плотность панелей здесь — параметр теста, а не следствие
+    /// desk_geometry.
+    fn panel(name: &str, mm: (f64, f64), dst: (u32, u32)) -> DeskPanel {
+        DeskPanel {
+            name: name.to_string(),
+            left_mm: 0.0,
+            top_mm: 0.0,
+            width_mm: mm.0,
+            height_mm: mm.1,
+            dst: RectPx { x: 0, y: 0, w: dst.0, h: dst.1 },
+        }
+    }
+
+    fn desk_of(panels: Vec<DeskPanel>, mm: (f64, f64)) -> Desk {
+        Desk {
+            panels,
+            left_mm: 0.0,
+            top_mm: 0.0,
+            width_mm: mm.0,
+            height_mm: mm.1,
+        }
+    }
+
+    #[test]
+    fn gate_uses_the_worst_panel_and_not_the_first_one() {
+        // тот же стол автора, но панели перечислены справа налево:
+        // дверь берёт худшую панель (HDMI-0, 3.79259), а не первую в
+        // списке (DP-2, 3.21429) — иначе порог был бы занижен на 15 %
+        let d = desk_of(
+            vec![
+                panel("DP-2", (598.0, 336.0), (1920, 1080)),
+                panel("HDMI-0", (270.0, 340.0), (1024, 1280)),
+            ],
+            (893.0, 340.0),
+        );
+        let w = desk_fit((2944, 1280), &d, Anchor::Center, (0.0, 0.0), 4.0).expect("fit");
+        assert!((w.upscale() - 1.1504033).abs() < 5e-4, "{}", w.upscale());
+        // первая панель здесь дала бы 0.9749615
+        assert!((w.upscale() - 0.9749615).abs() > 0.05, "{}", w.upscale());
+    }
+
+    #[test]
+    fn gate_takes_the_worse_axis_of_a_single_panel() {
+        // DP-2 анаморфен: 3.21070 x 3.21429 px/мм; худшая ось — вертикаль,
+        // порог по одной только горизонтали был бы занижен
+        let d = desk_of(vec![panel("DP-2", (598.0, 336.0), (1920, 1080))], (598.0, 336.0));
+        let w = desk_fit((5980, 3360), &d, Anchor::Center, (0.0, 0.0), 4.0).expect("fit");
+        assert!((w.upscale() - 0.3214286).abs() < 1e-5, "{}", w.upscale());
+    }
+
+    #[test]
+    fn window_stores_the_physical_upscale_factor() {
+        // Поле `upscale` — то же число, что видит дверь: его нельзя
+        // пересчитать из геометрии окна (`Window` не знает плотностей
+        // панелей), а якорь и --shift на него не влияют
+        let d = authors_desk();
+        let plain = desk_fit((2944, 1280), &d, Anchor::Center, (0.0, 0.0), 4.0).expect("fit");
+        let shifted = desk_fit((2944, 1280), &d, Anchor::BottomRight, (120.0, 0.0), 4.0).expect("fit");
+        assert_eq!(plain.upscale, plain.upscale());
+        assert_eq!(plain.upscale, shifted.upscale);
+        assert!((plain.upscale - 1.1504033).abs() < 5e-4, "{}", plain.upscale);
+        // отношение осей окна к источнику здесь ровно 1.0 — не оно показывает
+        // растяжение, поэтому поле и отличается от нейтрального 1.0
+        assert!(plain.upscale > 1.05, "{}", plain.upscale);
+    }
+
+    #[test]
+    fn gate_boundary_is_strict_equality_still_passes() {
+        // Дверь — строгое `need > allow` (спека §8, строка 248), поэтому
+        // равенство allow == need проходит. Порог берётся из самого окна,
+        // чтобы попасть в разрядность точного совпадения
+        let d = authors_desk();
+        for src in [(2944u32, 1280u32), (8930, 3400), (2000, 1000), (4592, 6888)] {
+            let exact = desk_fit(src, &d, Anchor::Center, (0.0, 0.0), 1e9)
+                .expect("порог 1e9 пропускает все эти источники")
+                .upscale();
+            desk_fit(src, &d, Anchor::Center, (0.0, 0.0), exact)
+                .expect("allow == need не отказывает: дверь строгая");
+        }
+    }
+
+    #[test]
+    fn gate_stands_before_anchor_and_shift_validation() {
+        // план требует: дверь стоит до вычисления x_px, иначе rc 3 от
+        // неконечного сдвига или якоря заглушал бы честный rc 8 и число need
+        let d = authors_desk();
+        for (anchor, shift) in [
+            (Anchor::Focus(f64::NAN, 0.5), (0.0, 0.0)),
+            (Anchor::Center, (f64::INFINITY, 0.0)),
+            (Anchor::Focus(0.5, f64::NEG_INFINITY), (0.0, 1.0)),
+        ] {
+            let e = desk_fit((100, 40), &d, anchor, shift, 2.0).expect_err("малый источник");
+            assert_eq!(e.rc(), 8, "{e}");
+            let Error::SourceTooSmall { need, allow } = e else { panic!("{e}") };
+            assert!((need - 33.8678519).abs() < 5e-4, "need {need}");
+            assert!((allow - 2.0).abs() < 1e-12, "{allow}");
+        }
+    }
+
+    #[test]
+    fn empty_desk_panels_is_geometry_unavailable_not_a_panic() {
+        // desk_geometry пустого стола не отдаёт, но `desk_fit` принимает
+        // `Desk` по ссылке и может увидеть пустые панели: пользоваться
+        // `panels[0]` без проверки здесь нельзя
+        let d = desk_of(vec![], (893.0, 340.0));
+        let e = desk_fit((2944, 1280), &d, Anchor::Center, (0.0, 0.0), 2.0)
+            .expect_err("пустой стол");
+        assert_eq!(e.rc(), 4, "{e}");
+        assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
+    }
+
+    #[rstest]
+    // px_per_mm отдаёт None на битых мм панели и на пустой стороне
+    // канваса: плотность нельзя выдумывать — только rc 4.
+    #[case(0.0, 340.0, 1024, 1280)]
+    #[case(270.0, 0.0, 1024, 1280)]
+    #[case(270.0, 340.0, 0, 1280)]
+    #[case(270.0, 340.0, 1024, 0)]
+    #[case(f64::INFINITY, 340.0, 1024, 1280)]
+    #[case(f64::NAN, 340.0, 1024, 1280)]
+    fn panel_without_density_is_geometry_unavailable(
+        #[case] mm_w: f64,
+        #[case] mm_h: f64,
+        #[case] dst_w: u32,
+        #[case] dst_h: u32,
+    ) {
+        let mut p = panel("HDMI-0", (mm_w, mm_h), (dst_w, dst_h));
+        p.left_mm = 20.0;
+        let d = desk_of(vec![p], (893.0, 340.0));
+        let e = desk_fit((2944, 1280), &d, Anchor::Center, (0.0, 0.0), 2.0)
+            .expect_err("плотности панели нет");
+        assert_eq!(e.rc(), 4, "{e}");
+        assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
     }
 
     #[test]
