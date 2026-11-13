@@ -1,10 +1,14 @@
 //! Cover-окно источника в мм-столе (спека §5): масштаб cover, якорь и
 //! сдвиг в миллиметрах. Окно НЕ зажимается в границы источника: выход
-//! наружу легален и означает `FillPlan` в Task 8.
+//! наружу легален и означает `FillPlan`.
+//!
+//! Вторая половина §5 (шаг 2) — `panel_fits`: окно разворачивается в одну
+//! запись `(src, dst, fill)` на панель, а иерархия достройки из §6 выбирается
+//! порогом в миллиметрах.
 
 use crate::desk::{px_per_mm, Desk};
 use crate::error::Error;
-use crate::geom::RectF64;
+use crate::geom::{RectF64, RectPx};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Anchor {
@@ -207,6 +211,135 @@ pub fn desk_fit(
         w_px,
         h_px,
     })
+}
+
+/// Сторона, по которой окно вышло за источник (спека §6). `Left`/`Right` —
+/// горизонталь, `Top`/`Bottom` — вертикаль.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// Стратегия достройки поля. `panel_fits` конструирует только
+/// `None | Crossfade | Patches`. `Mirror | Edge | Stretch` здесь не создаёт
+/// никто: спека §6 отвергла их замерами (edge и stretch — мёртвые зоны с
+/// 8-10 % детализации против 1.236 у патч-синтеза), но интерфейс задал их
+/// списком, поэтому варианты остаются, пока у каждого не найдётся
+/// производитель (R27).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FillKind {
+    None,
+    Crossfade,
+    Mirror,
+    Edge,
+    Stretch,
+    Patches,
+}
+
+/// Что достраивать на одной панели: реальная часть окна, стороны провала и
+/// вердикт иерархии §6.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FillSpec {
+    /// часть `src`, которая реально есть в источнике (px окна)
+    pub present: RectF64,
+    /// сторона -> насколько мм окно вышло за источник
+    pub missing: Vec<(Side, f64)>,
+    /// худший провал по всем сторонам, мм
+    pub gap_mm: f64,
+    pub kind: FillKind,
+}
+
+/// Одна запись конвейера (спека §5, шаг 2): что взять из источника и куда
+/// это клеить на холсте.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelFit {
+    pub name: String,
+    /// окно в пикселях источника (может выходить за `[0, sw] x [0, sh]`)
+    pub src: RectF64,
+    /// панель в пикселях холста
+    pub dst: RectPx,
+    /// физические размеры панели в мм — нужны `gap_px`, чтобы перевод мм -> px
+    /// шёл через экран, а не через источник
+    pub panel_mm: (f64, f64),
+    pub fill: FillSpec,
+}
+
+impl PanelFit {
+    /// Пиксели холста, которые достаются выдуманному содержимому. Считаются от
+    /// физических миллиметров панели, а не от `src`: `src` измеряется в пикселях
+    /// источника, и домножение на них перевело бы мм в пиксели дважды.
+    ///
+    /// Число намеренно НЕ зажимается в `dst.w`/`dst.h`: провал больше панели
+    /// легален (это вся панель под достройку), а обрезку по размеру экрана
+    /// делает Task 11.
+    pub fn gap_px(&self, side: Side) -> Option<u32> {
+        let mm = self.fill.missing.iter().find(|(s, _)| *s == side).map(|(_, v)| *v)?;
+        let per_mm = match side {
+            Side::Left | Side::Right => f64::from(self.dst.w) / self.panel_mm.0,
+            Side::Top | Side::Bottom => f64::from(self.dst.h) / self.panel_mm.1,
+        };
+        crate::geom::mm_to_px(mm, per_mm)
+    }
+}
+
+/// Шаг 2 конвейера: по одной записи на панель, в порядке `desk.panels`.
+///
+/// Панель занимает в столе мм-прямоугольник `(left_mm - desk.left_mm,
+/// top_mm - desk.top_mm, width_mm, height_mm)`; оси стол-источник
+/// изотропны (`mm_per_px` одна на весь стол), поэтому `src = win.x +
+/// rel / mm_per_px`, `w = width_mm / mm_per_px` — та же аффинная карта, что
+/// и у всего окна, без второй интерполяции (спека §5).
+///
+/// Порог `threshold_mm` сравнивается с `gap_mm` в миллиметрах, а не в
+/// пикселях: при 3.793 px/мм на HDMI-0 против 3.211 px/мм на DP-2 один и тот
+/// же физический сдвиг получил бы разную стратегию на двух экранах (спека
+/// §6). Знак включительный: ровно 60 мм — ещё crossfade.
+pub fn panel_fits(win: &Window, desk: &Desk, threshold_mm: f64) -> Vec<PanelFit> {
+    let inv = 1.0 / win.mm_per_px;
+    desk.panels
+        .iter()
+        .map(|p| {
+            let rel_x = p.left_mm - desk.left_mm;
+            let rel_y = p.top_mm - desk.top_mm;
+            let src = RectF64::new(
+                win.x_px + rel_x * inv,
+                win.y_px + rel_y * inv,
+                p.width_mm * inv,
+                p.height_mm * inv,
+            );
+            let bounds = RectF64::new(0.0, 0.0, f64::from(win.src_w), f64::from(win.src_h));
+            let present = src.intersection(&bounds);
+            let mut missing: Vec<(Side, f64)> = Vec::new();
+            if src.x < 0.0 {
+                missing.push((Side::Left, -src.x * win.mm_per_px));
+            }
+            if src.right() > bounds.right() {
+                missing.push((Side::Right, (src.right() - bounds.right()) * win.mm_per_px));
+            }
+            if src.y < 0.0 {
+                missing.push((Side::Top, -src.y * win.mm_per_px));
+            }
+            if src.bottom() > bounds.bottom() {
+                missing.push((Side::Bottom, (src.bottom() - bounds.bottom()) * win.mm_per_px));
+            }
+            let gap_mm = missing.iter().map(|(_, v)| *v).fold(0.0f64, f64::max);
+            let kind = match missing.len() {
+                0 => FillKind::None,
+                _ if gap_mm <= threshold_mm => FillKind::Crossfade,
+                _ => FillKind::Patches,
+            };
+            PanelFit {
+                name: p.name.clone(),
+                src,
+                dst: p.dst,
+                panel_mm: (p.width_mm, p.height_mm),
+                fill: FillSpec { present, missing, gap_mm, kind },
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -722,5 +855,163 @@ mod tests {
         assert!((w.x_px - 2.0 * (9000.0 - w.w_px)).abs() < 1e-9, "x_px={}", w.x_px);
         assert_eq!(w.y_px, 0.0);
         assert!(w.x_px + w.w_px > 9000.0, "окно обязано торчать за правым краем");
+    }
+
+    /// Окно при заданном `--shift` и его разбивка на панели. Порог —
+    /// аргумент: он обязан быть флагом, а не константой.
+    fn fits(shift_mm: (f64, f64), threshold: f64, src: (u32, u32)) -> Vec<PanelFit> {
+        let d = authors_desk();
+        let w = desk_fit(src, &d, Anchor::TopLeft, shift_mm, 4.0).expect("window");
+        panel_fits(&w, &d, threshold)
+    }
+
+    #[test]
+    fn no_shift_gives_two_panels_with_no_fill() {
+        let f = fits((0.0, 0.0), 60.0, (8930, 3400));
+        assert_eq!(f.len(), 2);
+        assert_eq!((f[0].name.as_str(), f[1].name.as_str()), ("HDMI-0", "DP-2"));
+        assert_eq!((f[0].src.x, f[0].src.w), (0.0, 2700.0));
+        assert_eq!((f[0].src.y, f[0].src.h), (0.0, 3400.0));
+        // DP-2 начинается на 295 мм от левого края стола: 295 / 0.1 = 2950 px
+        assert_eq!((f[1].src.x, f[1].src.w), (2950.0, 5980.0));
+        for p in &f {
+            assert!(matches!(p.fill.kind, FillKind::None), "{:?}", p.fill);
+            assert!(p.fill.missing.is_empty());
+        }
+    }
+
+    #[test]
+    fn shift_right_exhausts_the_right_panel_by_exactly_the_shift_in_mm() {
+        let f = fits((150.0, 0.0), 60.0, (8930, 3400));
+        assert!(matches!(f[0].fill.kind, FillKind::None), "левая панель в безопасности: {:?}", f[0].fill);
+        assert_eq!(f[1].src.x, 1500.0 + 2950.0);
+        assert_eq!(f[1].src.right(), 4450.0 + 5980.0); // 10430 > 8930
+        assert_eq!(f[1].fill.missing.as_slice(), &[(Side::Right, 150.0)]);
+        assert!(matches!(f[1].fill.kind, FillKind::Patches));
+        // present = то, что реально есть в источнике
+        assert_eq!((f[1].fill.present.x, f[1].fill.present.right()), (4450.0, 8930.0));
+        assert_eq!(f[1].fill.present.w, 8930.0 - 4450.0);
+    }
+
+    #[test]
+    fn shift_left_puts_the_field_under_the_icons() {
+        let f = fits((-150.0, 0.0), 60.0, (8930, 3400));
+        assert_eq!(f[0].src.x, -1500.0);
+        assert_eq!(f[0].fill.missing.as_slice(), &[(Side::Left, 150.0)]);
+        assert!(matches!(f[0].fill.kind, FillKind::Patches));
+        assert_eq!(f[0].fill.present.x, 0.0);
+        assert_eq!(f[0].fill.present.w, 2700.0 - 1500.0);
+    }
+
+    #[test]
+    fn small_field_takes_crossfade_not_patches() {
+        // 40 мм < 60 мм
+        let f = fits((-40.0, 0.0), 60.0, (8930, 3400));
+        assert_eq!(f[0].fill.gap_mm, 40.0);
+        assert!(matches!(f[0].fill.kind, FillKind::Crossfade), "{:?}", f[0].fill.kind);
+    }
+
+    #[test]
+    fn threshold_is_a_flag_not_a_constant() {
+        let a = fits((-40.0, 0.0), 30.0, (8930, 3400));
+        assert!(matches!(a[0].fill.kind, FillKind::Patches));
+        let b = fits((-40.0, 0.0), 150.0, (8930, 3400));
+        assert!(matches!(b[0].fill.kind, FillKind::Crossfade));
+    }
+
+    #[test]
+    fn exactly_the_threshold_is_still_crossfade() {
+        // спека §6: «поле <= 60 мм» — знак сравнения включительный, поэтому
+        // ровно 60 мм остаётся crossfade, а 61 мм уже уходит в патчи
+        let at = fits((-60.0, 0.0), 60.0, (8930, 3400));
+        assert_eq!(at[0].fill.gap_mm, 60.0);
+        assert!(matches!(at[0].fill.kind, FillKind::Crossfade), "{:?}", at[0].fill);
+        let over = fits((-61.0, 0.0), 60.0, (8930, 3400));
+        assert_eq!(over[0].fill.gap_mm, 61.0);
+        assert!(matches!(over[0].fill.kind, FillKind::Patches), "{:?}", over[0].fill);
+    }
+
+    #[test]
+    fn vertical_shift_reports_top_and_bottom() {
+        let f = fits((0.0, -50.0), 60.0, (8930, 3400));
+        assert_eq!(f[0].fill.missing.as_slice(), &[(Side::Top, 50.0)]);
+        let g = fits((0.0, 50.0), 60.0, (8930, 3400));
+        assert_eq!(g[0].fill.missing.as_slice(), &[(Side::Bottom, 50.0)]);
+    }
+
+    #[test]
+    fn corner_shift_reports_two_sides_and_max_gap() {
+        let f = fits((-150.0, -50.0), 60.0, (8930, 3400));
+        assert_eq!(f[0].fill.missing.len(), 2);
+        assert!(f[0].fill.missing.contains(&(Side::Left, 150.0)));
+        assert!(f[0].fill.missing.contains(&(Side::Top, 50.0)));
+        assert_eq!(f[0].fill.gap_mm, 150.0);
+    }
+
+    #[test]
+    fn dst_rects_are_the_canvas_rects_untouched() {
+        let f = fits((150.0, 0.0), 60.0, (8930, 3400));
+        assert_eq!(f[0].dst, RectPx { x: 0, y: 0, w: 1024, h: 1280 });
+        assert_eq!(f[1].dst, RectPx { x: 1024, y: 200, w: 1920, h: 1080 });
+    }
+
+    #[test]
+    fn panorama_wider_than_desk_runs_out_vertically_instead() {
+        // 8930 x 1200 => окно по высоте = весь источник
+        let f = fits((0.0, 0.0), 60.0, (8930, 1200));
+        let w = desk_fit((8930, 1200), &authors_desk(), Anchor::TopLeft, (0.0, 0.0), 4.0).expect("w");
+        assert!((w.h_px - 1200.0).abs() < 1e-6);
+        assert!(f.iter().all(|p| p.fill.missing.is_empty()), "при нулевом сдвиге дыр нет");
+        let w2 = desk_fit((8930, 1200), &authors_desk(), Anchor::Center, (0.0, -80.0), 4.0).expect("w2");
+        let g = panel_fits(&w2, &authors_desk(), 60.0);
+        assert_eq!(g[0].fill.gap_mm, 80.0);
+    }
+
+    #[test]
+    fn gap_px_counts_canvas_pixels_not_source_pixels() {
+        // 60 мм поля на HDMI-0: 1024 px / 270 мм = 3.7926 px/мм -> 228 px холста
+        let f = fits((-60.0, 0.0), 60.0, (8930, 3400));
+        assert_eq!(f[0].fill.missing.as_slice(), &[(Side::Left, 60.0)]);
+        assert_eq!(f[0].gap_px(Side::Left), Some(228));
+        // у DP-2 при том же сдвиге левой дыры нет вообще: src.x = 2350 > 0
+        assert_eq!(f[1].gap_px(Side::Left), None);
+        // те же 60 мм поля на DP-2 даёт другой сдвиг: rel_x 295 мм съедается
+        // первым, значит нужно -355 мм. Плотность здесь 1920 px / 598 мм =
+        // 3.2107 px/мм -> 193 px холста, а не 228
+        let g = fits((-355.0, 0.0), 60.0, (8930, 3400));
+        assert_eq!(g[1].fill.missing.as_slice(), &[(Side::Left, 60.0)]);
+        assert_eq!(g[1].gap_px(Side::Left), Some(193));
+    }
+
+    #[test]
+    fn panel_wholly_past_the_source_has_an_empty_present_and_overflow_gap() {
+        // dx = +2000 мм: HDMI-0 целиком за правым краем (src 20000..22700 при
+        // ширине источника 8930), пересечение обязано схлопнуться в нуль
+        let f = fits((2000.0, 0.0), 60.0, (8930, 3400));
+        assert!(f[0].fill.present.is_empty(), "{:?}", f[0].fill.present);
+        assert_eq!(f[0].fill.present.w, 0.0);
+        assert!(f[1].fill.present.is_empty(), "{:?}", f[1].fill.present);
+        // дыра — вынос за границу источника (22700 - 8930) * 0.1 = 1377 мм, а
+        // не весь сдвиг 2000 мм: левый край панели за источником не торчал
+        assert_eq!(f[0].fill.missing.as_slice(), &[(Side::Right, 1377.0)]);
+        assert_eq!(f[0].fill.gap_mm, 1377.0);
+        assert!(matches!(f[0].fill.kind, FillKind::Patches), "{:?}", f[0].fill);
+        // gap_px не зажимается в ширину панели: 1377 мм * 3.7926 px/мм = 5222
+        // px холста при 1024 — вся панель под достройку (зажим — Task 11)
+        assert_eq!(f[0].gap_px(Side::Right), Some(5222));
+    }
+
+    #[test]
+    fn unusable_threshold_falls_to_patches_not_a_silent_crossfade() {
+        let f = fits((-150.0, 0.0), f64::NAN, (8930, 3400));
+        // gap_mm <= NaN ложно, поэтому при битом пороге ветка Crossfade
+        // недостижима: молчаливого crossfade не бывает, вердикт — самый
+        // строгий из двух возможных
+        assert_eq!(f[0].fill.gap_mm, 150.0);
+        assert!(matches!(f[0].fill.kind, FillKind::Patches), "{:?}", f[0].fill);
+        // тот же сдвиг при конечном пороге даёт crossfade: отвергнут именно
+        // порог, а не геометрия
+        let ok = fits((-150.0, 0.0), 150.0, (8930, 3400));
+        assert!(matches!(ok[0].fill.kind, FillKind::Crossfade), "{:?}", ok[0].fill);
     }
 }
