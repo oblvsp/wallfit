@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod geom;
+pub mod layout;
 
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
