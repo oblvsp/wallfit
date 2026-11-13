@@ -66,50 +66,108 @@ fn take_uint(s: &str) -> Option<(u64, &str)> {
     Some((s[..n].parse::<u64>().ok()?, &s[n..]))
 }
 
+/// Цифровая цепочка, обязанная заканчиваться ровно на `delim` — это `\d+`
+/// апстрима, прижатый следующим символом формата. Без требования разделителя
+/// `1024z/340x...` молча разобралось бы в `1024`. Разделитель сюда входит, а
+/// не остаётся следующему шагу, как `+` в `\+(-?\d+)`: тот снимает `take_offset`.
+fn take_uint_before(s: &str, delim: char) -> Option<(u64, &str)> {
+    let (v, rest) = take_uint(s)?;
+    Some((v, rest.strip_prefix(delim)?))
+}
+
 /// `+0`, `+1024`, `+-1080`: xrandr пишет префикс `+`, а знак смещения — внутри.
-fn take_offset(s: &str) -> Option<(i32, &str)> {
-    let body = if let Some(rest) = s.strip_prefix('+') { rest } else { s };
-    let (neg, digits) = if let Some(rest) = body.strip_prefix('-') {
-        (true, rest)
-    } else if let Some(rest) = body.strip_prefix('+') {
-        (false, rest)
-    } else {
-        (false, body)
+/// Префикс обязателен (как `\+` у апстрима), двойной `++1024` не разбирается.
+/// Арифметика знаков — только `checked_*`: на `-9223372036854775808` обычное
+/// `-v` паникует ещё в debug. Значение остаётся в `i64`, а в `i32` замыкается
+/// уже на уровне строки: отказ по диапазону не должен сбивать левое совпадение.
+fn take_offset(s: &str) -> Option<(i64, &str)> {
+    let rest = s.strip_prefix('+')?;
+    let (neg, digits) = match rest.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, rest),
     };
     let (v, rest) = take_uint(digits)?;
-    let signed = if neg { -(v as i64) } else { v as i64 };
-    Some((i32::try_from(signed).ok()?, rest))
+    let magnitude = i64::try_from(v).ok()?;
+    Some((if neg { magnitude.checked_neg()? } else { magnitude }, rest))
+}
+
+/// Потолок геометрии `xrandr`: размеры панели — значения протокола, практически
+/// не выше 32767 (спека §4). Всё, что больше, — уже не вывод `xrandr`, и в
+/// `i32`-арифметике канваса такой размер врёт знаком.
+const XRANDR_GEOMETRY_MAX: u64 = 32_767;
+
+/// Шесть полей геометрии, которые автомат вынимает из строки: только
+/// грамматический результат, до имени, до потолка `xrandr` и до сужения в `i32`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Geometry {
+    w: u64,
+    mm_w: u64,
+    h: u64,
+    mm_h: u64,
+    x: i64,
+    y: i64,
+}
+
+/// Попытка сопоставить автомат, начиная ровно с первого символа `s`.
+/// Все `\d+` здесь — максимальные цепочки: откатываться внутри них некуда,
+/// следующий символ обязан быть разделителем, поэтому жадность `re.search`
+/// воспроизводится без бэктрекинга.
+fn match_geometry(s: &str) -> Option<Geometry> {
+    let (w, rest) = take_uint_before(s, '/')?;
+    let (mm_w, rest) = take_uint_before(rest, 'x')?;
+    let (h, rest) = take_uint_before(rest, '/')?;
+    // здесь `+` не снимаем: он принадлежит `\+(-?\d+)`, а его проверяет
+    // `take_offset` — без цифр после `+` кандидат отваливается сам
+    let (mm_h, rest) = take_uint(rest)?;
+    let (x, rest) = take_offset(rest)?;
+    let (y, _) = take_offset(rest)?;
+    Some(Geometry {
+        w,
+        mm_w,
+        h,
+        mm_h,
+        x,
+        y,
+    })
+}
+
+/// То же, что `re.search` у апстрима: шаблон ищется по всей строке, а не
+/// берётся из одного заранее выбранного поля. Хвост после последнего смещения
+/// апстрим не смотрит, поэтому и мы его не смотрим.
+fn search_geometry(line: &str) -> Option<Geometry> {
+    line.char_indices()
+        .filter(|(_, c)| c.is_ascii_digit())
+        .find_map(|(i, _)| match_geometry(&line[i..]))
 }
 
 /// Разбор строки `xrandr --listmonitors` вида `1024/340x1280/270+0+0`.
 ///
 /// `regex` в зависимость не берём (список ядра закрыт), поэтому разбор идёт
 /// посимвольно — это ручной порт того же автомата, что и регэксп апстрима
-/// `engine.py:265`: `(\d+)/(\d+)x(\d+)/(\d+)\+(-?\d+)\+(-?\d+)`.
-/// Префикс `+` у смещений — часть формата xrandr, а знак стоит уже после него
-/// (`+-1080`).
+/// `engine.py:241`: `(\d+)/(\d+)x(\d+)/(\d+)\+(-?\d+)\+(-?\d+)`. Множество
+/// принятых/отвергнутых строк обязано совпадать с ним: шаблон ищем по всей
+/// строке, числовое поле обязано упираться в разделитель, `+` перед каждым
+/// смещением обязателен, а знак стоит уже после него (`+-1080`).
+///
+/// Отличия от апстрима мандатные (спека §4) и применяются уже к левому
+/// совпадению, как `re.search`: `w`/`h` выше потолка `xrandr` 32767 и смещения
+/// вне `i32` отвергаются целиком, а не доезжают до арифметики канваса.
 pub fn parse_monitor_line(line: &str) -> Option<MonitorRaw> {
+    let g = search_geometry(line)?;
+    if g.w > XRANDR_GEOMETRY_MAX || g.h > XRANDR_GEOMETRY_MAX {
+        return None;
+    }
+    // имя — последнее поле строки, как `line.split()[-1]` у апстрима: у строки,
+    // кончающейся `[unknown]`, геометрия стоит до него (спека §12, риск 2)
     let name = line.split_whitespace().last()?.to_string();
-    let tok = line
-        .split_whitespace()
-        .find(|t| t.contains('/') && t.contains('x'))?;
-    let (w_s, rest) = tok.split_once('/')?;
-    let (mmw_s, rest) = rest.split_once('x')?;
-    let (h_s, rest) = rest.split_once('/')?;
-    let (w, _) = take_uint(w_s)?;
-    let (mm_w, _) = take_uint(mmw_s)?;
-    let (h, _) = take_uint(h_s)?;
-    let (mm_h, rest) = take_uint(rest)?;
-    let (x, rest) = take_offset(rest)?;
-    let (y, _) = take_offset(rest)?;
     Some(MonitorRaw {
         name,
-        x,
-        y,
-        w: u32::try_from(w).ok()?,
-        h: u32::try_from(h).ok()?,
-        mm_w: mm_w as f64,
-        mm_h: mm_h as f64,
+        x: i32::try_from(g.x).ok()?,
+        y: i32::try_from(g.y).ok()?,
+        w: u32::try_from(g.w).ok()?,
+        h: u32::try_from(g.h).ok()?,
+        mm_w: g.mm_w as f64,
+        mm_h: g.mm_h as f64,
     })
 }
 
@@ -132,34 +190,44 @@ impl Layout {
 /// Габарит канваса сдвигается к нулю: `x0`/`y0` — минимум по всем мониторам,
 /// поэтому канвас всегда стартует с `(0, 0)`, даже если один экран стоит
 /// левее или выше других. `None` — если не разобралось ни одного монитора.
+///
+/// Вся арифметика полей, пришедших извне, идёт в `i64` и замыкается
+/// `try_from`: в `i32`/`u32` bounding box попадает только то, что в них влезаёт
+/// (спека §4: «арифметика геометрии — `checked_*`»). Наивное `m.x + m.w as i32`
+/// на выводе, похожем на xrandr, но не настоящем, переполняется — panic в debug
+/// и молча неверный канвас в release.
 pub fn layout_from_lines(out: &str, bezels: &BTreeMap<String, f64>) -> Option<Layout> {
     let raw: Vec<MonitorRaw> = out.lines().filter_map(parse_monitor_line).collect();
     if raw.is_empty() {
         return None;
     }
-    let x0 = raw.iter().map(|m| m.x).min().unwrap_or(0);
-    let y0 = raw.iter().map(|m| m.y).min().unwrap_or(0);
-    let x1 = raw.iter().map(|m| m.x + m.w as i32).max()?;
-    let y1 = raw.iter().map(|m| m.y + m.h as i32).max()?;
+    let x0 = i64::from(raw.iter().map(|m| m.x).min()?);
+    let y0 = i64::from(raw.iter().map(|m| m.y).min()?);
+    let x1 = raw.iter().map(|m| i64::from(m.x) + i64::from(m.w)).max()?;
+    let y1 = raw.iter().map(|m| i64::from(m.y) + i64::from(m.h)).max()?;
+    // размах bbox не обязан влезать в u32: i64 тут как раз для этого
     let u = u32::try_from(x1 - x0).ok()?;
     let v = u32::try_from(y1 - y0).ok()?;
     let monitors = raw
         .into_iter()
-        .map(|m| {
+        .map(|m| -> Option<Monitor> {
             let (mm_w, mm_h) = panel_mm(m.w, m.h, m.mm_w, m.mm_h);
             let bezel_mm = bezel_for(bezels, &m.name).unwrap_or(0.0);
-            Monitor {
+            // сдвиг к нулю тоже в i64: `m.x - x0` при x0 около i32::MIN не влезает в i32
+            let x = i32::try_from(i64::from(m.x) - x0).ok()?;
+            let y = i32::try_from(i64::from(m.y) - y0).ok()?;
+            Some(Monitor {
                 name: m.name,
-                x: m.x - x0,
-                y: m.y - y0,
+                x,
+                y,
                 w: m.w,
                 h: m.h,
                 mm_w,
                 mm_h,
                 bezel_mm,
-            }
+            })
         })
-        .collect();
+        .collect::<Option<Vec<Monitor>>>()?;
     Some(Layout {
         width: u,
         height: v,
@@ -200,8 +268,8 @@ pub fn icon_zone(layout: &Layout) -> Option<RectPx> {
     let left = layout.monitors.iter().min_by_key(|m| (m.x, m.y))?;
     let h = ((f64::from(layout.height) * 0.42) as u32).min(left.h).max(1);
     Some(RectPx {
-        x: left.x as u32,
-        y: left.y as u32,
+        x: u32::try_from(left.x).ok()?,
+        y: u32::try_from(left.y).ok()?,
         w: left.w.max(1),
         h,
     })
@@ -283,14 +351,123 @@ mod tests {
         assert_eq!((m.w, m.h), (1920, 1080));
     }
 
+    /// Границы автомата в обе стороны. Ожидаемое значение — дословный вердикт
+    /// регэкспа апстрима (`engine.py:241`), сверенный `python3` на этих же
+    /// строках: то, что принимает `re.search`, принимаем мы, и наоборот.
     #[rstest]
-    #[case(" 0: + 1024/340x1280/270+0+0        [unknown]")]
+    // реальный формат xrandr
+    #[case(" 1: +HDMI-0 1024/340x1280/270+0+0        HDMI-0", Some((1024, 1280, 0, 0)))]
+    #[case(" 2: +DP-0 1920/527x1080/297+1024+-1080   DP-0", Some((1920, 1080, 1024, -1080)))]
+    // `re.search` ищет по всей строке: мусор перед геометрией не мешает
+    #[case(" 0: +*DP-2 foo/1920/598x1080/336+1024+200   DP-2", Some((1920, 1080, 1024, 200)))]
+    // хвост после последнего смещения апстрим не смотрит
+    #[case(" 0: +*DP-2 1920/598x1080/336+1024+200z   DP-2", Some((1920, 1080, 1024, 200)))]
+    // мусор внутри числового поля: `(\d+)` обязан упёреться в разделитель
+    #[case(" 1: +HDMI-0 1024z/340x1280/270+0+0        HDMI-0", None)]
+    #[case(" 1: +HDMI-0 1024/340x1280/270z+0+0        HDMI-0", None)]
+    // префикс `+` у смещения обязателен: `\+(-?\d+)`
+    #[case(" 2: +DP-0 1920/527x1080/297+1024-1080   DP-0", None)]
+    #[case(" 2: +DP-0 1920/527x1080/297-1024+-1080   DP-0", None)]
+    // двойной `+` — не `\+(-?\d+)`
+    #[case(" 0: +*DP-2 1920/598x1080/336++1024+200   DP-2", None)]
+    // заголовочные и пустые строки
+    #[case("Monitors: 2", None)]
+    #[case("Screen 0: current 2944 x 1280", None)]
+    #[case("", None)]
+    fn parse_monitor_line_matches_upstream_grammar(
+        #[case] line: &str,
+        #[case] want: Option<(u32, u32, i32, i32)>,
+    ) {
+        assert_eq!(
+            parse_monitor_line(line).map(|m| (m.w, m.h, m.x, m.y)),
+            want,
+            "расхождение с `re.search` апстрима на {line:?}"
+        );
+    }
+
+    /// Кривой случай апстрима: у строки, кончающейся `[unknown]`, имя — последнее
+    /// поле (`[unknown]`), а геометрия стоит до него. Спека §12, риск 2.
+    #[test]
+    fn parse_monitor_line_accepts_line_terminated_by_unknown() {
+        let m = parse_monitor_line(" 0: + 1024/340x1280/270+0+0        [unknown]")
+            .expect("апстрим принимает такую строку");
+        assert_eq!((m.w, m.h, m.x, m.y), (1024, 1280, 0, 0));
+        assert_eq!(m.name, "[unknown]");
+    }
+
+    #[rstest]
+    #[case("Monitors: 2")]
     #[case("Screen 0: current 2944 x 1280")]
     #[case("")]
     fn parse_monitor_line_rejects_junk(#[case] line: &str) {
-        // строка заголовка и пустая не должны порождать монитор; `[unknown]` —
-        // обратный случай: апстрим её принимает, и мы принимаем (спека §12, риск 2).
-        assert!(parse_monitor_line(line).is_none() || line.contains("[unknown]"));
+        // строка заголовка и пустая не должны порождать монитор
+        assert!(parse_monitor_line(line).is_none());
+    }
+
+    #[test]
+    fn parse_monitor_line_rejects_offsets_outside_i32() {
+        // i64::MIN: `-(v as i64)` на этом значении и есть «attempt to negate with overflow»
+        assert!(take_offset("+-9223372036854775808").is_none());
+        assert!(take_offset("+9223372036854775808").is_none());
+        // знак внутри смещения легален, i32::MIN целиком влезает
+        assert_eq!(take_offset("+-1080"), Some((-1080_i64, "")));
+        assert_eq!(take_offset("+-2147483648"), Some((i64::from(i32::MIN), "")));
+        assert_eq!(take_offset("+2147483647"), Some((i64::from(i32::MAX), "")));
+        for line in [
+            " 0: +DP-0 1920/527x1080/297+0+-9223372036854775808 DP-0",
+            " 0: +DP-0 1920/527x1080/297+0+-2147483649 DP-0",
+            " 0: +DP-0 1920/527x1080/297+2147483648+0 DP-0",
+        ] {
+            assert!(parse_monitor_line(line).is_none(), "смещение вне i32: {line:?}");
+        }
+        // в i64 такое смещение — ещё левое совпадение автомата: на вторую
+        // геометрию в строке мы не перескакиваем, как и `re.search`
+        let jump = " 0: +DP-0 1920/527x1080/297+0+2147483648 1024/340x1280/270+0+0 DP-0";
+        assert!(parse_monitor_line(jump).is_none());
+    }
+
+    #[test]
+    fn parse_monitor_line_rejects_geometry_above_xrandr_ceiling() {
+        // 3_000_000_000 влезает в u32, но `m.w as i32` на нём становится
+        // отрицательным -> канвас молча считался бы иначе (спека §4: потолок 32767)
+        assert!(parse_monitor_line(" 0: +DP-2 3000000000/598x1080/336+1024+200 DP-2").is_none());
+        assert!(parse_monitor_line(" 0: +DP-2 1920/598x4294967295/336+1024+200 DP-2").is_none());
+        assert!(parse_monitor_line(" 0: +DP-2 99999999999999999999/598x1080/336+0+0 DP-2").is_none());
+        // на границе потолка разбор живёт
+        assert!(parse_monitor_line(" 0: +DP-2 32767/598x32767/336+0+0 DP-2").is_some());
+    }
+
+    #[test]
+    fn layout_from_lines_drops_monitors_above_xrandr_ceiling() {
+        // сегодня без потолка §4: x1 = max(1024 + (3000000000 as i32), 1024) = 1024,
+        // т. е. канвас 1024x1280, в который монитор шириной 3e9 вошёл кривым знаком
+        let only_huge = " 0: +DP-2 3000000000/598x1080/336+1024+200   DP-2";
+        assert!(layout_from_lines(only_huge, &BTreeMap::new()).is_none());
+
+        let mixed = " 0: +DP-2 3000000000/598x1080/336+1024+200   DP-2\n\
+                     1: +HDMI-0 1024/340x1280/270+0+0        HDMI-0";
+        let l = layout_from_lines(mixed, &BTreeMap::new()).expect("целый монитор остаётся");
+        assert_eq!(l.monitors.len(), 1);
+        assert_eq!(l.monitors[0].name, "HDMI-0");
+        assert_eq!((l.width, l.height), (1024, 1280));
+    }
+
+    #[test]
+    fn layout_from_lines_is_none_when_bbox_span_does_not_fit_u32() {
+        // i32::MIN .. i32::MAX + ширина: `m.x + m.w as i32` на этом диапазоне
+        // в debug падает с «attempt to add with overflow»
+        let out = " 0: +DP-0 1920/527x1080/297+-2147483648+0 DP-0\n\
+                   1: +DP-2 1920/598x1080/336+2147483647+0 DP-2";
+        assert!(layout_from_lines(out, &BTreeMap::new()).is_none());
+    }
+
+    #[test]
+    fn layout_from_lines_still_normalizes_a_single_monitor_at_i32_min() {
+        // экстремальный, но замкнутый вход: сдвиг к нулю считается в i64 и не паникует
+        let out = " 0: +DP-0 1920/527x1080/297+-2147483648+0 DP-0";
+        let l = layout_from_lines(out, &BTreeMap::new()).expect("один монитор");
+        assert_eq!((l.width, l.height), (1920, 1080));
+        assert_eq!((l.monitors[0].x, l.monitors[0].y), (0, 0));
     }
 
     #[test]
