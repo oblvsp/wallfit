@@ -2,7 +2,8 @@
 //!
 //! Порт `desk_geometry` (`engine.py:325-360`) формула в формулу: порядок
 //! обхода, пороги совпадения краёв и три ветки вертикали — апстримные.
-//! Отличия только мандатные (спека §4): неизвестные мм и пустая раскладка дают
+//! Отличия только мандатные (спека §4): некорректные мм — нулевые,
+//! отрицательные или неконечные — и пустая раскладка дают
 //! `Error::GeometryUnavailable` (rc=4) вместо молчаливого пиксельного фолбэка,
 //! а панель хранит `RectPx` целиком вместо четырёх полей канваса — поэтому её
 //! смещение обязано влезать в `u32`, иначе оно читалось бы как заворот.
@@ -34,11 +35,24 @@ pub struct Desk {
     pub height_mm: f64,
 }
 
+/// Размер в мм обязан быть конечным и строго положительным. Одного `mm <= 0`
+/// мало: `inf <= 0.0` и `NaN <= 0.0` — оба false, поэтому бесконечность
+/// проходила проверку и молча уезжала в габарит стола. В `--monitors` она
+/// достижима напрямую (`serde_json` насыщает `1e999` до inf).
+fn invalid_mm(mm: f64) -> bool {
+    !(mm.is_finite() && mm > 0.0)
+}
+
 /// Пиксели на миллиметр по каждой оси панели отдельно: числа анаморфны
 /// (HDMI-0 3.793 x 3.765, DP-2 3.211 x 3.214), поэтому «один масштаб»
 /// на панель — ошибка, а не упрощение.
+///
+/// `None` — если мм нулевые, отрицательные или неконечные, либо сторона
+/// канваса пуста: `dst.w / inf` дал бы нулевую плотность, а её запрещено
+/// подавать в `geom::px_span` (постоянное требование Task 2) — там она
+/// превращается в inf/NaN вместо полосы.
 pub fn px_per_mm(p: &DeskPanel) -> Option<(f64, f64)> {
-    if p.width_mm <= 0.0 || p.height_mm <= 0.0 || p.dst.w == 0 || p.dst.h == 0 {
+    if invalid_mm(p.width_mm) || invalid_mm(p.height_mm) || p.dst.w == 0 || p.dst.h == 0 {
         return None;
     }
     Some((
@@ -91,11 +105,11 @@ pub fn desk_geometry(layout: &Layout) -> Result<Desk, Error> {
                 .to_string(),
         });
     }
-    if layout.monitors.iter().any(|m| m.mm_w <= 0.0 || m.mm_h <= 0.0) {
+    if layout.monitors.iter().any(|m| invalid_mm(m.mm_w) || invalid_mm(m.mm_h)) {
         return Err(Error::GeometryUnavailable {
-            reason: "xrandr reported 0x0 mm for at least one monitor; \
-                     physical continuity cannot be computed, pass --monitors \
-                     with real mm sizes"
+            reason: "xrandr reported non-positive or non-finite mm for at least \
+                     one monitor; physical continuity cannot be computed, pass \
+                     --monitors with real mm sizes"
                 .to_string(),
         });
     }
@@ -230,6 +244,58 @@ mod tests {
     }
 
     #[test]
+    fn unsorted_monitor_list_is_laid_out_in_canvas_order() {
+        // тот же стол автора, но DP-2 перечислен раньше HDMI-0: обход обязан
+        // идти по канвасу (x, y) — иначе курсор стартует с корпуса DP-2, а
+        // эталоном вертикали станет правый монитор
+        let l = Layout {
+            width: 2944,
+            height: 1280,
+            monitors: vec![
+                mon("DP-2", 1024, 200, 1920, 1080, (598.0, 336.0), 5.0),
+                mon("HDMI-0", 0, 0, 1024, 1280, (270.0, 340.0), 20.0),
+            ],
+            bezels: BTreeMap::new(),
+        };
+        let d = desk_geometry(&l).expect("desk");
+        assert_eq!(d.panels[0].name, "HDMI-0");
+        assert_eq!(d.panels[1].name, "DP-2");
+        // числа ровно те же, что у отсортированной фикстуры: 20 -> 315 при
+        // зазоре 20 + 5, правый монитор опущен на 4 мм
+        assert_eq!((d.panels[0].left_mm, d.panels[1].left_mm), (20.0, 315.0));
+        assert_eq!((d.panels[0].top_mm, d.panels[1].top_mm), (0.0, 4.0));
+        assert_eq!((d.left_mm, d.width_mm, d.height_mm), (20.0, 893.0, 340.0));
+        assert_eq!(d.panels[0].dst, RectPx { x: 0, y: 0, w: 1024, h: 1280 });
+        assert_eq!(d.panels[1].dst, RectPx { x: 1024, y: 200, w: 1920, h: 1080 });
+    }
+
+    #[test]
+    fn equal_x_panels_are_ordered_by_y_so_upper_one_is_the_reference() {
+        // колонка из двух мониторов при одном x: tie-break по y обязан ставить
+        // первым верхний (y = 0), хотя в списке он второй — он задаёт и порядок
+        // курсора, и плотность эталона, от которого считается вертикаль
+        let l = Layout {
+            width: 1920,
+            height: 2360,
+            monitors: vec![
+                mon("HDMI-0", 0, 1080, 1024, 1280, (270.0, 340.0), 20.0),
+                mon("DP-3", 0, 0, 1920, 1080, (598.0, 336.0), 5.0),
+            ],
+            bezels: BTreeMap::new(),
+        };
+        let d = desk_geometry(&l).expect("desk");
+        assert_eq!(d.panels[0].name, "DP-3");
+        assert_eq!(d.panels[1].name, "HDMI-0");
+        // курсор идёт за первым отсортированным: 598 + 2 * 5 = 608, затем
+        // плюс левый корпус HDMI-0 -> 628
+        assert_eq!((d.panels[0].left_mm, d.panels[1].left_mm), (5.0, 628.0));
+        // эталон DP-3 даёт плотность 1080/336 px/мм, поэтому сдвиг канваса в
+        // 1080 px — это ровно 336 мм; от эталона HDMI-0 вышло бы -286.875
+        assert_eq!((d.panels[0].top_mm, d.panels[1].top_mm), (0.0, 336.0));
+        assert_eq!((d.left_mm, d.width_mm, d.height_mm), (5.0, 893.0, 676.0));
+    }
+
+    #[test]
     fn bottom_aligned_branch_when_canvas_bottoms_match() {
         // HDMI-0 1280 высоты с y=0, DP-2 1080 с y=200 -> низ канваса 1280 у обоих
         let d = desk_geometry(&authors_layout()).expect("desk");
@@ -302,6 +368,36 @@ mod tests {
         assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
     }
 
+    /// Раскладка автора, у которой у первого монитора битая пара мм.
+    fn bad_mm_layout(mm: (f64, f64)) -> Layout {
+        Layout {
+            width: 2944,
+            height: 1280,
+            monitors: vec![
+                mon("HDMI-0", 0, 0, 1024, 1280, mm, 20.0),
+                mon("DP-2", 1024, 200, 1920, 1080, (598.0, 336.0), 5.0),
+            ],
+            bezels: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn infinite_or_nan_mm_is_geometry_unavailable_not_silent_infinity() {
+        // путь достижим из `--monitors`: serde_json насыщает `1e999` до inf, а
+        // `config.rs` конечность мм не проверяет. Прежний guard (`mm <= 0.0`)
+        // такой пропуск не ловил: `inf <= 0.0` — false, поэтому бесконечность
+        // уезжала прямо в `Desk.width_mm`, а при битом `mm_h` плотность
+        // эталона становилась нулём и третья ветка рисовала inf в
+        // `Desk.top_mm`/`height_mm` вместо rc 4
+        for bad in [f64::INFINITY, f64::NAN] {
+            for l in [bad_mm_layout((bad, 340.0)), bad_mm_layout((270.0, bad))] {
+                let e = desk_geometry(&l).expect_err("неконечные мм обязаны быть ошибкой");
+                assert_eq!(e.rc(), 4);
+                assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
+            }
+        }
+    }
+
     #[test]
     fn panel_mm_sum_plus_gaps_equals_desk_width() {
         let d = desk_geometry(&authors_layout()).expect("desk");
@@ -334,6 +430,25 @@ mod tests {
         let e = desk_geometry(&l).expect_err("отрицательный канвас не влезает в u32");
         assert_eq!(e.rc(), 4);
         assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
+    }
+
+    #[test]
+    fn px_per_mm_refuses_non_finite_panel_mm() {
+        let base = DeskPanel {
+            name: "HDMI-0".to_string(),
+            left_mm: 0.0,
+            top_mm: 0.0,
+            width_mm: 270.0,
+            height_mm: 340.0,
+            dst: RectPx { x: 0, y: 0, w: 1024, h: 1280 },
+        };
+        // `dst.w / inf` = 0.0, и прежняя проверка возвращала Some((0.0, ..)):
+        // нулевую плотность запрещено подавать в `geom::px_span` (постоянное
+        // требование Task 2) — там она даёт inf/NaN вместо полосы
+        for bad in [f64::INFINITY, f64::NAN] {
+            assert_eq!(px_per_mm(&DeskPanel { width_mm: bad, ..base.clone() }), None);
+            assert_eq!(px_per_mm(&DeskPanel { height_mm: bad, ..base.clone() }), None);
+        }
     }
 
     #[test]
