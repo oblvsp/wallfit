@@ -42,10 +42,10 @@ fn main() {
 
 fn run(cli: Cli) -> Result<(), Error> {
     match cli.cmd {
-        Some(Cmd::Fit { input, .. }) => Err(Error::Io(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("no such file: {}", input.display()),
-        ))),
-        _ => Ok(()),
+        Some(Cmd::Fit { input, .. }) => {
+            std::fs::metadata(&input)?;
+            Ok(())
+        }
+        None | Some(Cmd::Probe { .. }) => Ok(()),
     }
 }
