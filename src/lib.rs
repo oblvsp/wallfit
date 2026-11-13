@@ -3,6 +3,7 @@
 pub mod config;
 pub mod desk;
 pub mod error;
+pub mod fill;
 pub mod fit;
 pub mod geom;
 pub mod layout;
@@ -15,7 +16,7 @@ use image::RgbaImage;
 
 use crate::desk::desk_geometry;
 use crate::error::Error;
-use crate::fit::{desk_fit, panel_fits, Anchor};
+use crate::fit::{desk_fit, panel_fits, Anchor, FillKind, PanelFit};
 use crate::layout::Layout;
 use crate::renderer::load_source;
 
@@ -39,8 +40,8 @@ pub struct Render {
 }
 
 /// Стратегия достройки поля, запрошенная вызывающим (спека, раздел 6).
-/// Значение пока только переносится: рендер его не читает, вердикт считает
-/// `panel_fits` по `gap_mm` и порогу, а потребление начинается в Task 11.
+/// `Auto` оставляет вердикт `panel_fits` (он считает `gap_mm` и порог),
+/// остальные руки переопределяют его через [`Fill::kind_override`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fill {
     Auto,
@@ -49,6 +50,20 @@ pub enum Fill {
     Stretch,
     Crossfade,
     Patches,
+}
+
+impl Fill {
+    /// `Auto` не переопределяет выбор по порогу, остальные руки — переопределяют.
+    pub fn kind_override(self) -> Option<FillKind> {
+        match self {
+            Fill::Auto => None,
+            Fill::Mirror => Some(FillKind::Mirror),
+            Fill::Edge => Some(FillKind::Edge),
+            Fill::Stretch => Some(FillKind::Stretch),
+            Fill::Crossfade => Some(FillKind::Crossfade),
+            Fill::Patches => Some(FillKind::Patches),
+        }
+    }
 }
 
 impl Render {
@@ -80,9 +95,8 @@ impl Render {
 /// спецификации, раздел 8 (3 конфиг, 4 геометрия, 5 декод, 6 ввод, 8 источник
 /// мал).
 ///
-/// Заведомо неполное состояние: при непустом `fill.missing` (часть панели вне
-/// источника) патч усечён и растянут на весь `dst`, то есть непрерывность в
-/// миллиметрах на этой панели не гарантирована до Task 11.
+/// Панель, у которой окно целиком вне источника (экстремальный `--shift`),
+/// даёт `GeometryUnavailable` (rc 4), а не чёрный холст.
 pub fn render_one(path: &Path, opts: &Render) -> Result<RgbaImage, Error> {
     let layout = config::read_monitors(&opts.monitors)?;
     render_with_layout(path, &layout, opts)
@@ -91,15 +105,31 @@ pub fn render_one(path: &Path, opts: &Render) -> Result<RgbaImage, Error> {
 /// Тот же рендер по уже известной раскладке: без чтения файла конфигурации,
 /// чтобы тесты геометрии могли подать собранную `Layout` напрямую.
 ///
-/// При непустом `fill.missing` патч усечён и растянут на весь `dst`:
-/// непрерывность в миллиметрах на такой панели не гарантирована до Task 11.
+/// Арифметика одна и та же, что у [`plan`]: рендер берёт `plan_with_layout` и
+/// добавляет к нему загрузку входа, холст и `render::compose`.
 pub fn render_with_layout(path: &Path, layout: &Layout, opts: &Render) -> Result<RgbaImage, Error> {
     let src = load_source(path)?;
-    let desk = desk_geometry(layout)?;
-    let win = desk_fit((src.width, src.height), &desk, opts.anchor, opts.shift_mm, opts.allow_upscale)?;
-    let fits = panel_fits(&win, &desk, opts.threshold_mm);
+    let fits = plan_with_layout((src.width, src.height), layout, opts)?;
     let canvas = renderer::canvas(layout);
-    Ok(render::compose(&src.data, &fits, canvas))
+    render::compose(&src.data, &fits, canvas, opts.fill.kind_override())
+}
+
+/// План панелей без растра: нужен `--json`, таблице в stdout и тестам
+/// инвариантов.
+pub fn plan(src: (u32, u32), opts: &Render) -> Result<Vec<PanelFit>, Error> {
+    let layout = config::read_monitors(&opts.monitors)?;
+    plan_with_layout(src, &layout, opts)
+}
+
+/// Тот же план по уже известной раскладке: без чтения файла конфигурации.
+pub fn plan_with_layout(
+    src: (u32, u32),
+    layout: &Layout,
+    opts: &Render,
+) -> Result<Vec<PanelFit>, Error> {
+    let desk = desk_geometry(layout)?;
+    let win = desk_fit(src, &desk, opts.anchor, opts.shift_mm, opts.allow_upscale)?;
+    Ok(panel_fits(&win, &desk, opts.threshold_mm))
 }
 
 pub fn version() -> &'static str {

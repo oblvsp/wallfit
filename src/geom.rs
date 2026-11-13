@@ -43,6 +43,49 @@ impl RectF64 {
     }
 }
 
+impl RectPx {
+    /// Зажимает начало в `[0, outer.w] x [0, outer.h]` и усекает размеры
+    /// оставшимся местом. Начало именно усекается, а не сдвигается: сдвиг
+    /// переставил бы содержимое панели относительно шва (R60).
+    pub fn clamped_into(self, outer: RectPx) -> RectPx {
+        let x = self.x.min(outer.w);
+        let y = self.y.min(outer.h);
+        RectPx {
+            x,
+            y,
+            w: self.w.min(outer.w - x),
+            h: self.h.min(outer.h - y),
+        }
+    }
+
+    /// Охватывающий прямоугольник двух. Пустой прямоугольник не влияет.
+    pub fn union(self, other: RectPx) -> RectPx {
+        if other.is_empty() {
+            return self;
+        }
+        if self.is_empty() {
+            return other;
+        }
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        let r = self.right().max(other.right());
+        let b = self.bottom().max(other.bottom());
+        RectPx { x, y, w: r - x, h: b - y }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.w == 0 || self.h == 0
+    }
+
+    pub fn right(&self) -> u32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(&self) -> u32 {
+        self.y + self.h
+    }
+}
+
 /// мм -> пиксели с округлением до целого. `None` на отрицательных, NaN,
 /// бесконечностях и всём, что не влезает в `u32`.
 pub fn mm_to_px(mm: f64, px_per_mm: f64) -> Option<u32> {
@@ -94,6 +137,42 @@ mod tests {
         #[case] want: Option<u32>,
     ) {
         assert_eq!(mm_to_px(mm, px_per_mm), want);
+    }
+
+    #[test]
+    fn clamped_into_truncates_a_rect_hanging_over_the_outer_edges() {
+        // (5,5,9,9) в (0,0,12,12): начало остаётся на месте, размеры режутся
+        // по остатку внешнего прямоугольника.
+        let inner = RectPx { x: 5, y: 5, w: 9, h: 9 };
+        let outer = RectPx { x: 0, y: 0, w: 12, h: 12 };
+        assert_eq!(inner.clamped_into(outer), RectPx { x: 5, y: 5, w: 7, h: 7 });
+        // Начало за пределами внешнего прямоугольника не сдвигается, а
+        // усекается до нуля: сдвиг переставил бы содержимое панели.
+        assert_eq!(
+            RectPx { x: 13, y: 0, w: 4, h: 4 }.clamped_into(outer),
+            RectPx { x: 12, y: 0, w: 0, h: 4 }
+        );
+        // Внутренний прямоугольник целиком внутри внешнего не меняется.
+        let whole = RectPx { x: 0, y: 0, w: 12, h: 12 };
+        assert_eq!(whole.clamped_into(outer), whole);
+    }
+
+    #[test]
+    fn union_spans_both_rects_and_ignores_empty_ones() {
+        // левое поле (0,0,228,1280) и верхнее (0,0,1024,200): охват — весь
+        // уголок слева сверху панели
+        let left = RectPx { x: 0, y: 0, w: 228, h: 1280 };
+        let top = RectPx { x: 0, y: 0, w: 1024, h: 200 };
+        assert_eq!(left.union(top), RectPx { x: 0, y: 0, w: 1024, h: 1280 });
+        assert_eq!(top.union(left), RectPx { x: 0, y: 0, w: 1024, h: 1280 });
+        // пустой прямоугольник не влияет на охват
+        let empty = RectPx { x: 7, y: 7, w: 0, h: 5 };
+        assert_eq!(left.union(empty), left);
+        assert_eq!(empty.union(left), left);
+        // смещённые прямоугольники: охват считается по правому/нижнему краю
+        let a = RectPx { x: 2, y: 3, w: 4, h: 5 };
+        let b = RectPx { x: 6, y: 1, w: 3, h: 2 };
+        assert_eq!(a.union(b), RectPx { x: 2, y: 1, w: 7, h: 7 });
     }
 
     #[test]
