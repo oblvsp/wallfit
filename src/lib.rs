@@ -3,6 +3,7 @@
 pub mod config;
 pub mod desk;
 pub mod error;
+pub mod fit;
 pub mod geom;
 pub mod layout;
 
