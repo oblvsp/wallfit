@@ -3,6 +3,7 @@ use std::path::Path;
 use image::{DynamicImage, ImageDecoder, ImageReader, Rgba, RgbaImage};
 
 use crate::error::Error;
+use crate::geom::RectPx;
 use crate::layout::Layout;
 
 /// Входное фото в рабочем формате рендера: RGBA8 плюс размер, зачитанный
@@ -46,6 +47,26 @@ fn decode_err(path: &Path) -> impl '_ + Fn(image::ImageError) -> Error {
 /// только шум. `--preview` заштриховывает их явно (Task 14).
 pub fn canvas(layout: &Layout) -> RgbaImage {
     RgbaImage::from_pixel(layout.width, layout.height, Rgba([0, 0, 0, 255]))
+}
+
+/// Копирует `patch` в холст в прямоугольник `dst`, обрезая по границам холста.
+///
+/// Обрезка обязательна: `dst` приходит из панели раскладки, а `crop_src` ещё
+/// не закрывает `missing`, поэтому патч обязан ложиться ровно в свой `dst` и
+/// ни на пиксель дальше. За пределы холста уходит только правый/нижний край
+/// (`RectPx` беззнаковый, смещения влево/вверх здесь нет).
+pub fn paste_panel(canvas: &mut RgbaImage, patch: &RgbaImage, dst: RectPx) {
+    let (cw, ch) = canvas.dimensions();
+    let (pw, ph) = patch.dimensions();
+    let x0 = dst.x.min(cw);
+    let y0 = dst.y.min(ch);
+    let w = pw.min(cw - x0);
+    let h = ph.min(ch - y0);
+    for dy in 0..h {
+        for dx in 0..w {
+            canvas.put_pixel(x0 + dx, y0 + dy, *patch.get_pixel(dx, dy));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -107,6 +128,21 @@ mod tests {
         let right = s.data.get_pixel(1, 0).0;
         assert!(right[0] > left[0] && right[1] >= left[1] && right[2] >= left[2],
             "красный обязан расти слева направо: left {left:?}, right {right:?}");
+    }
+
+    #[test]
+    fn paste_panel_clips_at_canvas_edges() {
+        // Патч 4x2 клеим так, что правый и нижний края залезают за холст 6x6:
+        // внутрь обязан попасть весь прямоугольник пересечения, а не только
+        // диагональ, и за пределами холста пикселей быть не может вовсе.
+        let mut c = RgbaImage::from_pixel(6, 6, Rgba([0, 0, 0, 255]));
+        let patch = RgbaImage::from_fn(4, 2, |x, y| Rgba([10 + x as u8, 20 + y as u8, 30, 255]));
+        paste_panel(&mut c, &patch, RectPx { x: 3, y: 4, w: 4, h: 2 });
+        assert_eq!(c.get_pixel(3, 4).0, [10, 20, 30, 255]);
+        assert_eq!(c.get_pixel(5, 5).0, [12, 21, 30, 255]);
+        assert_eq!(c.get_pixel(2, 5).0, [0, 0, 0, 255], "левее dst.x трогать нельзя");
+        assert_eq!(c.get_pixel(5, 3).0, [0, 0, 0, 255], "выше dst.y трогать нельзя");
+        assert_eq!((c.width(), c.height()), (6, 6), "холст не обязан расти");
     }
 
     #[test]
