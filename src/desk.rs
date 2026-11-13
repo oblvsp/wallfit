@@ -1,0 +1,353 @@
+//! Физическая раскладка панелей в миллиметрах.
+//!
+//! Порт `desk_geometry` (`engine.py:325-360`) формула в формулу: порядок
+//! обхода, пороги совпадения краёв и три ветки вертикали — апстримные.
+//! Отличия только мандатные (спека §4): неизвестные мм и пустая раскладка дают
+//! `Error::GeometryUnavailable` (rc=4) вместо молчаливого пиксельного фолбэка,
+//! а панель хранит `RectPx` целиком вместо четырёх полей канваса — поэтому её
+//! смещение обязано влезать в `u32`, иначе оно читалось бы как заворот.
+
+use crate::error::Error;
+use crate::geom::RectPx;
+use crate::layout::{Layout, Monitor};
+
+/// Панель стола: прямоугольник видимой картинки в мм плюс куда её клеить на
+/// пиксельном холсте.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeskPanel {
+    pub name: String,
+    pub left_mm: f64,
+    pub top_mm: f64,
+    pub width_mm: f64,
+    pub height_mm: f64,
+    pub dst: RectPx,
+}
+
+/// Стол целиком: его габарит в мм — это размер выходной картинки, а начало
+/// отсчёта — левый верхний угол самой левой панели, не канваса.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Desk {
+    pub panels: Vec<DeskPanel>,
+    pub left_mm: f64,
+    pub top_mm: f64,
+    pub width_mm: f64,
+    pub height_mm: f64,
+}
+
+/// Пиксели на миллиметр по каждой оси панели отдельно: числа анаморфны
+/// (HDMI-0 3.793 x 3.765, DP-2 3.211 x 3.214), поэтому «один масштаб»
+/// на панель — ошибка, а не упрощение.
+pub fn px_per_mm(p: &DeskPanel) -> Option<(f64, f64)> {
+    if p.width_mm <= 0.0 || p.height_mm <= 0.0 || p.dst.w == 0 || p.dst.h == 0 {
+        return None;
+    }
+    Some((
+        f64::from(p.dst.w) / p.width_mm,
+        f64::from(p.dst.h) / p.height_mm,
+    ))
+}
+
+/// Монитор на время расчёта: он же плюс его место в мм, которое по вертикали
+/// ещё не известно — `top_mm` проставляется вторым проходом, как `raw` у
+/// апстрима.
+struct Acc {
+    m: Monitor,
+    left_mm: f64,
+    top_mm: f64,
+}
+
+/// Отрицательное смещение панели не выражается в `RectPx` (у него `u32`), а
+/// `x as u32` на таком значении заворачивается в 4294967295 и рисует молча
+/// неверный канвас. Спецификация §4 требует нормализации к нулю bounding box,
+/// поэтому вердикт — та же «геометрия недоступна».
+fn negative_offset(m: &Monitor) -> Error {
+    Error::GeometryUnavailable {
+        reason: format!(
+            "monitor `{}` sits at negative canvas offset ({}, {}); layout \
+             coordinates must be normalized to zero before desk geometry is \
+             computed",
+            m.name,
+            m.x,
+            m.y
+        ),
+    }
+}
+
+/// Панели в мм: корпуса стоят вплотную, зазор между видимыми картинками —
+/// сумма рамок соседей, вертикаль берётся из совпадения краёв канваса.
+///
+/// Порядок обхода — по канвасу `(x, y)`, как `sorted` у апстрима: у первой
+/// панели корпус слева даёт отступ `left_mm = bezel`, дальше курсор идёт на
+/// `mm_w + 2 * bezel`, то есть между соседями остаётся `bezel_1 + bezel_2`.
+///
+/// Вся арифметика краёв канваса — в `i64`: `m.y + m.h as i32` на смещении из
+/// файла `--monitors` переполняется (спека §4), а результат этого сложения
+/// попадает и в сравнение краёв, и в пропорциональный сдвиг третьей ветки.
+pub fn desk_geometry(layout: &Layout) -> Result<Desk, Error> {
+    if layout.monitors.is_empty() {
+        return Err(Error::GeometryUnavailable {
+            reason: "layout has no monitors; physical continuity cannot be \
+                     computed"
+                .to_string(),
+        });
+    }
+    if layout.monitors.iter().any(|m| m.mm_w <= 0.0 || m.mm_h <= 0.0) {
+        return Err(Error::GeometryUnavailable {
+            reason: "xrandr reported 0x0 mm for at least one monitor; \
+                     physical continuity cannot be computed, pass --monitors \
+                     with real mm sizes"
+                .to_string(),
+        });
+    }
+
+    let mut mons = layout.monitors.clone();
+    mons.sort_by_key(|m| (m.x, m.y));
+    // раскладка непустая — проверка выше, так что первый монитор есть всегда
+    let reference = &mons[0];
+    let ref_px_y = f64::from(reference.h) / reference.mm_h;
+    let ref_bottom = i64::from(reference.y) + i64::from(reference.h);
+    let ref_top = i64::from(reference.y);
+
+    let mut acc: Vec<Acc> = Vec::with_capacity(mons.len());
+    let mut cursor = 0.0f64;
+    for m in mons.iter() {
+        acc.push(Acc {
+            m: m.clone(),
+            left_mm: cursor + m.bezel_mm,
+            top_mm: 0.0,
+        });
+        cursor += m.mm_w + 2.0 * m.bezel_mm;
+    }
+
+    // у первой панели верхний край принят за ноль отсчёта, остальные тянутся от
+    // него — `raw[0][2]` у апстрима, читаем до цикла, пока `acc` занят `iter_mut`
+    let ref_top_mm = acc[0].top_mm;
+    for p in acc.iter_mut().skip(1) {
+        let own_bottom = i64::from(p.m.y) + i64::from(p.m.h);
+        let own_top = i64::from(p.m.y);
+        if (own_bottom - ref_bottom).abs() <= 1 {
+            // нижние края канваса совпали -> совпадают нижние края панелей
+            p.top_mm = reference.mm_h - p.m.mm_h;
+        } else if (own_top - ref_top).abs() <= 1 {
+            // совпали верхние края канваса -> совпадают верхние края панелей
+            p.top_mm = ref_top_mm;
+        } else {
+            // ни того, ни другого: сдвиг канваса пересчитывается в мм
+            // плотностью эталонного монитора
+            p.top_mm = ref_top_mm + (own_top - ref_top) as f64 / ref_px_y;
+        }
+    }
+
+    let mut panels: Vec<DeskPanel> = Vec::with_capacity(acc.len());
+    for p in &acc {
+        let x = u32::try_from(p.m.x).map_err(|_| negative_offset(&p.m))?;
+        let y = u32::try_from(p.m.y).map_err(|_| negative_offset(&p.m))?;
+        panels.push(DeskPanel {
+            name: p.m.name.clone(),
+            left_mm: p.left_mm,
+            top_mm: p.top_mm,
+            width_mm: p.m.mm_w,
+            height_mm: p.m.mm_h,
+            dst: RectPx {
+                x,
+                y,
+                w: p.m.w,
+                h: p.m.h,
+            },
+        });
+    }
+
+    let left = panels.iter().map(|p| p.left_mm).fold(f64::INFINITY, f64::min);
+    let right = panels
+        .iter()
+        .map(|p| p.left_mm + p.width_mm)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let top = panels.iter().map(|p| p.top_mm).fold(f64::INFINITY, f64::min);
+    let bottom = panels
+        .iter()
+        .map(|p| p.top_mm + p.height_mm)
+        .fold(f64::NEG_INFINITY, f64::max);
+
+    Ok(Desk {
+        panels,
+        left_mm: left,
+        top_mm: top,
+        width_mm: right - left,
+        height_mm: bottom - top,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::{Layout, Monitor};
+    use std::collections::BTreeMap;
+
+    /// `clippy::too_many_arguments` (гейт `-D warnings`) не пропускает восемь
+    /// аргументов, поэтому физические миллиметры едут в фикстуру одной парой.
+    fn mon(name: &str, x: i32, y: i32, w: u32, h: u32, mm: (f64, f64), bezel: f64) -> Monitor {
+        let (mm_w, mm_h) = mm;
+        Monitor { name: name.to_string(), x, y, w, h, mm_w, mm_h, bezel_mm: bezel }
+    }
+
+    fn authors_layout() -> Layout {
+        Layout {
+            width: 2944,
+            height: 1280,
+            monitors: vec![
+                mon("HDMI-0", 0, 0, 1024, 1280, (270.0, 340.0), 20.0),
+                mon("DP-2", 1024, 200, 1920, 1080, (598.0, 336.0), 5.0),
+            ],
+            bezels: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn desk_of_authors_setup_is_893_by_340_mm_with_25_mm_gap() {
+        let d = desk_geometry(&authors_layout()).expect("desk");
+        assert_eq!(d.panels.len(), 2);
+        assert_eq!((d.left_mm, d.top_mm), (20.0, 0.0));
+        assert_eq!((d.width_mm, d.height_mm), (893.0, 340.0));
+        let (a, b) = (&d.panels[0], &d.panels[1]);
+        assert_eq!((a.left_mm, a.top_mm, a.width_mm, a.height_mm), (20.0, 0.0, 270.0, 340.0));
+        assert_eq!((b.left_mm, b.top_mm, b.width_mm, b.height_mm), (315.0, 4.0, 598.0, 336.0));
+        // зазор между видимыми картинками = правая рамка HDMI + левая рамка DP-2
+        assert_eq!(b.left_mm - (a.left_mm + a.width_mm), 25.0);
+        assert_eq!(a.dst, RectPx { x: 0, y: 0, w: 1024, h: 1280 });
+        assert_eq!(b.dst, RectPx { x: 1024, y: 200, w: 1920, h: 1080 });
+    }
+
+    #[test]
+    fn panel_px_per_mm_is_anisotropic_and_per_panel() {
+        let d = desk_geometry(&authors_layout()).expect("desk");
+        let (hx, hy) = px_per_mm(&d.panels[0]).expect("valid");
+        let (dx, dy) = px_per_mm(&d.panels[1]).expect("valid");
+        assert!((hx - 1024.0 / 270.0).abs() < 1e-9, "hx={hx}");
+        assert!((hy - 1280.0 / 340.0).abs() < 1e-9, "hy={hy}");
+        assert!((dx - 1920.0 / 598.0).abs() < 1e-9, "dx={dx}");
+        assert!((dy - 1080.0 / 336.0).abs() < 1e-9, "dy={dy}");
+        assert!((hx - dx).abs() > 0.5, "панели обязаны различаться: {hx} vs {dx}");
+    }
+
+    #[test]
+    fn bottom_aligned_branch_when_canvas_bottoms_match() {
+        // HDMI-0 1280 высоты с y=0, DP-2 1080 с y=200 -> низ канваса 1280 у обоих
+        let d = desk_geometry(&authors_layout()).expect("desk");
+        assert_eq!(d.panels[1].top_mm, 4.0); // 340 - 336
+    }
+
+    #[test]
+    fn top_aligned_branch_when_canvas_tops_match() {
+        // верхние края канваса совпали (y=0 у обоих), нижние — нет (1280 против
+        // 1080): иначе сработала бы первая ветка, и тест проверял бы не её
+        let l = Layout {
+            width: 2944,
+            height: 1280,
+            monitors: vec![
+                mon("HDMI-0", 0, 0, 1024, 1280, (270.0, 340.0), 20.0),
+                mon("DP-2", 1024, 0, 1920, 1080, (598.0, 336.0), 5.0),
+            ],
+            bezels: BTreeMap::new(),
+        };
+        let d = desk_geometry(&l).expect("desk");
+        assert_eq!(d.panels[0].top_mm, d.panels[1].top_mm);
+        // нижняя выравнивающая ветка дала бы здесь 340 - 336 = 4 мм
+        assert_eq!(d.panels[1].top_mm, 0.0);
+        assert_eq!((d.left_mm, d.width_mm, d.height_mm), (20.0, 893.0, 340.0));
+    }
+
+    #[test]
+    fn third_branch_scales_canvas_offset_by_reference_density() {
+        let l = Layout {
+            width: 2944,
+            height: 1400,
+            monitors: vec![
+                mon("HDMI-0", 0, 0, 1024, 1280, (270.0, 340.0), 20.0),
+                mon("DP-2", 1024, 320, 1920, 1080, (598.0, 336.0), 5.0),
+            ],
+            bezels: BTreeMap::new(),
+        };
+        let d = desk_geometry(&l).expect("desk");
+        // ref_px_y = 1280 / 340 = 3.7647; (320 - 0) / 3.7647 = 85.0 мм
+        assert!((d.panels[1].top_mm - 85.0).abs() < 1e-6, "{}", d.panels[1].top_mm);
+    }
+
+    #[test]
+    fn single_monitor_desk_has_no_gap_and_zero_origin() {
+        let l = Layout {
+            width: 1920,
+            height: 1080,
+            monitors: vec![mon("eDP-1", 0, 0, 1920, 1080, (309.5, 174.1), 6.0)],
+            bezels: BTreeMap::new(),
+        };
+        let d = desk_geometry(&l).expect("desk");
+        assert_eq!(d.panels.len(), 1);
+        assert_eq!((d.left_mm, d.top_mm), (6.0, 0.0));
+        assert_eq!((d.width_mm, d.height_mm), (309.5, 174.1));
+    }
+
+    #[test]
+    fn missing_mm_is_geometry_unavailable_not_pixel_fallback() {
+        let l = Layout {
+            width: 2944,
+            height: 1280,
+            monitors: vec![
+                mon("HDMI-0", 0, 0, 1024, 1280, (270.0, 340.0), 20.0),
+                mon("DP-2", 1024, 200, 1920, 1080, (0.0, 0.0), 5.0),
+            ],
+            bezels: BTreeMap::new(),
+        };
+        let e = desk_geometry(&l).expect_err("must fail");
+        assert_eq!(e.rc(), 4);
+        assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
+    }
+
+    #[test]
+    fn panel_mm_sum_plus_gaps_equals_desk_width() {
+        let d = desk_geometry(&authors_layout()).expect("desk");
+        let gap = d.panels[1].left_mm - (d.panels[0].left_mm + d.panels[0].width_mm);
+        assert!((d.panels.iter().map(|p| p.width_mm).sum::<f64>() + gap - d.width_mm).abs() < 1e-9);
+    }
+
+    #[test]
+    fn empty_layout_is_geometry_unavailable_not_a_panic() {
+        // апстрим проверяет `if not mons` той же веткой, что и нулевые мм
+        let l = Layout { width: 0, height: 0, monitors: vec![], bezels: BTreeMap::new() };
+        let e = desk_geometry(&l).expect_err("пустить пустую раскладку нельзя");
+        assert_eq!(e.rc(), 4);
+        assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
+    }
+
+    #[test]
+    fn negative_canvas_offset_is_geometry_unavailable() {
+        // RectPx хранит u32: `x as u32` на отрицательном смещении заворачивается
+        // в 4294967295, и канвас считается молча неверно -> явная ошибка (спека §4)
+        let l = Layout {
+            width: 2944,
+            height: 1280,
+            monitors: vec![
+                mon("HDMI-0", -1, 0, 1024, 1280, (270.0, 340.0), 20.0),
+                mon("DP-2", 1024, 200, 1920, 1080, (598.0, 336.0), 5.0),
+            ],
+            bezels: BTreeMap::new(),
+        };
+        let e = desk_geometry(&l).expect_err("отрицательный канвас не влезает в u32");
+        assert_eq!(e.rc(), 4);
+        assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
+    }
+
+    #[test]
+    fn px_per_mm_refuses_degenerate_panels() {
+        let p = DeskPanel {
+            name: "HDMI-0".to_string(),
+            left_mm: 0.0,
+            top_mm: 0.0,
+            width_mm: 270.0,
+            height_mm: 0.0,
+            dst: RectPx { x: 0, y: 0, w: 1024, h: 1280 },
+        };
+        assert_eq!(px_per_mm(&p), None);
+        let q = DeskPanel { dst: RectPx { x: 0, y: 0, w: 0, h: 1280 }, ..p };
+        assert_eq!(px_per_mm(&q), None);
+    }
+}
