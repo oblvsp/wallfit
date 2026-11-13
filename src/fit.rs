@@ -11,7 +11,11 @@ pub enum Anchor {
     TopLeft,
     Center,
     BottomRight,
-    /// доли [0,1] по каждой оси
+    /// Доли `[0,1]` по каждой оси. Библиотека принимает любую конечную
+    /// пару (R25): вне отрезка фокус ведёт себя ровно как дальнейший
+    /// сдвиг окна, а окно не зажимается в границы источника (спека §5).
+    /// Сам отрезок проверяет CLI на `--focus` (Task 15 `cli::anchor_of`,
+    /// спека §7, rc 2), а не `desk_fit`.
     Focus(f64, f64),
 }
 
@@ -107,6 +111,9 @@ fn worst_panel_px_per_mm(desk: &Desk) -> Result<f64, Error> {
 /// возвращал честное число даже при якорях 0/1. `need` здесь —
 /// физический апскейл `mm_per_px * худшая плотность панели`, а не
 /// отношение осей окна к источнику (оно для cover-окна равно 1.0).
+///
+/// `allow_upscale` обязан быть конечным (`ConfigInvalid`, rc 3); пороги
+/// `<= 1.0`, включая 0 и отрицательные, остаются допустимы (R24).
 pub fn desk_fit(
     src: (u32, u32),
     desk: &Desk,
@@ -114,6 +121,17 @@ pub fn desk_fit(
     shift_mm: (f64, f64),
     allow_upscale: f64,
 ) -> Result<Window, Error> {
+    // R24: allow_upscale — единственный внешний вход самой двери, и
+    // `need > NaN`, `need > +-inf` ложны: неконечный порог молча снимал
+    // бы rc 8. Проверка стоит первой, чтобы ни один другой отказ не
+    // маскировал битый порог. Пороги < 1.0, включая 0 и отрицательные,
+    // легальны: дверь означает «отказать, когда нужный апскейл больше N».
+    if !allow_upscale.is_finite() {
+        return Err(Error::ConfigInvalid {
+            path: std::path::PathBuf::new(),
+            reason: format!("--allow-upscale must be finite, got {allow_upscale}"),
+        });
+    }
     let (sw, sh) = src;
     // Конечность обязательна, не только знак (R17, урок Task 6):
     // `inf <= 0` и `NaN <= 0` — оба false, и один знак пропускал
@@ -555,5 +573,154 @@ mod tests {
                 src, w.w_px, w.h_px
             );
         }
+    }
+
+    #[rstest]
+    // R24: `need > NaN` и `need > +-inf` оба ложны, поэтому неконечный
+    // порог молча снимал бы дверь rc 8 — единственную защиту от
+    // апскейла в тысячи раз. Порог приходит из CLI/конфига, значит
+    // это значение конфигурации: rc 3 (спека §8).
+    #[case(f64::NAN)]
+    #[case(f64::INFINITY)]
+    #[case(f64::NEG_INFINITY)]
+    fn non_finite_allow_upscale_is_config_invalid(#[case] allow: f64) {
+        let e = desk_fit((2944, 1280), &authors_desk(), Anchor::Center, (0.0, 0.0), allow)
+            .expect_err("неконечный --allow-upscale обязан быть ошибкой");
+        assert_eq!(e.rc(), 3, "{allow}");
+        assert!(matches!(e, Error::ConfigInvalid { .. }), "{e}");
+    }
+
+    #[rstest]
+    // R24: недопустима только неконечность. Пороги ниже 1.0, ноль и
+    // отрицательные значения остаются валидной настройкой: дверь
+    // означает «отказать, когда нужный апскейл больше N»; N = 0.5 —
+    // режим даунскейла с запасом, N <= 0 отказывает любому рендеру.
+    #[case(0.5, 8930, 3400, true)]
+    #[case(0.5, 4592, 6888, false)]
+    #[case(0.0, 8930, 3400, false)]
+    #[case(-1.0, 8930, 3400, false)]
+    fn sub_unit_and_negative_allow_upscale_stay_valid_thresholds(
+        #[case] allow: f64,
+        #[case] sw: u32,
+        #[case] sh: u32,
+        #[case] passes: bool,
+    ) {
+        let d = authors_desk();
+        match desk_fit((sw, sh), &d, Anchor::Center, (0.0, 0.0), allow) {
+            Ok(w) => {
+                assert!(passes, "need {} прошёл дверь allow {allow}", w.upscale());
+                assert!(w.upscale() <= allow, "{} не должен был пройти {allow}", w.upscale());
+            }
+            Err(Error::SourceTooSmall { need, allow: got }) => {
+                assert!(!passes, "need {need} не должен был отказать при allow {allow}");
+                assert_eq!(got, allow, "порог обязан попасть в сообщение");
+                assert!(need > allow, "{need} не больше {allow}");
+            }
+            Err(e) => panic!("unexpected {e}"),
+        }
+    }
+
+    #[rstest]
+    // Спека §5: u — доля горизонтального запаса источника, v — доля
+    // вертикального. Cover-окно оставляет запас только по одной оси,
+    // поэтому пара источников пинит обе доли независимо: на портрете
+    // подмена доли серединой убивает y_px, на панораме — x_px.
+    #[case(4592, 6888)]
+    #[case(9000, 2000)]
+    fn focus_anchor_uses_its_own_fraction_per_axis(#[case] sw: u32, #[case] sh: u32) {
+        let w = desk_fit((sw, sh), &authors_desk(), Anchor::Focus(0.25, 0.75), (0.0, 0.0), 2.0)
+            .expect("fit");
+        let fw = f64::from(sw);
+        let fh = f64::from(sh);
+        assert!(
+            (w.x_px - 0.25 * (fw - w.w_px)).abs() < 1e-9,
+            "x_px={} при запасе {} px",
+            w.x_px,
+            fw - w.w_px
+        );
+        assert!(
+            (w.y_px - 0.75 * (fh - w.h_px)).abs() < 1e-9,
+            "y_px={} при запасе {} px",
+            w.y_px,
+            fh - w.h_px
+        );
+    }
+
+    #[test]
+    fn window_rect_maps_its_fields_in_the_documented_order() {
+        // rect() — вход Task 8 в геометрию окна: он обязан нести ровно
+        // (x, y, w, h), а не любую перестановку четырёх чисел
+        let w = desk_fit(
+            (4592, 6888),
+            &authors_desk(),
+            Anchor::Focus(0.25, 0.75),
+            (120.0, 70.0),
+            2.0,
+        )
+        .expect("fit");
+        let r = w.rect();
+        assert_eq!((r.x, r.y, r.w, r.h), (w.x_px, w.y_px, w.w_px, w.h_px));
+        // все четыре числа окна попарно различны, иначе перестановка
+        // полей прошла бы незамеченной
+        assert!(
+            w.x_px != w.y_px && w.x_px != w.w_px && w.x_px != w.h_px
+                && w.y_px != w.w_px && w.y_px != w.h_px && w.w_px != w.h_px,
+            "{}, {}, {}, {}",
+            w.x_px,
+            w.y_px,
+            w.w_px,
+            w.h_px
+        );
+    }
+
+    #[test]
+    fn portrait_source_turns_horizontal_shift_into_overflow() {
+        // Спека §5 «ключевое следствие»: у портрета отношение сторон уже
+        // стола, поэтому w_px == fw и горизонтального запаса нет — весь
+        // --shift dx уходит за правый край источника, а якорь BottomRight
+        // не даёт в x_px ничего
+        let w = desk_fit((4592, 6888), &authors_desk(), Anchor::BottomRight, (120.0, 0.0), 2.0)
+            .expect("fit");
+        let fw = 4592.0;
+        assert!((fw - w.w_px).abs() < 1e-6, "горизонтальный запас {} px", fw - w.w_px);
+        assert!((w.x_px - 120.0 / w.mm_per_px).abs() < 1e-9, "x_px={}", w.x_px);
+        // и ровно столько же торчит за границей источника
+        assert!(
+            (w.x_px + w.w_px - fw - 120.0 / w.mm_per_px).abs() < 1e-6,
+            "вынос за край {}",
+            w.x_px + w.w_px - fw
+        );
+    }
+
+    #[test]
+    fn allow_upscale_guard_stands_before_every_other_check() {
+        // R24: guard порога стоит первым — иначе сломанный стол или
+        // источник заглушал бы rc 3 неконечного порога своим rc 4, и
+        // «починить» дверь можно было бы мусорным источником
+        let d = authors_desk();
+        for allow in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let e = desk_fit((0, 0), &d, Anchor::Center, (0.0, 0.0), allow)
+                .expect_err("нулевой источник с неконечным порогом");
+            assert_eq!(e.rc(), 3, "allow {allow}");
+            assert!(matches!(e, Error::ConfigInvalid { .. }), "{e}");
+
+            let no_panels = desk_of(vec![], (893.0, 340.0));
+            let e = desk_fit((2944, 1280), &no_panels, Anchor::Center, (0.0, 0.0), allow)
+                .expect_err("пустые панели с неконечным порогом");
+            assert_eq!(e.rc(), 3, "allow {allow}");
+            assert!(matches!(e, Error::ConfigInvalid { .. }), "{e}");
+        }
+    }
+
+    #[test]
+    fn focus_outside_the_unit_interval_is_a_further_shift() {
+        // R25 (спека §7): диапазон [0,1] проверяет CLI на `--focus`,
+        // библиотека принимает любую конечную пару; вне отрезка фокус
+        // ведёт себя ровно как дальнейший вынос окна за источник
+        let w = desk_fit((9000, 2000), &authors_desk(), Anchor::Focus(2.0, 0.0), (0.0, 0.0), 2.0)
+            .expect("любой конечный фокус легален");
+        assert!((w.x_px - 2.0 * (9000.0 - w.w_px)).abs() < 1e-9, "x_px={}", w.x_px);
+        assert_eq!(w.y_px, 0.0);
+        assert!(w.x_px + w.w_px > 9000.0, "окно обязано торчать за правым краем");
     }
 }
