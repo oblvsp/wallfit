@@ -29,7 +29,11 @@
 //!
 //! Достройка поля (спека, раздел 6) считается уже в пикселях панели, поверх
 //! единственной интерполяции: `fill::extend` читает готовые пиксели патча,
-//! поэтому поле не проходит ресемпл вторично.
+//! поэтому поле не проходит ресемпл вторично. Пятая рука, `Patches`, тем же
+//! правилом не пользуется — она отдаёт поле внешнему бинарю (`synth`) и
+//! вставляет готовый ответ только пиксель в пиксель (`patches_arm`), а
+//! содержимое панели синтезатору не показывается: на `texture-synthesis` 0.8.3
+//! маска `--inpaint` известные пиксели в выход не переносит.
 
 use image::imageops::FilterType;
 use image::RgbaImage;
@@ -39,6 +43,116 @@ use crate::fill;
 use crate::fit::{FillKind, PanelFit};
 use crate::geom::RectPx;
 use crate::renderer::paste_panel;
+use crate::synth::{self, SynthConfig};
+use std::path::{Path, PathBuf};
+
+/// Что нужно руке `Patches`: бинарь, его настройки и рабочий каталог.
+pub struct SynthCtx<'a> {
+    pub bin: Option<PathBuf>,
+    pub cfg: SynthConfig,
+    pub work: &'a Path,
+}
+
+impl SynthCtx<'_> {
+    /// Без синтезатора: рука `Patches` честно остаётся каркасом crossfade.
+    ///
+    /// `work` при `bin: None` не читается вовсе — `patches_arm` выходит на
+    /// проверке бинаря раньше, чем трогает каталог, поэтому пустой путь здесь
+    /// не ошибка, а единственное честное значение: несуществующего каталога
+    /// у вызывающего нет.
+    pub fn none() -> SynthCtx<'static> {
+        SynthCtx {
+            bin: None,
+            cfg: SynthConfig::default(),
+            work: Path::new(""),
+        }
+    }
+}
+
+/// Охват всех полос поля вне `content` внутри панели. `None`, если поля нет.
+///
+/// Охват собирается по четырём полосам (`union` из `geom`), а НЕ берётся
+/// целиком `panel`: именно поэтому из ответа синтезатора потом берутся только
+/// пиксели вне `content` — иначе реальные пиксели затёрлись бы синтетикой
+/// (спека §6).
+pub fn field_bbox(content: RectPx, panel: RectPx) -> Option<RectPx> {
+    if content.x == 0
+        && content.y == 0
+        && content.right() == panel.w
+        && content.bottom() == panel.h
+    {
+        return None;
+    }
+    let mut acc: Option<RectPx> = None;
+    let mut push = |r: RectPx| {
+        if r.w > 0 && r.h > 0 {
+            acc = Some(acc.map_or(r, |a| a.union(r)));
+        }
+    };
+    push(RectPx { x: 0, y: 0, w: content.x, h: panel.h });
+    push(RectPx {
+        x: content.right(),
+        y: 0,
+        w: panel.w.saturating_sub(content.right()),
+        h: panel.h,
+    });
+    push(RectPx { x: 0, y: 0, w: panel.w, h: content.y });
+    push(RectPx {
+        x: 0,
+        y: content.bottom(),
+        w: panel.w,
+        h: panel.h.saturating_sub(content.bottom()),
+    });
+    acc
+}
+
+/// Синтезирует поле панели и вставляет его в `patch`, не трогая содержимое.
+/// Любой промах синтезатора — предупреждение в stderr и уже готовый каркас
+/// crossfade (спека §8: кода возврата у синтезатора нет, раннер остаётся на
+/// rc 0).
+///
+/// Вызывается только после того, как `panel_patch` положил в тайл
+/// интерполированное содержимое, то есть на панели, у которой есть и колонки,
+/// и строки реального источника: чёрную панель (R68) рука не видит — она
+/// выходит из `panel_patch` до `extend`.
+fn patches_arm(patch: &mut RgbaImage, content: RectPx, ctx: &SynthCtx<'_>) {
+    let panel = RectPx { x: 0, y: 0, w: patch.width(), h: patch.height() };
+    let Some(bbox) = field_bbox(content, panel) else {
+        return;
+    };
+    let Some(bin) = ctx.bin.as_deref() else {
+        eprintln!("wallfit: warning: texture-synthesis not found, field stays crossfade");
+        return;
+    };
+    let example =
+        image::imageops::crop_imm(patch, content.x, content.y, content.w, content.h).to_image();
+    let px = u64::from(bbox.w) * u64::from(bbox.h);
+    eprintln!(
+        "wallfit: patch synthesis for {px} px, ~{} s at {} px/s (--threads {})",
+        synth::eta_seconds(px, ctx.cfg.threads),
+        synth::MEASURED_PX_PER_SEC,
+        ctx.cfg.threads
+    );
+    let generated = match synth::synthesize(bin, &example, (bbox.w, bbox.h), ctx.cfg, ctx.work) {
+        Ok(im) => im,
+        Err(reason) => {
+            eprintln!("wallfit: warning: patch synthesis failed ({reason}), field stays crossfade");
+            return;
+        }
+    };
+    for dy in 0..bbox.h {
+        for dx in 0..bbox.w {
+            let (x, y) = (bbox.x + dx, bbox.y + dy);
+            let inside = x >= content.x
+                && x < content.right()
+                && y >= content.y
+                && y < content.bottom();
+            if !inside {
+                patch.put_pixel(x, y, *generated.get_pixel(dx, dy));
+            }
+        }
+    }
+}
 
 /// Реальная часть окна в пикселях источника -> точный crop, усечённый до
 /// границ источника.
@@ -127,7 +241,16 @@ pub fn content_rect(fit: &PanelFit) -> Option<RectPx> {
 /// `Result` в сигнатуре остаётся по брифу Task 11 (блок Interfaces): ветка
 /// «нет содержимого» больше не ошибка, но контракт ради неё вне раунда не
 /// меняется, и `compose` по-прежнему вызывает `panel_patch` через `?`.
-pub fn panel_patch(src: &RgbaImage, fit: &PanelFit, kind: FillKind) -> Result<RgbaImage, Error> {
+///
+/// `ctx` нужен только руке `Patches` (Task 12): ранняя проверка «содержимого
+/// нет» стоит ВЫЗОВА `patches_arm`, поэтому чёрная панель синтезатор не
+/// видит вовсе (R68), а `SynthCtx::none()` оставляют поле каркасом crossfade.
+pub fn panel_patch(
+    src: &RgbaImage,
+    fit: &PanelFit,
+    kind: FillKind,
+    ctx: &SynthCtx<'_>,
+) -> Result<RgbaImage, Error> {
     let mut patch = RgbaImage::from_pixel(fit.dst.w, fit.dst.h, image::Rgba([0, 0, 0, 255]));
     let Some(content) = content_rect(fit) else {
         return Ok(patch);
@@ -140,6 +263,9 @@ pub fn panel_patch(src: &RgbaImage, fit: &PanelFit, kind: FillKind) -> Result<Rg
     image::imageops::overlay(&mut patch, &scaled, i64::from(content.x), i64::from(content.y));
     if kind != FillKind::None {
         fill::extend(&mut patch, content, kind);
+        if kind == FillKind::Patches {
+            patches_arm(&mut patch, content, ctx);
+        }
     }
     Ok(patch)
 }
@@ -168,7 +294,9 @@ fn has_content(fit: &PanelFit) -> bool {
 /// Собирает холст: по одной интерполяции на панель, в порядке `fits`.
 ///
 /// `fill` переопределяет вердикт `panel_fits` (`--fill`), `None` — рука из
-/// плана. Панели пишутся по порядку `fits`, поэтому на пересечении последняя
+/// плана. `ctx` прокидывается в `panel_patch` без изменений: синтезатору
+/// нужны бинарь, его настройки и рабочий каталог, а не план панелей.
+/// Панели пишутся по порядку `fits`, поэтому на пересечении последняя
 /// перекрывает предыдущую. Проверки покрытия здесь нет намеренно:
 /// пересечение панелей — ошибка раскладки, и ловит её Task 15.
 ///
@@ -189,6 +317,7 @@ pub fn compose(
     fits: &[PanelFit],
     mut canvas: RgbaImage,
     fill: Option<FillKind>,
+    ctx: &SynthCtx<'_>,
 ) -> Result<RgbaImage, Error> {
     if !fits.iter().any(has_content) {
         let need = fits
@@ -207,7 +336,7 @@ pub fn compose(
     }
     for fit in fits {
         let kind = fill.unwrap_or(fit.fill.kind);
-        let patch = panel_patch(src, fit, kind)?;
+        let patch = panel_patch(src, fit, kind, ctx)?;
         paste_panel(&mut canvas, &patch, fit.dst);
     }
     Ok(canvas)

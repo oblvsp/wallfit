@@ -1,0 +1,36 @@
+#!/bin/sh
+# Тестовая заглушка патч-синтеза: пишет однотонный PNG requested --out-size
+# и, если задан TS_STUB_ARGV, дописывает туда argv через \x1e.
+# Переменные: TS_STUB_COLOR=10,200,30  TS_STUB_FAIL=1
+python3 - "$@" <<'PY'
+import os, struct, sys, zlib
+
+argv = sys.argv[1:]
+if os.environ.get("TS_STUB_FAIL"):
+    sys.stderr.write("stub: forced failure\n")
+    sys.exit(1)
+
+log = os.environ.get("TS_STUB_ARGV")
+if log:
+    with open(log, "a") as f:
+        f.write("\x1e".join(argv) + "\n")
+
+def val(flag, default=None):
+    return argv[argv.index(flag) + 1] if flag in argv else default
+
+out = val("--out") or "out.png"
+w, h = (int(x) for x in val("--out-size", "1x1").split("x"))
+rgb = tuple(int(c) for c in os.environ.get("TS_STUB_COLOR", "10,200,30").split(","))
+
+def chunk(t, d):
+    return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+
+row = b"\x00" + bytes(list(rgb) * w)
+raw = row * h
+png = (b"\x89PNG\r\n\x1a\n"
+       + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+       + chunk(b"IDAT", zlib.compress(raw))
+       + chunk(b"IEND", b""))
+with open(out, "wb") as f:
+    f.write(png)
+PY

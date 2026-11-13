@@ -1,74 +1,22 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-
 //! Сквозное доказательство непрерывности в миллиметрах (спека раздела 5):
 //! один и тот же объект в 100 мм источника обязан занять 379 px на HDMI-0 и
 //! 321 px на DP-2, потому что экраны имеют разную плотность. Пиксельная
 //! склейка дала бы на обоих экранах одинаковую ширину, то есть разный
 //! физический размер.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use image::{Rgba, RgbaImage};
+use common::{flat_source, stripe_source};
+use image::RgbaImage;
 use wallfit::fit::{FillKind, Side};
 use wallfit::layout::{Layout, Monitor};
 use wallfit::render::content_rect;
 use wallfit::geom::RectPx;
 use wallfit::{Fill, Render, plan, plan_with_layout, render_one, render_with_layout};
-
-/// 8930 x 3400 = стол 893 x 340 мм ровно по 10 px/мм: cover-окно совпадает
-/// с источником, а при `shift_mm = (0, 0)` поле `missing` пусто и достройка
-/// поля (Task 11) в этих тестах не нужна. Чёрные полосы шириной 1000 px =
-/// ровно 100 мм.
-fn stripe_source(tag: &str) -> PathBuf {
-    let mut im = RgbaImage::from_pixel(8930, 3400, Rgba([255, 255, 255, 255]));
-    for x in 500..1500 {
-        for y in 0..3400 {
-            im.put_pixel(x, y, Rgba([0, 0, 0, 255]));
-        }
-    }
-    for x in 4000..5000 {
-        for y in 0..3400 {
-            im.put_pixel(x, y, Rgba([0, 0, 0, 255]));
-        }
-    }
-    // Магента на desk mm 1..3 = source y 10..30 (R45). С полосой в 10 px
-    // строго магентами выходили ровно 2 строки холста (8 и 10) — впритык к
-    // порогу `>= 2`, без всякого запаса: при вертикальном даунскейле
-    // 3400 -> 1280 окно Lanczos3 шире полосы (поддержка 7.97 px источника в
-    // обе стороны), и только на двух центрах вклады белого сходятся почти в
-    // нуль из-за знакопеременности весов Lanczos3. С 20 px целиком магентных
-    // строк уже 5 (4, 6, 7, 8, 10). Полоса остаётся ниже смещения DP-2 в
-    // 4 мм, поэтому проверка вертикального сдвига не теряет силы.
-    for x in 0..8930 {
-        for y in 10..30 {
-            im.put_pixel(x, y, Rgba([255, 0, 255, 255]));
-        }
-    }
-    // R46: имя уникально на процесс И на тест. `nextest` изолирует процессы,
-    // но `cargo test` гоняет тесты одного файла в потоках одного процесса, и
-    // без метки второй тест стирал бы фикстуру первого.
-    let pid = std::process::id();
-    let p = std::env::temp_dir().join(format!("wallfit-stripe-{pid}-{tag}.png"));
-    // Чистка и до записи, и после всех проверок, всегда через `.ok()`:
-    // упавший assert не должен навсегда оставлять 8930x3400 в /tmp, а
-    // впереди ещё чистка этим же вызовом.
-    std::fs::remove_file(&p).ok();
-    im.save(&p).expect("save");
-    p
-}
-
-/// Однотонный белый источник `w x h`: тесту вырожденного кроя важна не
-/// картина, а непрозрачные пиксели, которые не должны попасть в холст.
-/// Имя файла — с теми же уникальностью и чисткой, что у полосы.
-fn flat_source(tag: &str, w: u32, h: u32) -> PathBuf {
-    let im = RgbaImage::from_pixel(w, h, Rgba([255, 255, 255, 255]));
-    let pid = std::process::id();
-    let p = std::env::temp_dir().join(format!("wallfit-flat-{pid}-{tag}.png"));
-    std::fs::remove_file(&p).ok();
-    im.save(&p).expect("save");
-    p
-}
 
 fn dark_columns(img: &RgbaImage, x0: u32, x1: u32, y: u32) -> u32 {
     (x0..x1).filter(|&x| img.get_pixel(x, y).0[0] < 128).count() as u32
@@ -76,8 +24,19 @@ fn dark_columns(img: &RgbaImage, x0: u32, x1: u32, y: u32) -> u32 {
 
 /// Опции рендера с конкретной рукой достройки и сдвигом в мм: остальное —
 /// авторская раскладка из фикстуры (`threshold_mm = 60`).
+///
+/// R69: `synthesizer` заведомо несуществующий. Без этого `Fill::Auto` при
+/// провале больше порога даёт вердикт `Patches`, `synth::discover(None)`
+/// ищет по `PATH`, и на машине с установленным `texture-synthesis` тест
+/// ждал бы 17-95 с и получил бы другие пиксели. Тестам, которым нужен сам
+/// вызов, путь подставляет явный stub (`tests/synth.rs`).
 fn opts(fill: Fill, shift_mm: (f64, f64)) -> Render {
-    Render { fill, shift_mm, ..Render::authors_default() }
+    Render {
+        fill,
+        shift_mm,
+        synthesizer: Some(PathBuf::from("/nonexistent/texture-synthesis")),
+        ..Render::authors_default()
+    }
 }
 
 #[test]
@@ -315,8 +274,13 @@ fn crossfade_is_continuous_with_the_seam() {
     std::fs::remove_file(&path).ok();
 }
 
+/// Инвариант фолбэка (спека §8, строка rc 0): при вердикте `Patches` и
+/// отсутствующем бинаре поле остаётся каркасом crossfade, пиксель в пиксель с
+/// явной рукой `--fill crossfade`, а прогон заканчивается нулём. Вставку
+/// синтезированных пикселей делает `render::patches_arm`, и без бинаря она не
+/// выполняется — здесь это и проверяется, а не «до Task 12».
 #[test]
-fn big_field_without_synthesizer_renders_crossfade() {
+fn big_field_without_a_binary_is_the_crossfade_frame() {
     let path = stripe_source("big-field");
     let auto = render_one(&path, &opts(Fill::Auto, (-150.0, 0.0))).expect("auto -150");
     let cf = render_one(&path, &opts(Fill::Crossfade, (-150.0, 0.0))).expect("cf -150");
@@ -324,7 +288,7 @@ fn big_field_without_synthesizer_renders_crossfade() {
         plan((8930, 3400), &opts(Fill::Auto, (-150.0, 0.0))).expect("plan")[0].fill.kind,
         FillKind::Patches
     ));
-    assert_eq!(auto.as_raw(), cf.as_raw(), "до Task 12 большая рука = crossfade");
+    assert_eq!(auto.as_raw(), cf.as_raw(), "большое поле без бинаря = каркас crossfade, rc 0");
     let c = content_rect(&plan((8930, 3400), &opts(Fill::Auto, (-150.0, 0.0))).expect("plan")[0]).expect("content");
     assert_eq!((c.x, c.w), (569, 455), "150 мм = 1500 px источника = 569 px холста");
     std::fs::remove_file(&path).ok();

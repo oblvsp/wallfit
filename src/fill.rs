@@ -119,7 +119,8 @@ pub fn extend(img: &mut RgbaImage, content: RectPx, kind: FillKind) {
         img.width(),
         img.height()
     );
-    // рука Patches наполняется синтезатором в Task 12; до него — каркас crossfade
+    // Рука `Patches`: тут строится только каркас crossfade, а синтезированные
+    // пиксели поля вставляет поверх `render::patches_arm` (Task 12).
     let kind = if kind == FillKind::Patches {
         FillKind::Crossfade
     } else {
@@ -308,13 +309,18 @@ mod tests {
         assert_eq!(&vals(&im)[6..9], &before[6..9]);
     }
 
+    /// Инвариант руки `Patches` на этом уровне: каркас поля = crossfade.
+    /// Синтезированные пиксели сюда не приходят — их вставляет
+    /// `render::patches_arm` поверх готового каркаса, поэтому `extend` обязан
+    /// отдавать ровно тот же растр, что и `Crossfade`, и с синтезатором, и
+    /// без него.
     #[test]
-    fn patches_arm_falls_back_to_crossfade_until_task_12() {
+    fn patches_frame_is_the_crossfade_frame() {
         let mut a = columns(9);
         let mut b = columns(9);
         extend(&mut a, CONTENT, FillKind::Patches);
         extend(&mut b, CONTENT, FillKind::Crossfade);
-        assert_eq!(vals(&a), vals(&b), "до Task 12 рука Patches обязана быть crossfade, а не чёрным полем");
+        assert_eq!(vals(&a), vals(&b), "каркас Patches обязан быть crossfade, а не чёрным полем: вставку синтезы делает patches_arm");
     }
 
     #[test]

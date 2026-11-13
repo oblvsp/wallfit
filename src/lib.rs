@@ -9,6 +9,7 @@ pub mod geom;
 pub mod layout;
 pub mod render;
 pub mod renderer;
+pub mod synth;
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +19,9 @@ use crate::desk::desk_geometry;
 use crate::error::Error;
 use crate::fit::{desk_fit, panel_fits, Anchor, FillKind, PanelFit};
 use crate::layout::Layout;
+use crate::render::SynthCtx;
 use crate::renderer::load_source;
+use crate::synth::SynthConfig;
 
 /// Настройки одного прохода рендера (спека, раздел 7): якорь, сдвиг в мм,
 /// порог достройки поля и потолок апскейла. Значений по умолчанию у самого
@@ -37,6 +40,15 @@ pub struct Render {
     pub allow_upscale: f64,
     /// Запрошенная стратегия достройки поля (`--fill`).
     pub fill: Fill,
+    /// `--synthesizer`: явный путь к бинарю патч-синтеза. `None` — искать по
+    /// `PATH` (`synth::discover`), и если там тоже пусто — поле остаётся
+    /// каркасом crossfade с предупреждением в stderr при rc 0 (спека §8).
+    pub synthesizer: Option<PathBuf>,
+    /// `--seed`: зерно синтезатора.
+    pub seed: u64,
+    /// `--threads`: потоков синтезатору. 1 — детерминированный выход
+    /// (специально дефолт: больше потоков — другой растр).
+    pub threads: usize,
 }
 
 /// Стратегия достройки поля, запрошенная вызывающим (спека, раздел 6).
@@ -78,6 +90,12 @@ impl Render {
     ///
     /// `threshold_mm = 60.0` и `allow_upscale = 2.0` — значения флагов
     /// `--threshold-mm` и `--allow-upscale` из спецификации, раздел 7.
+    ///
+    /// `synthesizer = None` означает поиск по `PATH`, то есть машинно-зависимое
+    /// поведение. Тестам, которым настоящий синтезатор не нужен, этот путь
+    /// обязан быть перебит заведомо несуществующим (см. `opts` в
+    /// `tests/continuity.rs`), иначе прогон на машине с установленным
+    /// `texture-synthesis` ждёт 17-95 с и меняет пиксели.
     pub fn authors_default() -> Self {
         Self {
             monitors: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/layout.json"),
@@ -86,6 +104,9 @@ impl Render {
             threshold_mm: 60.0,
             allow_upscale: 2.0,
             fill: Fill::Auto,
+            synthesizer: None,
+            seed: 0,
+            threads: 1,
         }
     }
 }
@@ -114,7 +135,37 @@ pub fn render_with_layout(path: &Path, layout: &Layout, opts: &Render) -> Result
     let src = load_source(path)?;
     let fits = plan_with_layout((src.width, src.height), layout, opts)?;
     let canvas = renderer::canvas(layout);
-    render::compose(&src.data, &fits, canvas, opts.fill.kind_override())
+    let override_bin = opts.synthesizer.as_deref();
+    if needs_patches(&fits, opts) {
+        let bin = synth::discover(override_bin);
+        let cfg = SynthConfig { seed: opts.seed, threads: opts.threads };
+        // Каталог объявлен внутри ветки и живёт до конца блока: он нужен
+        // `synthesize` до последней вставки пикселей внутри `compose`, а `bin`
+        // сюда переезжает владением — клонировать его незачем.
+        let work = synth::WorkDir::new("synth")?;
+        render::compose(
+            &src.data,
+            &fits,
+            canvas,
+            opts.fill.kind_override(),
+            &SynthCtx { bin, cfg, work: work.path() },
+        )
+    } else {
+        // `SynthCtx::none()`: рука `Patches` на этом прогоне не срабатывает
+        // ни на одной панели, рабочий каталог создавать нечем.
+        render::compose(&src.data, &fits, canvas, opts.fill.kind_override(), &SynthCtx::none())
+    }
+}
+
+/// Нужен ли вообще рабочий каталог синтезатора: явная рука `--fill patches`
+/// или вердикт порога (`gap_mm > threshold_mm`) хотя бы на одной панели.
+///
+/// Предикат намеренно шире, чем «бинарь найден»: при отсутствующем
+/// `texture-synthesis` `compose` честно отдаёт каркас crossfade (спека §8,
+/// rc 0), и каталог ему для этого не нужен — он пустой и удаляется в `Drop`.
+pub fn needs_patches(fits: &[PanelFit], opts: &Render) -> bool {
+    let explicit = opts.fill.kind_override() == Some(FillKind::Patches);
+    explicit || fits.iter().any(|f| f.fill.kind == FillKind::Patches)
 }
 
 /// План панелей без растра: нужен `--json`, таблице в stdout и тестам
