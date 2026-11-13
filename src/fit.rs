@@ -159,6 +159,17 @@ pub fn desk_fit(
             reason: format!("cover scale {mm_per_px} mm/px is not usable for this source and desk"),
         });
     }
+    // R32: конечный положительный mm_per_px ещё не значит, что годен
+    // обратный множитель: ниже ~5.56e-309 это субнормал, и 1.0 / mm_per_px
+    // уже inf. Дальше rel_x * inv при rel_x == 0 даёт NaN, и panel_fits
+    // молча выдаёт kind None для панели без содержимого. Проверка стоит до
+    // двери need, чтобы окно с вырожденным масштабом не выходило наружу.
+    let inv = 1.0 / mm_per_px;
+    if !inv.is_finite() {
+        return Err(Error::GeometryUnavailable {
+            reason: format!("cover scale {mm_per_px} mm/px has no finite reciprocal px/mm"),
+        });
+    }
     let w_px = desk.width_mm / mm_per_px;
     let h_px = desk.height_mm / mm_per_px;
 
@@ -275,6 +286,10 @@ impl PanelFit {
     /// Число намеренно НЕ зажимается в `dst.w`/`dst.h`: провал больше панели
     /// легален (это вся панель под достройку), а обрезку по размеру экрана
     /// делает Task 11.
+    ///
+    /// Плотность по осям (`dst.w / panel_mm.0`, `dst.h / panel_mm.1`) — та же
+    /// формула, что у `desk::px_per_mm`, и править её обязаны синхронно:
+    /// владелец формулы — `desk::px_per_mm`.
     pub fn gap_px(&self, side: Side) -> Option<u32> {
         let mm = self.fill.missing.iter().find(|(s, _)| *s == side).map(|(_, v)| *v)?;
         let per_mm = match side {
@@ -293,12 +308,32 @@ impl PanelFit {
 /// rel / mm_per_px`, `w = width_mm / mm_per_px` — та же аффинная карта, что
 /// и у всего окна, без второй интерполяции (спека §5).
 ///
+/// Предусловие (R32): окно обязано приходить из `desk_fit` — с конечным
+/// положительным `mm_per_px`, у которого и обратный множитель конечен, и с
+/// конечными `x_px`/`y_px`. Здесь оно не проверяется: при вырожденном
+/// масштабе карта даёт NaN, все сравнения ложны, и функция отдаёт
+/// `None`/`Crossfade` вместо ошибки; проверку вручную собранного `Window`
+/// держат Task 15 и проперти Task 16, а `desk_fit` такой экран уже
+/// отвергает как `GeometryUnavailable` (rc 4).
+///
 /// Порог `threshold_mm` сравнивается с `gap_mm` в миллиметрах, а не в
 /// пикселях: при 3.793 px/мм на HDMI-0 против 3.211 px/мм на DP-2 один и тот
 /// же физический сдвиг получил бы разную стратегию на двух экранах (спека
 /// §6). Знак включительный: ровно 60 мм — ещё crossfade.
+///
+/// Сторона имеет поле только когда провал строго больше половины пикселя
+/// окна: в миллиметрах это `mm > 0.5 * win.mm_per_px`, по всем четырём
+/// сторонам одинаково (R30). Без допуска панель, легшая физически впритык,
+/// давала бы фантомную дыру в единицах ulp: на источнике 3739 x 1737 правый
+/// край DP-2 выходит 3739.0000000000005, то есть 1.086e-13 мм при допуске
+/// 0.1194 мм. Ничего рисуемого при этом не теряется: `mm_to_px` на
+/// субпиксельном поле уже даёт `Some(0)`.
+///
+/// Пустой `present` в кроссфейд не попадает (R31): перекрывать с источником
+/// нечем, поэтому вердикт `Patches` независимо от порога.
 pub fn panel_fits(win: &Window, desk: &Desk, threshold_mm: f64) -> Vec<PanelFit> {
     let inv = 1.0 / win.mm_per_px;
+    let tol_mm = 0.5 * win.mm_per_px;
     desk.panels
         .iter()
         .map(|p| {
@@ -313,23 +348,33 @@ pub fn panel_fits(win: &Window, desk: &Desk, threshold_mm: f64) -> Vec<PanelFit>
             let bounds = RectF64::new(0.0, 0.0, f64::from(win.src_w), f64::from(win.src_h));
             let present = src.intersection(&bounds);
             let mut missing: Vec<(Side, f64)> = Vec::new();
-            if src.x < 0.0 {
-                missing.push((Side::Left, -src.x * win.mm_per_px));
+            let left_mm = -src.x * win.mm_per_px;
+            if left_mm > tol_mm {
+                missing.push((Side::Left, left_mm));
             }
-            if src.right() > bounds.right() {
-                missing.push((Side::Right, (src.right() - bounds.right()) * win.mm_per_px));
+            let right_mm = (src.right() - bounds.right()) * win.mm_per_px;
+            if right_mm > tol_mm {
+                missing.push((Side::Right, right_mm));
             }
-            if src.y < 0.0 {
-                missing.push((Side::Top, -src.y * win.mm_per_px));
+            let top_mm = -src.y * win.mm_per_px;
+            if top_mm > tol_mm {
+                missing.push((Side::Top, top_mm));
             }
-            if src.bottom() > bounds.bottom() {
-                missing.push((Side::Bottom, (src.bottom() - bounds.bottom()) * win.mm_per_px));
+            let bottom_mm = (src.bottom() - bounds.bottom()) * win.mm_per_px;
+            if bottom_mm > tol_mm {
+                missing.push((Side::Bottom, bottom_mm));
             }
             let gap_mm = missing.iter().map(|(_, v)| *v).fold(0.0f64, f64::max);
-            let kind = match missing.len() {
-                0 => FillKind::None,
-                _ if gap_mm <= threshold_mm => FillKind::Crossfade,
-                _ => FillKind::Patches,
+            let kind = if missing.is_empty() {
+                FillKind::None
+            } else if present.is_empty() {
+                // R31: дыра может влезать в порог, но перекрывать её с
+                // источником нечем — crossfade над нулём пикселей
+                FillKind::Patches
+            } else if gap_mm <= threshold_mm {
+                FillKind::Crossfade
+            } else {
+                FillKind::Patches
             };
             PanelFit {
                 name: p.name.clone(),
@@ -346,7 +391,6 @@ pub fn panel_fits(win: &Window, desk: &Desk, threshold_mm: f64) -> Vec<PanelFit>
 mod tests {
     use super::*;
     use crate::desk::{desk_geometry, Desk, DeskPanel};
-    use crate::geom::RectPx;
     use crate::layout::{Layout, Monitor};
     use rstest::rstest;
     use std::collections::BTreeMap;
@@ -922,7 +966,11 @@ mod tests {
     #[test]
     fn exactly_the_threshold_is_still_crossfade() {
         // спека §6: «поле <= 60 мм» — знак сравнения включительный, поэтому
-        // ровно 60 мм остаётся crossfade, а 61 мм уже уходит в патчи
+        // ровно 60 мм остаётся crossfade, а 61 мм уже уходит в патчи. Сам
+        // знак `<=` различает и контраст 150 мм при пороге 150 в
+        // unusable_threshold_falls_to_patches_not_a_silent_crossfade; этот
+        // тест держит ту же границу на shipped значении порога — 60 мм по
+        // спеке §7, тогда как 150 там подобрано под геометрию фикстуры
         let at = fits((-60.0, 0.0), 60.0, (8930, 3400));
         assert_eq!(at[0].fill.gap_mm, 60.0);
         assert!(matches!(at[0].fill.kind, FillKind::Crossfade), "{:?}", at[0].fill);
@@ -957,14 +1005,18 @@ mod tests {
 
     #[test]
     fn panorama_wider_than_desk_runs_out_vertically_instead() {
-        // 8930 x 1200 => окно по высоте = весь источник
-        let f = fits((0.0, 0.0), 60.0, (8930, 1200));
-        let w = desk_fit((8930, 1200), &authors_desk(), Anchor::TopLeft, (0.0, 0.0), 4.0).expect("w");
-        assert!((w.h_px - 1200.0).abs() < 1e-6);
+        // 8930 x 1200 => окно по высоте = весь источник, и дыра обязана
+        // появляться по вертикали, а не по горизонтали
+        let d = authors_desk();
+        let w = desk_fit((8930, 1200), &d, Anchor::TopLeft, (0.0, 0.0), 4.0).expect("w");
+        assert!((w.h_px - 1200.0).abs() < 1e-6, "h_px={}", w.h_px);
+        let f = panel_fits(&w, &d, 60.0);
         assert!(f.iter().all(|p| p.fill.missing.is_empty()), "при нулевом сдвиге дыр нет");
-        let w2 = desk_fit((8930, 1200), &authors_desk(), Anchor::Center, (0.0, -80.0), 4.0).expect("w2");
-        let g = panel_fits(&w2, &authors_desk(), 60.0);
-        assert_eq!(g[0].fill.gap_mm, 80.0);
+        // по вертикали запас ровно ноль, поэтому -80 мм дают ровно 80 мм
+        // провала; сравнение с допуском, а не точное: здесь как раз то
+        // место, где край окна сходится с границей источника через ulp
+        let g = fits((0.0, -80.0), 60.0, (8930, 1200));
+        assert!((g[0].fill.gap_mm - 80.0).abs() < 1e-6, "gap_mm={}", g[0].fill.gap_mm);
     }
 
     #[test]
@@ -981,6 +1033,12 @@ mod tests {
         let g = fits((-355.0, 0.0), 60.0, (8930, 3400));
         assert_eq!(g[1].fill.missing.as_slice(), &[(Side::Left, 60.0)]);
         assert_eq!(g[1].gap_px(Side::Left), Some(193));
+        // panel_mm — второй читатель формулы плотности после desk::px_per_mm,
+        // поэтому проверен напрямую: вертикальную ось через gap_px не читает
+        // ни один тест, и ошибка только в ней (например обе оси равны
+        // ширине панели) ушла бы незамеченной
+        assert_eq!(f[0].panel_mm, (270.0, 340.0));
+        assert_eq!(f[1].panel_mm, (598.0, 336.0));
     }
 
     #[test]
@@ -1013,5 +1071,52 @@ mod tests {
         // порог, а не геометрия
         let ok = fits((-150.0, 0.0), 150.0, (8930, 3400));
         assert!(matches!(ok[0].fill.kind, FillKind::Crossfade), "{:?}", ok[0].fill);
+    }
+
+    #[test]
+    fn physically_flush_edge_is_not_a_field() {
+        // R30: источник 3739 x 1737, стол 893 x 340 мм. Правый край DP-2 —
+        // (295 * inv + 598 * inv) с двумя округлениями, то есть
+        // 3739.0000000000005 при границе источника 3739: фантомная дыра
+        // 1.086e-13 мм. Половина пикселя окна здесь 0.1194 мм, и панель,
+        // которая легла впритык, обязана остаться без поля, а не уходить в
+        // Crossfade из-за единиц ulp
+        let f = fits((0.0, 0.0), 60.0, (3739, 1737));
+        assert_eq!(f.len(), 2);
+        for p in &f {
+            assert!(p.fill.missing.is_empty(), "{}: {:?}", p.name, p.fill.missing);
+            assert!(matches!(p.fill.kind, FillKind::None), "{}: {:?}", p.name, p.fill);
+        }
+    }
+
+    #[test]
+    fn panel_without_a_single_source_pixel_is_never_a_crossfade() {
+        // R31: -355 мм при пороге 400 мм. У HDMI-0 src = -3550..-850 px,
+        // пересечение с источником пустое, а дыра 355 мм в порог влезает —
+        // прежний код давал Crossfade над нулём пикселей источника.
+        // Кроссфейдить нечем, поэтому вердикт обязан быть Patches
+        // независимо от порога
+        let f = fits((-355.0, 0.0), 400.0, (8930, 3400));
+        assert!(f[0].fill.present.is_empty(), "{:?}", f[0].fill.present);
+        assert_eq!(f[0].fill.gap_mm, 355.0);
+        assert!(matches!(f[0].fill.kind, FillKind::Patches), "{:?}", f[0].fill);
+        // правило попанельное: у DP-2 (src -600..5380) содержимое есть, и он
+        // при том же пороге остаётся crossfade
+        assert!(!f[1].fill.present.is_empty(), "{:?}", f[1].fill.present);
+        assert!(matches!(f[1].fill.kind, FillKind::Crossfade), "{:?}", f[1].fill);
+    }
+
+    #[test]
+    fn subnormal_cover_scale_is_geometry_unavailable() {
+        // R32: субнормальный mm_per_px конечен и положителен, но обратный
+        // множитель уже inf, и rel_x * inv при rel_x == 0 даёт NaN —
+        // panel_fits молча вернул бы None для панели без содержимого.
+        // Одного маленького габарита мало: в максимум плотностей обязаны
+        // попасть обе оси (1e-320 / 4000 = 5e-324, наименьший субнормал)
+        let d = Desk { width_mm: 1e-320, height_mm: 1e-320, ..authors_desk() };
+        let e = desk_fit((4000, 4000), &d, Anchor::TopLeft, (0.0, 0.0), 4.0)
+            .expect_err("субнормальный масштаб наружу не выпускается");
+        assert_eq!(e.rc(), 4, "{e}");
+        assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
     }
 }
