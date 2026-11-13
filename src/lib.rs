@@ -79,6 +79,10 @@ impl Render {
 /// фото на холст размером с bounding box раскладки. Коды ошибок — по таблице
 /// спецификации, раздел 8 (3 конфиг, 4 геометрия, 5 декод, 6 ввод, 8 источник
 /// мал).
+///
+/// Заведомо неполное состояние: при непустом `fill.missing` (часть панели вне
+/// источника) патч усечён и растянут на весь `dst`, то есть непрерывность в
+/// миллиметрах на этой панели не гарантирована до Task 11.
 pub fn render_one(path: &Path, opts: &Render) -> Result<RgbaImage, Error> {
     let layout = config::read_monitors(&opts.monitors)?;
     render_with_layout(path, &layout, opts)
@@ -86,6 +90,9 @@ pub fn render_one(path: &Path, opts: &Render) -> Result<RgbaImage, Error> {
 
 /// Тот же рендер по уже известной раскладке: без чтения файла конфигурации,
 /// чтобы тесты геометрии могли подать собранную `Layout` напрямую.
+///
+/// При непустом `fill.missing` патч усечён и растянут на весь `dst`:
+/// непрерывность в миллиметрах на такой панели не гарантирована до Task 11.
 pub fn render_with_layout(path: &Path, layout: &Layout, opts: &Render) -> Result<RgbaImage, Error> {
     let src = load_source(path)?;
     let desk = desk_geometry(layout)?;

@@ -39,6 +39,19 @@ use crate::renderer::paste_panel;
 /// даёт до ~1.5 px погрешности на позицию и ширину окна, поэтому тест
 /// непрерывности проверяет диапазон, а не ровно 379.
 ///
+/// Округление размера не доводится до единицы. `present` — уже пересечение
+/// окна с границами источника, поэтому его толщина меньше половины пикселя
+/// означает ровно ноль колонок: патч шириной в 1 px растянулся бы на всю
+/// панель (одна колонка источника вместо честной чёрной дыры), а при пустом
+/// `present` нулевой крой с `.max(1.0)` разрастался бы до 1x1 и возвращал
+/// прозрачный пиксель, лёгший на холст вместо чёрного. Вырожденный крой
+/// остаётся пустым изображением, и `compose` такую панель пропускает.
+///
+/// Для Task 11: `gap_mm` обязан считаться с этого же округлённого кроя, а не
+/// с сырого `present` — усечение идёт по `floor` смещения и `round` размера,
+/// поэтому из неокруглённого прямоугольника расхождение патча и дыры доходит
+/// до пикселя на сторону.
+///
 /// `missing` здесь пока не достраивается (Task 11): при непустом поле патч
 /// короче панели, и `compose` растянет его на весь `dst`.
 fn crop_src(src: &RgbaImage, fit: &PanelFit) -> RgbaImage {
@@ -46,15 +59,28 @@ fn crop_src(src: &RgbaImage, fit: &PanelFit) -> RgbaImage {
     let p = &fit.fill.present;
     let x = p.x.max(0.0).min(f64::from(sw)).floor() as u32;
     let y = p.y.max(0.0).min(f64::from(sh)).floor() as u32;
-    let w = p.w.max(0.0).min(f64::from(sw - x)).round().max(1.0) as u32;
-    let h = p.h.max(0.0).min(f64::from(sh - y)).round().max(1.0) as u32;
+    let w = p.w.max(0.0).min(f64::from(sw - x)).round() as u32;
+    let h = p.h.max(0.0).min(f64::from(sh - y)).round() as u32;
+    if w == 0 || h == 0 {
+        return RgbaImage::new(0, 0);
+    }
     image::imageops::crop_imm(src, x, y, w, h).to_image()
 }
 
 /// Собирает холст: по одной интерполяции на панель, в порядке `fits`.
+///
+/// Пустой крой (вырожденный `present`) пропускается: панель остаётся цветом
+/// холста, то есть чёрным, а не растянутой в ширину колонкой источника.
+///
+/// Панели пишутся по порядку `fits`, поэтому на пересечении последняя
+/// перекрывает предыдущую. Проверки покрытия здесь нет намеренно:
+/// пересечение панелей — ошибка раскладки, и ловит её Task 15.
 pub fn compose(src: &RgbaImage, fits: &[PanelFit], mut canvas: RgbaImage) -> RgbaImage {
     for fit in fits {
         let patch = crop_src(src, fit);
+        if patch.width() == 0 || patch.height() == 0 {
+            continue;
+        }
         let scaled = image::imageops::resize(&patch, fit.dst.w, fit.dst.h, FilterType::Lanczos3);
         paste_panel(&mut canvas, &scaled, fit.dst);
     }
