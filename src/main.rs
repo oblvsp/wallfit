@@ -42,13 +42,20 @@ fn main() {
 
 fn run(cli: Cli) -> Result<(), Error> {
     match cli.cmd {
-        Some(Cmd::Fit { input, .. }) => {
+        // Сначала раскладка, потом вход: битый `--monitors` обязан дать rc=3
+        // (спека §8), а не спрятаться за отсутствующим `-i` с rc=6.
+        Some(Cmd::Fit {
+            input, monitors, ..
+        }) => {
+            if let Some(path) = &monitors {
+                wallfit::config::read_monitors(path)?;
+            }
             std::fs::metadata(&input)?;
             Ok(())
         }
         // Раскладку читаем, но печатаем и сохраняем её в Task 15: здесь важен
-        // сам код возврата — 7 (`xrandr` нет) и 4 (нет геометрии).
-        // `bezels` из чужого конфига подключаются в Task 5.
+        // сам код возврата — 7 (`xrandr` нет) и 4 (нет геометрии). `bezels` из
+        // чужого конфига в CLI подключает Task 15 (`bezels_from_config`).
         Some(Cmd::Probe { .. }) => {
             wallfit::layout::detect(&std::collections::BTreeMap::new())?;
             Ok(())

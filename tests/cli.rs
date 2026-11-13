@@ -30,12 +30,31 @@ fn missing_input_is_io_code_6() {
 }
 
 #[test]
-#[ignore = "wired in Task 5 (config parsing)"]
 fn bad_monitors_file_is_config_code_3() {
-    wallfit()
+    let stderr = wallfit()
         .args(["fit", "-i", "tests/fixtures/1x1.png", "--monitors", "tests/fixtures/broken.json"])
         .assert()
-        .code(3);
+        .code(3)
+        .get_output()
+        .stderr
+        .clone();
+    // rc=3 дают и ConfigInvalid, и BezelOutOfRange: по одному коду не понять,
+    // что отвергнут именно битый JSON. Сообщение ConfigInvalid начинается с пути.
+    assert!(
+        String::from_utf8_lossy(&stderr).contains("invalid config tests/fixtures/broken.json"),
+        "stderr: {stderr:?}"
+    );
+}
+
+// Позитивный контроль к rc-тестам сцены `fit`: валидная раскладка и
+// существующий вход обязаны дать 0, иначе rc=3 и rc=6 зелёные на том, что
+// `fit` вообще ничего не читает.
+#[test]
+fn valid_monitors_and_existing_input_exit_zero() {
+    wallfit()
+        .args(["fit", "-i", "tests/fixtures/1x1.png", "--monitors", "tests/fixtures/layout.json"])
+        .assert()
+        .code(0);
 }
 
 #[test]

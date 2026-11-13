@@ -1,0 +1,303 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::Error;
+use crate::layout::{Layout, Monitor};
+
+/// Верхняя граница рамки: то же число, что клампит апстрим (`settings.py:141`).
+/// Апстрим обрезает молча, мы — `Error::BezelOutOfRange` (rc=3), как требует
+/// §4 спеки: инвариант нарушен, значит это явная ошибка пользователя.
+pub const MAX_BEZEL_MM: f64 = 40.0;
+
+/// Ключ в ключ с `Layout.as_dict()` (`engine.py:278`): `width`, `height`,
+/// `monitors`, `bezels`; поля монитора — в том же порядке, что `Monitor.__dict__`
+/// (`engine.py:168-176`). Поэтому дамп Python-приложения читается без перевода,
+/// а `write_monitors` пишет словарь, который апстрим прочитал бы так же.
+///
+/// `mm_*` здесь — уже пост-`panel_mm` значения (§4 спеки): `panel_mm` у нас
+/// выводится из вывода `xrandr`, а файл описывает готовую раскладку, поэтому
+/// второй раз стороны не переставляются.
+#[derive(Serialize, Deserialize)]
+struct MonitorDto {
+    name: String,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    mm_w: f64,
+    mm_h: f64,
+    #[serde(default)]
+    bezel_mm: f64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LayoutDto {
+    width: u32,
+    height: u32,
+    monitors: Vec<MonitorDto>,
+    #[serde(default)]
+    bezels: BTreeMap<String, f64>,
+}
+
+fn config_invalid(path: &Path, reason: String) -> Error {
+    Error::ConfigInvalid {
+        path: path.to_path_buf(),
+        reason,
+    }
+}
+
+/// Инварианты §4 спеки для раскладки, пришедшей из файла. Арифметики здесь
+/// нет намеренно: поля `u32`/`i32` уже прошли сужение на уровне serde (число
+/// вне типа — ошибка разбора, rc=3), а всё, что считает канвас, живёт в Task 6
+/// и обязано быть `checked_*`.
+fn validate(layout: &Layout, path: &Path) -> Result<(), Error> {
+    if layout.width == 0 || layout.height == 0 {
+        return Err(config_invalid(
+            path,
+            "canvas width and height must be non-zero".to_string(),
+        ));
+    }
+    if layout.monitors.is_empty() {
+        return Err(config_invalid(
+            path,
+            "no monitors in layout".to_string(),
+        ));
+    }
+    for m in &layout.monitors {
+        if m.w == 0 || m.h == 0 {
+            return Err(config_invalid(
+                path,
+                format!("monitor `{}` has zero size", m.name),
+            ));
+        }
+    }
+    for m in &layout.monitors {
+        check_bezel(&m.name, m.bezel_mm)?;
+    }
+    for (name, value) in &layout.bezels {
+        check_bezel(name, *value)?;
+    }
+    Ok(())
+}
+
+fn check_bezel(name: &str, value: f64) -> Result<(), Error> {
+    if !value.is_finite() || value < 0.0 || value > MAX_BEZEL_MM {
+        return Err(Error::BezelOutOfRange {
+            name: name.to_string(),
+            value,
+        });
+    }
+    Ok(())
+}
+
+/// Проекция раскладки в схему файла: только перенос полей, без логики.
+fn to_dto(layout: &Layout) -> LayoutDto {
+    LayoutDto {
+        width: layout.width,
+        height: layout.height,
+        monitors: layout
+            .monitors
+            .iter()
+            .map(|m| MonitorDto {
+                name: m.name.clone(),
+                x: m.x,
+                y: m.y,
+                w: m.w,
+                h: m.h,
+                mm_w: m.mm_w,
+                mm_h: m.mm_h,
+                bezel_mm: m.bezel_mm,
+            })
+            .collect(),
+        bezels: layout.bezels.clone(),
+    }
+}
+
+/// Обратная проекция, поле в поле.
+fn from_dto(dto: LayoutDto) -> Layout {
+    Layout {
+        width: dto.width,
+        height: dto.height,
+        monitors: dto
+            .monitors
+            .into_iter()
+            .map(|m| Monitor {
+                name: m.name,
+                x: m.x,
+                y: m.y,
+                w: m.w,
+                h: m.h,
+                mm_w: m.mm_w,
+                mm_h: m.mm_h,
+                bezel_mm: m.bezel_mm,
+            })
+            .collect(),
+        bezels: dto.bezels,
+    }
+}
+
+/// `--monitors FILE`: раскладка из файла, без `xrandr` и без сессии.
+pub fn read_monitors(path: &Path) -> Result<Layout, Error> {
+    let text = std::fs::read_to_string(path)?;
+    read_monitors_from_str(&text, path)
+}
+
+/// Разбор и проверка уже прочитанного текста. `path` участвует только в
+/// сообщениях об ошибке, поэтому один код обслуживает и файл, и строку: в
+/// тестах на round-trip туда подаётся служебная метка `"memory"`.
+pub fn read_monitors_from_str<P: AsRef<Path>>(text: &str, path: P) -> Result<Layout, Error> {
+    let path = path.as_ref();
+    let dto: LayoutDto =
+        serde_json::from_str(text).map_err(|e| config_invalid(path, e.to_string()))?;
+    let layout = from_dto(dto);
+    validate(&layout, path)?;
+    Ok(layout)
+}
+
+/// Дамп раскладки в тот же формат, что читает `read_monitors`.
+pub fn write_monitors(layout: &Layout, path: &Path) -> Result<(), Error> {
+    let dto = to_dto(layout);
+    let text =
+        serde_json::to_string_pretty(&dto).map_err(|e| config_invalid(path, e.to_string()))?;
+    std::fs::write(path, text)?;
+    Ok(())
+}
+
+/// `bezels` из конфига Python-приложения. Только чтение, всегда: чужой
+/// `config.json` этот инструмент не пишет.
+pub fn bezels_from_config(path: &Path) -> Result<BTreeMap<String, f64>, Error> {
+    let text = std::fs::read_to_string(path)?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| config_invalid(path, e.to_string()))?;
+    let raw = match value.get("bezels") {
+        Some(serde_json::Value::Object(map)) => Some(map.clone()),
+        Some(other) => {
+            return Err(config_invalid(
+                path,
+                format!("`bezels` must be an object, found {other}"),
+            ))
+        }
+        None => None,
+    };
+    // legacy: скаляр `bezel_mm` апстрим превращает в {"*": значение}
+    // (`settings.py:135-137`); словарь `bezels`, если он есть, перекрывает его.
+    let mut out: BTreeMap<String, f64> = BTreeMap::new();
+    if let Some(v) = value.get("bezel_mm").and_then(|v| v.as_f64()) {
+        out.insert("*".to_string(), v);
+    }
+    if let Some(map) = raw {
+        for (k, v) in map {
+            match v.as_f64() {
+                Some(n) => {
+                    out.insert(k, n);
+                }
+                None => {
+                    return Err(config_invalid(
+                        path,
+                        format!("bezel `{k}` is not a number"),
+                    ))
+                }
+            }
+        }
+    }
+    for (name, value) in &out {
+        check_bezel(name, *value)?;
+    }
+    Ok(out)
+}
+
+/// `$XDG_CONFIG_HOME/wallgen-app/config.json`, иначе `$HOME/.config/...`.
+/// Хардкода `~/.wallgen` нет: путь собирается из переменных окружения.
+pub fn default_config_path() -> Option<PathBuf> {
+    let root = match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => {
+            let home = std::env::var_os("HOME")?;
+            PathBuf::from(home).join(".config")
+        }
+    };
+    let p = root.join("wallgen-app").join("config.json");
+    p.exists().then_some(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    #[test]
+    fn reads_upstream_as_dict_shape_verbatim() {
+        let l = read_monitors(&fixture("layout.json")).expect("reads");
+        assert_eq!((l.width, l.height), (2944, 1280));
+        assert_eq!(l.monitors.len(), 2);
+        assert_eq!((l.monitors[0].mm_w, l.monitors[0].mm_h), (270.0, 340.0));
+        assert_eq!(l.monitors[0].bezel_mm, 20.0);
+        assert_eq!(l.bezels.get("*"), None);
+    }
+
+    #[test]
+    fn round_trip_is_byte_stable() {
+        let l = read_monitors(&fixture("layout.json")).expect("reads");
+        let a = serde_json::to_string(&to_dto(&l)).expect("to json");
+        let b =
+            serde_json::to_string(&to_dto(&read_monitors_from_str(&a, "memory").expect("re-read")))
+                .expect("to json");
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn broken_json_is_config_invalid() {
+        let e = read_monitors(&fixture("broken.json")).expect_err("must fail");
+        assert_eq!(e.rc(), 3);
+        assert!(matches!(e, Error::ConfigInvalid { .. }));
+    }
+
+    #[rstest]
+    #[case("negative-bezel.json")]
+    #[case("wide-bezel.json")]
+    fn out_of_range_bezel_is_rc_3(#[case] name: &str) {
+        let e = read_monitors(&fixture(name)).expect_err("must fail");
+        assert!(matches!(e, Error::BezelOutOfRange { .. }), "{e}");
+        assert_eq!(e.rc(), 3);
+    }
+
+    #[test]
+    fn zero_size_monitor_is_config_invalid() {
+        let e = read_monitors(&fixture("zero-size.json")).expect_err("must fail");
+        assert_eq!(e.rc(), 3);
+    }
+
+    #[test]
+    fn missing_file_is_io_rc_6() {
+        // `&Path::new(..)` из текста плана: clippy::needless_borrow (гейт
+        // `-D warnings`) требует просто `Path::new(..)` — предложение clippy
+        // здесь вместо `#[allow]`.
+        let e = read_monitors(Path::new("/nonexistent/layout.json")).expect_err("must fail");
+        assert_eq!(e.rc(), 6);
+    }
+
+    #[test]
+    fn legacy_scalar_bezel_becomes_star_key() {
+        let b = bezels_from_config(&fixture("legacy-bezel-config.json")).expect("reads");
+        assert_eq!(b.get("*"), Some(&12.0));
+    }
+
+    #[test]
+    fn non_dict_bezels_is_config_invalid_not_empty_map() {
+        let e = bezels_from_config(&fixture("not-a-dict-config.json")).expect_err("must fail");
+        assert_eq!(e.rc(), 3);
+    }
+
+    #[test]
+    fn max_bezel_constant_matches_upstream() {
+        assert_eq!(MAX_BEZEL_MM, 40.0);
+    }
+}
