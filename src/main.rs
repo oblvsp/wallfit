@@ -46,6 +46,13 @@ fn run(cli: Cli) -> Result<(), Error> {
             std::fs::metadata(&input)?;
             Ok(())
         }
-        None | Some(Cmd::Probe { .. }) => Ok(()),
+        // Раскладку читаем, но печатаем и сохраняем её в Task 15: здесь важен
+        // сам код возврата — 7 (`xrandr` нет) и 4 (нет геометрии).
+        // `bezels` из чужого конфига подключаются в Task 5.
+        Some(Cmd::Probe { .. }) => {
+            wallfit::layout::detect(&std::collections::BTreeMap::new())?;
+            Ok(())
+        }
+        None => Ok(()),
     }
 }

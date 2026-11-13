@@ -37,3 +37,14 @@ fn bad_monitors_file_is_config_code_3() {
         .assert()
         .code(3);
 }
+
+#[test]
+fn xrandr_missing_without_monitors_exits_7() {
+    let tmp = std::env::temp_dir().join("wallfit-empty-bin");
+    std::fs::create_dir_all(&tmp).expect("tmp");
+    wallfit()
+        .arg("probe")
+        .env("PATH", &tmp)
+        .assert()
+        .code(7);
+}
