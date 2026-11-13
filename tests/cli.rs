@@ -46,6 +46,32 @@ fn bad_monitors_file_is_config_code_3() {
     );
 }
 
+// Порядок проверок сцены `fit` (спека §8): раскладка читается раньше входа,
+// поэтому битая раскладка даёт rc=3 даже когда `-i` указывает в никуда. Эта
+// пара к `missing_input_is_io_code_6` и закрепляет порядок: по отдельности
+// каждый из двух тестов проходит и при переставленных `metadata(&input)` /
+// `read_monitors` в `run()`, а обещанный rc=3 молча стал бы rc=6.
+#[test]
+fn bad_monitors_file_outranks_missing_input() {
+    let stderr = wallfit()
+        .args([
+            "fit",
+            "-i",
+            "/nonexistent/photo.jpg",
+            "--monitors",
+            "tests/fixtures/broken.json",
+        ])
+        .assert()
+        .code(3)
+        .get_output()
+        .stderr
+        .clone();
+    assert!(
+        String::from_utf8_lossy(&stderr).contains("invalid config tests/fixtures/broken.json"),
+        "stderr: {stderr:?}"
+    );
+}
+
 // Позитивный контроль к rc-тестам сцены `fit`: валидная раскладка и
 // существующий вход обязаны дать 0, иначе rc=3 и rc=6 зелёные на том, что
 // `fit` вообще ничего не читает.

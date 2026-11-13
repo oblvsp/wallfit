@@ -181,12 +181,7 @@ pub fn bezels_from_config(path: &Path) -> Result<BTreeMap<String, f64>, Error> {
         }
         None => None,
     };
-    // legacy: скаляр `bezel_mm` апстрим превращает в {"*": значение}
-    // (`settings.py:135-137`); словарь `bezels`, если он есть, перекрывает его.
     let mut out: BTreeMap<String, f64> = BTreeMap::new();
-    if let Some(v) = value.get("bezel_mm").and_then(|v| v.as_f64()) {
-        out.insert("*".to_string(), v);
-    }
     if let Some(map) = raw {
         for (k, v) in map {
             match v.as_f64() {
@@ -201,6 +196,14 @@ pub fn bezels_from_config(path: &Path) -> Result<BTreeMap<String, f64>, Error> {
                 }
             }
         }
+    }
+    // legacy: скаляр `bezel_mm` апстрим превращает в {"*": значение}, но только
+    // когда словарь `bezels` пуст (`settings.py:130-131`). Непустой словарь
+    // перекрывает скаляр: иначе wildcard доживает до `bezel_for` и меняет
+    // рамку панелям, у которых она уже задана по имени.
+    if out.is_empty() {
+        let legacy = value.get("bezel_mm").and_then(|v| v.as_f64());
+        out.extend(legacy.map(|v| ("*".to_string(), v)));
     }
     for (name, value) in &out {
         check_bezel(name, *value)?;
@@ -233,13 +236,46 @@ mod tests {
             .join(name)
     }
 
+    /// Значения взяты из текста фикстуры, а не из кода. Чтение и запись идут
+    /// через один `MonitorDto`, поэтому без полной фиксации разбора
+    /// переименование ключа в DTO или перестановка `x`<->`y` / `w`<->`h`
+    /// прошли бы зелёным: сериализация и десериализация ошибались бы
+    /// согласованно.
     #[test]
     fn reads_upstream_as_dict_shape_verbatim() {
         let l = read_monitors(&fixture("layout.json")).expect("reads");
         assert_eq!((l.width, l.height), (2944, 1280));
         assert_eq!(l.monitors.len(), 2);
-        assert_eq!((l.monitors[0].mm_w, l.monitors[0].mm_h), (270.0, 340.0));
-        assert_eq!(l.monitors[0].bezel_mm, 20.0);
+        assert_eq!(
+            l.monitors[0],
+            Monitor {
+                name: "HDMI-0".to_string(),
+                x: 0,
+                y: 0,
+                w: 1024,
+                h: 1280,
+                mm_w: 270.0,
+                mm_h: 340.0,
+                bezel_mm: 20.0,
+            }
+        );
+        assert_eq!(
+            l.monitors[1],
+            Monitor {
+                name: "DP-2".to_string(),
+                x: 1024,
+                y: 200,
+                w: 1920,
+                h: 1080,
+                mm_w: 598.0,
+                mm_h: 336.0,
+                bezel_mm: 5.0,
+            }
+        );
+        let mut bezels = BTreeMap::new();
+        bezels.insert("DP-2".to_string(), 5.0);
+        bezels.insert("HDMI-0".to_string(), 20.0);
+        assert_eq!(l.bezels, bezels);
         assert_eq!(l.bezels.get("*"), None);
     }
 
@@ -288,6 +324,18 @@ mod tests {
     fn legacy_scalar_bezel_becomes_star_key() {
         let b = bezels_from_config(&fixture("legacy-bezel-config.json")).expect("reads");
         assert_eq!(b.get("*"), Some(&12.0));
+    }
+
+    /// Ключ `"*"` из legacy-скаляра апстрим добавляет только к пустому
+    /// словарю (`settings.py:130-131`): непустой `bezels` перекрывает скаляр,
+    /// иначе wildcard доезжает до `bezel_for` и меняет физическую геометрию
+    /// соседних панелей.
+    #[test]
+    fn legacy_scalar_is_ignored_when_bezels_is_not_empty() {
+        let b = bezels_from_config(&fixture("bezels-and-legacy-config.json")).expect("reads");
+        assert_eq!(b.get("HDMI-0"), Some(&12.0));
+        assert_eq!(b.get("*"), None);
+        assert_eq!(b.len(), 1);
     }
 
     #[test]
