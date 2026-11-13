@@ -2,6 +2,11 @@
 # Тестовая заглушка патч-синтеза: пишет однотонный PNG requested --out-size
 # и, если задан TS_STUB_ARGV, дописывает туда argv через \x1e.
 # Переменные: TS_STUB_COLOR=10,200,30  TS_STUB_FAIL=1
+#             TS_STUB_SIZE=12x8   — размер ответа вопреки запрошенному --out-size
+#             TS_STUB_STALE=1     — PNG пишется только в первые N вызовов,
+#                                   дальше выход 0 без файла. Счётчик вызовов —
+#                                   число записей в TS_STUB_ARGV, то есть knob
+#                                   работает только вместе с журналом argv.
 python3 - "$@" <<'PY'
 import os, struct, sys, zlib
 
@@ -11,15 +16,27 @@ if os.environ.get("TS_STUB_FAIL"):
     sys.exit(1)
 
 log = os.environ.get("TS_STUB_ARGV")
+calls = 0
 if log:
     with open(log, "a") as f:
         f.write("\x1e".join(argv) + "\n")
+    with open(log) as f:
+        calls = sum(1 for _ in f)
 
 def val(flag, default=None):
     return argv[argv.index(flag) + 1] if flag in argv else default
 
 out = val("--out") or "out.png"
-w, h = (int(x) for x in val("--out-size", "1x1").split("x"))
+stale = os.environ.get("TS_STUB_STALE")
+if stale and calls > int(stale):
+    # Синтезатор «успешно» вышел, ничего не записав: единственный способ
+    # получить устаревший out.png предыдущей панели.
+    sys.exit(0)
+
+# Ответ чужого размера: проверка размера в synth::synthesize — единственное,
+# что отделяет предупреждение и rc 0 от паники в цикле вставки.
+size = os.environ.get("TS_STUB_SIZE") or val("--out-size", "1x1")
+w, h = (int(x) for x in size.split("x"))
 rgb = tuple(int(c) for c in os.environ.get("TS_STUB_COLOR", "10,200,30").split(","))
 
 def chunk(t, d):

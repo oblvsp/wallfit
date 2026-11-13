@@ -136,8 +136,16 @@ pub fn render_with_layout(path: &Path, layout: &Layout, opts: &Render) -> Result
     let fits = plan_with_layout((src.width, src.height), layout, opts)?;
     let canvas = renderer::canvas(layout);
     let override_bin = opts.synthesizer.as_deref();
-    if needs_patches(&fits, opts) {
-        let bin = synth::discover(override_bin);
+    // Сначала ищем бинарь, и только с найденным создаём рабочий каталог: при
+    // явном `--fill patches`, отсутствующем `texture-synthesis` и недоступном
+    // на запись /tmp каталог дал бы rc 6 там, где спека §8 обещает
+    // предупреждение и rc 0 (у синтезатора своего кода возврата нет).
+    let bin = if needs_patches(&fits, opts) {
+        synth::discover(override_bin)
+    } else {
+        None
+    };
+    if let Some(bin) = bin {
         let cfg = SynthConfig { seed: opts.seed, threads: opts.threads };
         // Каталог объявлен внутри ветки и живёт до конца блока: он нужен
         // `synthesize` до последней вставки пикселей внутри `compose`, а `bin`
@@ -148,11 +156,12 @@ pub fn render_with_layout(path: &Path, layout: &Layout, opts: &Render) -> Result
             &fits,
             canvas,
             opts.fill.kind_override(),
-            &SynthCtx { bin, cfg, work: work.path() },
+            &SynthCtx { bin: Some(bin), cfg, work: work.path() },
         )
     } else {
-        // `SynthCtx::none()`: рука `Patches` на этом прогоне не срабатывает
-        // ни на одной панели, рабочий каталог создавать нечем.
+        // `SynthCtx::none()`: либо патчи не нужны вовсе, либо бинарь не найден
+        // (спека §8) — в обоих случаях рука `Patches` остаётся каркасом
+        // crossfade, а рабочий каталог создавать нечем.
         render::compose(&src.data, &fits, canvas, opts.fill.kind_override(), &SynthCtx::none())
     }
 }
@@ -160,9 +169,11 @@ pub fn render_with_layout(path: &Path, layout: &Layout, opts: &Render) -> Result
 /// Нужен ли вообще рабочий каталог синтезатора: явная рука `--fill patches`
 /// или вердикт порога (`gap_mm > threshold_mm`) хотя бы на одной панели.
 ///
-/// Предикат намеренно шире, чем «бинарь найден»: при отсутствующем
-/// `texture-synthesis` `compose` честно отдаёт каркас crossfade (спека §8,
-/// rc 0), и каталог ему для этого не нужен — он пустой и удаляется в `Drop`.
+/// Предикат намеренно шире, чем «бинарь найден»: он отвечает только на вопрос
+/// «искать ли бинарь вообще». Рабочий каталог создаётся уже после поиска и
+/// только когда бинарь найден: при отсутствующем `texture-synthesis` `compose`
+/// честно отдаёт каркас crossfade (спека §8, rc 0), и каталог ему для этого не
+/// нужен вовсе.
 pub fn needs_patches(fits: &[PanelFit], opts: &Render) -> bool {
     let explicit = opts.fill.kind_override() == Some(FillKind::Patches);
     explicit || fits.iter().any(|f| f.fill.kind == FillKind::Patches)
