@@ -10,10 +10,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use image::{Rgba, RgbaImage};
-use wallfit::fill::fold;
 use wallfit::fit::{FillKind, Side};
 use wallfit::layout::{Layout, Monitor};
 use wallfit::render::content_rect;
+use wallfit::geom::RectPx;
 use wallfit::{Fill, Render, plan, plan_with_layout, render_one, render_with_layout};
 
 /// 8930 x 3400 = стол 893 x 340 мм ровно по 10 px/мм: cover-окно совпадает
@@ -131,10 +131,11 @@ fn dead_strip_and_vertical_offset() {
 /// холста — `[0, 0, 0, 255]`, — а не колонкой источника, растянутой на всю её
 /// ширину, и не прозрачными `[0, 0, 0, 0]`.
 ///
-/// С Task 11 у случая «окно целиком за источником» (10.0 мм) другой контракт:
-/// `present` пуст, содержимым и полем достраивать нечего, и это
-/// `GeometryUnavailable` (rc 4) вместо чёрной панели. Здесь зафиксирован и
-/// он, чтобы ни одна из двух границ не осталась без теста.
+/// С Task 11 промах одной панели больше не убивает рендер (спека §5 шаг 3):
+/// при 10.0 мм `present` панели RIGHT пуст и достраивать её нечем, но LEFT
+/// остаётся с содержимым, поэтому обе итерации дают rc 0, непрозрачно чёрную
+/// RIGHT и нормальный LEFT. `GeometryUnavailable` (rc 4, спека §8 строка 4)
+/// остаётся только за случаем «ни одна панель не получила содержимого».
 ///
 /// Раскладка собрана вручную и крошечная (два монитора 10x10 px по 10x10 мм,
 /// стол 20x10 мм, источник 20x10 px): при `mm_per_px` ровно 1.0 смещение окна
@@ -153,18 +154,13 @@ fn degenerate_present_leaves_the_panel_opaque_black() {
     };
     let path = flat_source("degenerate", 20, 10);
     // 9.6 мм: правый край RIGHT уходит за источник на 0.4 px — округление
-    // размера даёт ноль колонок. 10.0 мм: `present` пуст целиком, и это уже
-    // не чёрная панель, а rc 4.
+    // размера даёт ноль колонок. 10.0 мм: `present` пуст целиком. Границы
+    // кончаются одинаково: чёрная RIGHT и живой LEFT, потому что содержимое
+    // на столе есть (R63).
     for shift_mm in [9.6, 10.0] {
         let opts = Render { shift_mm: (shift_mm, 0.0), ..Render::authors_default() };
-        let out = match render_with_layout(&path, &layout, &opts) {
-            Ok(out) => out,
-            Err(err) => {
-                assert_eq!(err.rc(), 4, "окно RIGHT целиком вне источника при {shift_mm} мм: {err}");
-                assert!(shift_mm > 9.9, "при 9.6 мм кроя хватает на чёрную панель: rc 4 здесь — регресс");
-                continue;
-            }
-        };
+        let out = render_with_layout(&path, &layout, &opts)
+            .expect("промах одной панели не обязан убивать весь рендер");
         assert_eq!((out.width(), out.height()), (20, 10), "canvas = bbox при {shift_mm} мм");
         for x in 10..20 {
             for y in 0..10 {
@@ -208,16 +204,90 @@ fn sixty_mm_shift_leaves_228_canvas_px_of_field_on_hdmi0() {
 
 #[test]
 fn mirror_field_is_an_exact_copy_of_the_resized_content() {
-    let o = opts(Fill::Mirror, (-60.0, 0.0));
-    let path = stripe_source("mirror-field");
-    let out = render_one(&path, &o).expect("render");
-    let c = content_rect(&plan((8930, 3400), &o).expect("plan")[0]).expect("content");
-    for x in 0..c.x {
-        let from = c.x + fold((c.x - 1 - x) as i64, c.w as i64) as u32;
-        assert_eq!(out.get_pixel(x, 640), out.get_pixel(from, 640), "поле на x={x} не зеркало");
+    // Два сдвига, а не один:
+    // * -60 мм: поле 228 px КОРОЧЕ содержимого (796 px), все k < len, и
+    //   треугольный `fold` совпадает с любой пилой `i.rem_euclid(len)` —
+    //   этот случай мутацию «fold = rem_euclid» убивать не может по геометрии;
+    // * -200 мм: поле 759 px шире содержимого 265 px (замерено: content =
+    //   RectPx { x: 759, y: 0, w: 265, h: 1280 } при present.w = 700 px), k
+    //   перешагивает через len несколько раз, и только здесь зеркало обязано
+    //   свернуться обратно. Именно этот случай валится на пиле (мутация е).
+    //
+    // Minor 4: ожидание считается своей двухстрочной формулой, а НЕ вызовом
+    // `wallfit::fill::fold`. Иначе тест круговой: мутация подменяет и
+    // ожидание, и код, и проверка остаётся зелёной. `fold` теперь тестируется
+    // своим юнитом `fold_table` и независимо — здесь.
+    for (shift_mm, tag, expect_wrap) in [(-60.0, "mirror-field", false), (-200.0, "mirror-field-wrap", true)] {
+        let o = opts(Fill::Mirror, (shift_mm, 0.0));
+        let path = stripe_source(tag);
+        let out = render_one(&path, &o).expect("render");
+        let c = content_rect(&plan((8930, 3400), &o).expect("plan")[0]).expect("content");
+        let w = i64::from(c.w);
+        let wraps = i64::from(c.x) >= w;
+        for x in 0..c.x {
+            let k = i64::from(c.x - 1 - x);
+            let m = k.rem_euclid(2 * w);
+            let mirrored = if m >= w { 2 * w - 1 - m } else { m };
+            let from = c.x + u32::try_from(mirrored).expect("зеркальный индекс внутри поля");
+            assert_eq!(out.get_pixel(x, 640), out.get_pixel(from, 640), "поле на x={x} не зеркало при {shift_mm} мм");
+        }
+        let filled = (0..c.x).filter(|x| out.get_pixel(*x, 640).0 != [0, 0, 0, 255]).count();
+        assert!(filled > 100, "поле почти целиком чёрное при {shift_mm} мм: заполнено {filled} из {}", c.x);
+        // проверка не выродилась: второй случай обязан именно заворачивать,
+        // иначе он геометрически совпадает с первым и мутацию е не убьёт
+        assert_eq!(wraps, expect_wrap, "случай {shift_mm} мм: поле c.x={} против содержимого w={}", c.x, c.w);
+        std::fs::remove_file(&path).ok();
     }
-    let filled = (0..c.x).filter(|x| out.get_pixel(*x, 640).0 != [0, 0, 0, 255]).count();
-    assert!(filled > 100, "поле почти целиком чёрное: заполнено {filled} из {}", c.x);
+}
+
+/// Minor 5: вертикальная полоса поля сквозным тестом. Все остальные
+/// интеграционные случаи Task 11 имеют `content.y = 0, h = dst.h`, поэтому
+/// починка R57 (пропуск пикселя только при попадании внутрь по обеим осям)
+/// держала ровно одним юнитом `corner_uses_both_axes`. Здесь `shift_mm =
+/// (0.0, -60.0)` кладёт на HDMI-0 верхнюю полосу, и пиксель внутри
+/// горизонтального разброса содержимого обязан (а) не быть чёрным и (б)
+/// совпасть с зеркальным чтением по вертикали — по независимой формуле
+/// треугольника, как в тесте горизонтального поля.
+#[test]
+fn vertical_field_band_is_mirrored_rows_of_the_content() {
+    let o = opts(Fill::Mirror, (0.0, -60.0));
+    let path = stripe_source("vertical-band");
+    let fits = plan((8930, 3400), &o).expect("plan");
+    let c = content_rect(&fits[0]).expect("content");
+    let out = render_one(&path, &o).expect("render");
+    // Замерено этим прогоном: src HDMI-0 = RectF64 { x: 0.0, y: -600.0,
+    // w: 2700.0, h: 3400.0 }, present = RectF64 { x: 0.0, y: 0.0, w: 2700.0,
+    // h: 2800.0 }, содержимое панели — строки 226..1280, то есть полоса поля
+    // высотой ровно 226 px холста.
+    assert_eq!(c, RectPx { x: 0, y: 226, w: 1024, h: 1054 }, "верхняя полоса обязана съесть ровно 226 строк");
+    let h = i64::from(c.h);
+    // x внутри горизонтального разброса содержимого: 100 px холста =
+    // ~264 px источника, то есть белое поле между магентами и чёрной полосой
+    let x = c.x + 100;
+    let mut checked = 0u32;
+    let mut non_black = 0u32;
+    for y in 0..c.y {
+        let k = i64::from(c.y - 1 - y);
+        let m = k.rem_euclid(2 * h);
+        let mirrored = if m >= h { 2 * h - 1 - m } else { m };
+        let from_y = c.y + u32::try_from(mirrored).expect("зеркальная строка внутри содержимого");
+        let px = out.get_pixel(x, y).0;
+        if px != [0, 0, 0, 255] {
+            non_black += 1;
+        }
+        assert_eq!(px, out.get_pixel(x, from_y).0, "верхняя полоса на y={y} не зеркало (y={from_y})");
+        checked += 1;
+    }
+    assert_eq!(checked, c.y, "полоса обязана покрыть все строки выше содержимого");
+    assert_eq!(non_black, checked, "вертикальная полоса поля осталась чёрной: {non_black} из {checked}");
+    // Точка, против которой сверяется зеркало (замерено): при x = 100 строка
+    // y = 0 читается из y = 451 (k = 225), обе дают [255, 255, 255, 255].
+    assert_eq!(out.get_pixel(x, 0), out.get_pixel(x, 451), "зеркальное чтение верхней полосы: y=0 -> y=451");
+    // Замерено: в полосе лежат 5 целиком магентных строк — 215, 217, 218,
+    // 219, 221, то есть зеркальный отпечаток магенты содержимого, а не белый
+    // шум: полоса строится именно по вертикали.
+    let magenta: Vec<u32> = (0..c.y).filter(|&y| out.get_pixel(x, y).0 == [255, 0, 255, 255]).collect();
+    assert!(magenta.len() >= 2, "верхняя полоса не несёт зеркального отпечатка содержимого: {magenta:?}");
     std::fs::remove_file(&path).ok();
 }
 
@@ -257,6 +327,68 @@ fn big_field_without_synthesizer_renders_crossfade() {
     assert_eq!(auto.as_raw(), cf.as_raw(), "до Task 12 большая рука = crossfade");
     let c = content_rect(&plan((8930, 3400), &opts(Fill::Auto, (-150.0, 0.0))).expect("plan")[0]).expect("content");
     assert_eq!((c.x, c.w), (569, 455), "150 мм = 1500 px источника = 569 px холста");
+    std::fs::remove_file(&path).ok();
+}
+
+/// Critical 1 (R63): панель, у которой окно целиком вне источника, обязана
+/// остаться непрозрачно чёрной, а не утащить за собой весь рендер. Спека §5
+/// шаг 1 не зажимает окно в границы источника (сдвиг интереса наружу легален
+/// и порождает `FillPlan`), §5 шаг 3 отдаёт области вне источника
+/// fill-стратегии, а §8 строка 4 резервирует rc 4 за отказом физической
+/// геометрии («`xrandr` отдал 0x0 мм»), а не за пользовательским `--shift`.
+///
+/// Стол автора и портрет 4592x6888: отношение сторон уже стола 893x340 мм,
+/// поэтому окно по ширине = весь источник и `s = 0.194469` мм/px. При
+/// `dx = -300` мм левая панель (HDMI-0, 0..270 мм стола) лежит целиком за
+/// левым краем, а правая (DP-2, 295..893 мм) всё ещё видит источник. Тот же
+/// интервал `-893 < dx <= -270` из находок измерен прогоном `plan` +
+/// `render_one` по границам: при `dx = -269.9` живы обе панели, при `-270.0`
+/// у HDMI-0 `src.right() = 0.000` и содержимого нет, рендер всё равно `Ok`;
+/// при `-892.82` у DP-2 `src.right() = 0.926` и рендер `Ok`, а с `-892.85`
+/// (`src.right() = 0.771`) содержимого нет уже ни у кого и приходит rc 4. За
+/// вычетом этой субпиксельной щели (~0.18 мм на дальнем краю) интервал живого
+/// рендера и есть `(-893, -270]`: рисуется половина стола, а не чёрный холст.
+#[test]
+fn one_panel_off_source_stays_black_and_the_other_renders() {
+    let path = flat_source("left-off-source", 4592, 6888);
+    let o = opts(Fill::Auto, (-300.0, 0.0));
+    let fits = plan((4592, 6888), &o).expect("plan");
+    assert_eq!(fits.len(), 2);
+    let (left, right) = (&fits[0], &fits[1]);
+    assert!(left.fill.present.is_empty(), "левая панель обязана быть целиком вне источника: {:?}", left.fill.present);
+    assert!(content_rect(left).is_none(), "у мёртвой панели содержимого нет");
+    assert!(!right.fill.present.is_empty(), "правая панель обязана видеть источник: {:?}", right.fill.present);
+    // Замерено этим прогоном (числа — из вывода, не из арифметики):
+    // mm_per_px = 0.19446864111498258, окно x_px = -1542.6651735722285,
+    // w_px = 4592 (вся ширина портрета), h_px = 1748.353863381859;
+    // HDMI-0 src.x = -1542.6651735722285, src.w = 1388.3986562150055,
+    // src.right() = -154.26651735722294, present.w = 0;
+    // DP-2 src.x = -25.71108622620386, src.right() = 3049.3348264277715,
+    // present.x = 0.0, present.w = 3049.3348264277715.
+    assert!(left.src.right() < 0.0, "левая панель обязана лежать целиком за левым краем источника: {:?}", left.src);
+    assert!(right.src.x < 0.0 && right.src.right() > 0.0, "правая панель обязана видеть источник частично: {:?}", right.src);
+    assert_eq!(
+        content_rect(right),
+        Some(RectPx { x: 16, y: 0, w: 1904, h: 1080 }),
+        "правая панель обязана сохранить содержимое целиком, кроме 16 px поля: {:?}",
+        content_rect(right)
+    );
+    // rc 0, а не 4: паника здесь и есть регресс Critical 1.
+    let out = render_one(&path, &o).expect("правая панель рисуется, поэтому rc 0, а не 4");
+    // Замерено: non-black в мёртвой панели 0 из 1024*1280 = 1310720 пикселей.
+    let nonblack = (left.dst.y..left.dst.y + left.dst.h)
+        .flat_map(|y| (left.dst.x..left.dst.x + left.dst.w).map(move |x| (x, y)))
+        .filter(|&(x, y)| out.get_pixel(x, y).0 != [0, 0, 0, 255])
+        .count();
+    let white = (right.dst.y..right.dst.y + right.dst.h)
+        .flat_map(|y| (right.dst.x..right.dst.x + right.dst.w).map(move |x| (x, y)))
+        .filter(|&(x, y)| out.get_pixel(x, y).0 == [255, 255, 255, 255])
+        .count();
+    // Замерено: белых пикселей источника в правой панели 2073600 из
+    // 1920*1080 = 2073600, то есть вся панель.
+    assert_eq!(nonblack, 0, "мёртвая панель обязана быть целиком [0, 0, 0, 255]");
+    assert!(white > 0, "правая панель обязана показать хотя бы один пиксель источника");
+    assert!(out.pixels().all(|p| p.0[3] == 255), "в холсте завелись прозрачные пиксели");
     std::fs::remove_file(&path).ok();
 }
 

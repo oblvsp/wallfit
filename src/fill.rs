@@ -26,6 +26,14 @@ pub fn fold(i: i64, len: i64) -> i64 {
 }
 
 /// Edge-replicate: всё, что вышло за `0..len`, липнет к ближнему краю.
+///
+/// Из продукта не вызывается: рука `edge` в `arm` берёт `anchor` напрямую,
+/// он уже зажат в содержимое по построению. Функция пришла из брифа Task 11
+/// (блок Interfaces требует `fill::clamp_idx`), а в плане её имя встречается
+/// ровно три раза — в списке интерфейсов (строка 2611), в юните `clamp_table`
+/// (2678) и в определении (2787): запланированного потребителя нет. Пометка
+/// для финального ревью — срезать вместе с юнитом, если потребитель не
+/// объявится к Task 12/13.
 pub fn clamp_idx(i: i64, len: i64) -> i64 {
     if len <= 0 {
         0
@@ -59,7 +67,14 @@ fn arm(i: i64, start: i64, len: i64, size: i64, kind: FillKind) -> Arm {
         _ => 0.0,
     };
     let edge = match kind {
-        FillKind::Stretch => (anchor + sign * ((k + 1) * (len - 1) / gap)).clamp(0, size - 1),
+        // `k * (len - 1) / max(gap - 1, 1)`: при `k = 0` индекс ровно `anchor`,
+        // то есть шов цел во всех руках, а при `k = gap - 1` — `anchor +- (len - 1)`,
+        // то есть дальний край поля дотягивается до противоположной границы
+        // содержимого. `max(1)` нужен разряду `gap - 1`: при однопиксельном
+        // поле (`gap = 1`) знаменатель обнулился бы. Прежняя форма
+        // `(k + 1) * (len - 1) / gap` давала при `k = 0` сдвиг на `(len - 1) / gap`
+        // и рвала шов, как только `len - 1 >= gap` (Important 2).
+        FillKind::Stretch => (anchor + sign * (k * (len - 1) / (gap - 1).max(1))).clamp(0, size - 1),
         _ => anchor,
     };
     Arm {
@@ -83,10 +98,27 @@ fn mix(a: [u8; 4], b: [u8; 4], t: f64) -> Rgba<u8> {
 
 /// Заполняет всё поле вне `content`. Читает только из `content`, поэтому
 /// пишет in-place: второй буфер не нужен и порядок обхода не значим.
+///
+/// Предусловие: `content` обязан лежать внутри `img` (`content.right() <=
+/// img.width()` и `content.bottom() <= img.height()`). Все чтения идут по
+/// индексам, построенным из `content` (`fold`, формула `stretch` и `anchor`
+/// наружу `[0, len)` не выходят), поэтому выход `content` за растр — это
+/// паника `get_pixel`, а не тихое усечение. Единственный вызов в продукте
+/// (`render::panel_patch`) получает `content` из `content_rect`, уже вписанный
+/// туда через `clamped_into` в тайл ровно размера `dst`, то есть предусловие
+/// держится по построению; с Task 12 (`patches_arm`) оно не меняется.
+/// `debug_assert!` ловит нарушение в сборке тестов, а не у пользователя:
+/// production-панки запрещены гейтом.
 pub fn extend(img: &mut RgbaImage, content: RectPx, kind: FillKind) {
     if content.is_empty() {
         return;
     }
+    debug_assert!(
+        content.right() <= img.width() && content.bottom() <= img.height(),
+        "extend: содержимое {content:?} выходит за растр {}x{}",
+        img.width(),
+        img.height()
+    );
     // рука Patches наполняется синтезатором в Task 12; до него — каркас crossfade
     let kind = if kind == FillKind::Patches {
         FillKind::Crossfade
@@ -184,7 +216,23 @@ mod tests {
     fn stretch_smears_the_content_across_the_field() {
         let mut im = columns(9);
         extend(&mut im, CONTENT, FillKind::Stretch);
-        assert_eq!(vals(&im), [8, 7, 7, 7, 6, 6, 6, 7, 8]);
+        assert_eq!(vals(&im), [8, 7, 7, 6, 6, 6, 6, 7, 8]);
+    }
+
+    /// Случай, где сломанная формула `(k + 1) * (len - 1) / gap` рвёт шов с
+    /// обеих сторон: здесь содержимое ШИРЕ поля (`len - 1 = 7 >= gap = 3` на
+    /// правом поле и `>= gap = 1` на левом), поэтому при `k = 0` она даёт не
+    /// `anchor`, а сдвиг на `(len - 1) / gap`. То же самое происходит на
+    /// реальном столе автора: поле 60 мм = 228 px при содержимом 796 px (оба
+    /// числа закреплены тестом `sixty_mm_shift_leaves_228_canvas_px_of_field_on_hdmi0`),
+    /// поэтому старая формула при `k = 0` даёт сдвиг `795 / 228 = 3` колонки
+    /// (целочисленное деление) — пиксель вплотную к шву читает 231-ю вместо
+    /// 228-й (Important 2).
+    #[test]
+    fn stretch_keeps_the_seam_exact_when_content_is_wider_than_the_field() {
+        let mut im = columns(12);
+        extend(&mut im, RectPx { x: 1, y: 0, w: 8, h: 1 }, FillKind::Stretch);
+        assert_eq!(vals(&im), [1, 1, 2, 3, 4, 5, 6, 7, 8, 8, 5, 1]);
     }
 
     #[test]
@@ -192,6 +240,45 @@ mod tests {
         let mut im = columns(9);
         extend(&mut im, CONTENT, FillKind::Crossfade);
         assert_eq!(vals(&im), [6, 7, 7, 7, 6, 6, 6, 7, 8]);
+    }
+
+    /// Различающий случай для веса кроссфейда: `gap = 4 == len = 4`, поэтому
+    /// на внешнем пикселе поля (`k = gap - 1 = 3`) вес обязан дойти ровно до
+    /// 1.0 и дать чистое зеркало `7`, а не смесь. Мутант `t = k / gap`
+    /// (рампа никогда не доходит до зеркала) меняет ровно нулевой столбец —
+    /// замерено мутацией б: `[6, 5, 4, 4, 4, 5, 6, 7]`. Мутант «якорь на
+    /// единицу левее» (`anchor = start - 1`) меняет все четыре столбца поля —
+    /// замерено дополнительно: `[6, 4, 3, 3, 4, 5, 6, 7]`; у него рвётся и шов,
+    /// потому что пиксель `k = 0` читает `start - 1`, то есть колонку поля.
+    /// Зеркальный мутант «якорь на единицу правее» (`anchor = start + 1`)
+    /// добивает этот же тест паникой `get_pixel`: индекс `(8, 0)` вне растра
+    /// `8x1`, поэтому массив значений не успевает сложиться. Для сравнения,
+    /// сквозной тест
+    /// `crossfade_is_continuous_with_the_seam` сверяет только `k = 0`, а там
+    /// обе руки читают один индекс при любом весе, поэтому он не мог упасть
+    /// ни на одном из этих мутантов (Important 3).
+    #[test]
+    fn crossfade_ramp_reaches_the_mirror_at_the_outer_edge() {
+        // 8 столбцов, содержимое (4,0,4,1): левое поле k = 3..0, gap = 4.
+        let content = RectPx {
+            x: 4,
+            y: 0,
+            w: 4,
+            h: 1,
+        };
+        let mut cf = columns(8);
+        extend(&mut cf, content, FillKind::Crossfade);
+        assert_eq!(vals(&cf), [7, 5, 4, 4, 4, 5, 6, 7]);
+        // Соседние руки на той же раскладке обязан дать ДРУГИЕ массивы, иначе
+        // кроссфейд совпал бы с зеркалом или edge случайно.
+        let mut mi = columns(8);
+        extend(&mut mi, content, FillKind::Mirror);
+        assert_eq!(vals(&mi), [7, 6, 5, 4, 4, 5, 6, 7]);
+        let mut ed = columns(8);
+        extend(&mut ed, content, FillKind::Edge);
+        assert_eq!(vals(&ed), [4, 4, 4, 4, 4, 5, 6, 7]);
+        assert_ne!(vals(&cf), vals(&mi), "кроссфейд обязан отличаться от зеркала");
+        assert_ne!(vals(&cf), vals(&ed), "кроссфейд обязан отличаться от edge");
     }
 
     #[test]

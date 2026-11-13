@@ -96,7 +96,8 @@ impl Render {
 /// мал).
 ///
 /// Панель, у которой окно целиком вне источника (экстремальный `--shift`),
-/// даёт `GeometryUnavailable` (rc 4), а не чёрный холст.
+/// остаётся непрозрачно чёрной: рендер падает с `GeometryUnavailable` (rc 4)
+/// только когда содержимого не получила ни одна панель (R63).
 pub fn render_one(path: &Path, opts: &Render) -> Result<RgbaImage, Error> {
     let layout = config::read_monitors(&opts.monitors)?;
     render_with_layout(path, &layout, opts)
