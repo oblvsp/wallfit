@@ -38,10 +38,12 @@
 use image::imageops::FilterType;
 use image::RgbaImage;
 
+use crate::desk::{desk_geometry, Desk};
 use crate::error::Error;
 use crate::fill;
 use crate::fit::{FillKind, PanelFit};
 use crate::geom::RectPx;
+use crate::layout::Layout;
 use crate::renderer::paste_panel;
 use crate::synth::{self, SynthConfig};
 use std::path::{Path, PathBuf};
@@ -291,14 +293,29 @@ fn has_content(fit: &PanelFit) -> bool {
         && content_rect(fit).is_some_and(|c| c.w > 0 && c.h > 0)
 }
 
+/// Что отдал один пиксельный проход: холст, тайлы панелей и прямоугольники
+/// их содержимого. Все три вектора параллельны `fits` по индексу панели.
+///
+/// Приватный, а не часть API: потребитель — `compose` (нужен только холст) и
+/// `build` (нужно всё), и оба получают его из одного места.
+struct Tiles {
+    canvas: RgbaImage,
+    patches: Vec<RgbaImage>,
+    content: Vec<Option<RectPx>>,
+}
+
 /// Собирает холст: по одной интерполяции на панель, в порядке `fits`.
+///
+/// Единственный владелец цикла вставки (R83): `compose` отдаёт из этого только
+/// холст, `build` забирает ещё и тайлы с прямоугольниками содержимого, и
+/// второй копии цикла в crate нет ни в одном из путей.
 ///
 /// `fill` переопределяет вердикт `panel_fits` (`--fill`), `None` — рука из
 /// плана. `ctx` прокидывается в `panel_patch` без изменений: синтезатору
-/// нужны бинарь, его настройки и рабочий каталог, а не план панелей.
-/// Панели пишутся по порядку `fits`, поэтому на пересечении последняя
-/// перекрывает предыдущую. Проверки покрытия здесь нет намеренно:
-/// пересечение панелей — ошибка раскладки, и ловит её Task 15.
+/// нужны бинарь, его настройки и рабочий каталог, а не план панелей. Панели
+/// пишутся по порядку `fits`, поэтому на пересечении последняя перекрывает
+/// предыдущую. Проверки покрытия здесь нет намеренно: пересечение панелей —
+/// ошибка раскладки, и ловит её Task 15.
 ///
 /// `GeometryUnavailable` (rc 4) — тогда и только тогда, когда ни у одной
 /// панели не осталось ни одной колонки и ни одной строки содержимого (R63,
@@ -312,13 +329,13 @@ fn has_content(fit: &PanelFit) -> bool {
 /// округляется до нуля колонок при непустом `content_rect` (дробная доля
 /// пикселя и `sx > 1`), инструмент выдал бы сплошное чёрное поле с rc 0 и
 /// без сообщения.
-pub fn compose(
+fn tiles(
     src: &RgbaImage,
     fits: &[PanelFit],
     mut canvas: RgbaImage,
     fill: Option<FillKind>,
     ctx: &SynthCtx<'_>,
-) -> Result<RgbaImage, Error> {
+) -> Result<Tiles, Error> {
     if !fits.iter().any(has_content) {
         let need = fits
             .iter()
@@ -334,10 +351,80 @@ pub fn compose(
             ),
         });
     }
+    let mut patches = Vec::with_capacity(fits.len());
+    let mut content = Vec::with_capacity(fits.len());
     for fit in fits {
         let kind = fill.unwrap_or(fit.fill.kind);
         let patch = panel_patch(src, fit, kind, ctx)?;
+        content.push(content_rect(fit));
         paste_panel(&mut canvas, &patch, fit.dst);
+        patches.push(patch);
     }
-    Ok(canvas)
+    Ok(Tiles { canvas, patches, content })
+}
+
+/// Публичная тонкая обёртка над `tiles`: только холст, ровно как раньше.
+///
+/// Сигнатура не менялась (R83), поэтому все вызовы Task 10/11/12 остаются в
+/// силе; `mut` с параметра снят — это не часть сигнатуры, а холст теперь
+/// переезжает в `tiles` владением.
+pub fn compose(
+    src: &RgbaImage,
+    fits: &[PanelFit],
+    canvas: RgbaImage,
+    fill: Option<FillKind>,
+    ctx: &SynthCtx<'_>,
+) -> Result<RgbaImage, Error> {
+    Ok(tiles(src, fits, canvas, fill, ctx)?.canvas)
+}
+
+/// Один пиксельный проход целиком: холст плюс всё, чего на холсте не видно.
+///
+/// Поля параллельны по индексу панели: `patches[i]`, `content[i]` и
+/// `fits[i]`/`desk.panels[i]` говорят об одной и той же панели. `patches` —
+/// тайл размером ровно `fits[i].dst`, то есть буквально то, что видит экран,
+/// а не усреднённый по холсту пиксель; `content` — прямоугольник содержимого
+/// в пикселях панели (`None`, если поля нет). Превью (Task 14) рисуется именно
+/// по этим тайлам и по `desk`/`layout`, потому что bounding box холста не
+/// показывает ни корпуса, ни мёртвый зазор.
+#[derive(Debug, Clone)]
+pub struct Built {
+    pub canvas: RgbaImage,
+    /// тайл каждой панели размером `fits[i].dst` — то, что реально видит экран
+    pub patches: Vec<RgbaImage>,
+    pub fits: Vec<PanelFit>,
+    pub desk: Desk,
+    pub layout: Layout,
+    /// прямоугольник содержимого в пикселях панели; `None`, если поля нет
+    pub content: Vec<Option<RectPx>>,
+}
+
+/// Ровно один проход пиксельной части с результатом, из которого рисуют
+/// предпросмотр (R83, R84).
+///
+/// `build` не пересобирает план и не читает конфиг: `fits` уже посчитаны в
+/// `render_core`, а `desk` и `layout` нужны потребителю превью, поэтому
+/// возвращаются наружу вместо второго `plan_with_layout` внутри (иначе о
+/// одном и том же живало бы две записи). Сигнатура отличается от брифовой
+/// именно поэтому: вход — растр, а не `SourceImage` (тестам не нужен файл),
+/// рука достройки и `SynthCtx` — те же, что у `compose`.
+///
+/// Тесты подают `SynthCtx::none()` (R69): ни один тест не должен зависеть от
+/// внешнего бинаря.
+pub fn build(
+    src: &RgbaImage,
+    layout: &Layout,
+    fits: &[PanelFit],
+    fill: Option<FillKind>,
+    ctx: &SynthCtx<'_>,
+) -> Result<Built, Error> {
+    let t = tiles(src, fits, crate::renderer::canvas(layout), fill, ctx)?;
+    Ok(Built {
+        canvas: t.canvas,
+        patches: t.patches,
+        fits: fits.to_vec(),
+        desk: desk_geometry(layout)?,
+        layout: layout.clone(),
+        content: t.content,
+    })
 }

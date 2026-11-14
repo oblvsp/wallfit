@@ -7,6 +7,7 @@ pub mod fill;
 pub mod fit;
 pub mod geom;
 pub mod layout;
+pub mod preview;
 pub mod quality;
 pub mod render;
 pub mod renderer;
@@ -22,7 +23,7 @@ use crate::fit::{desk_fit, panel_fits, Anchor, FillKind, PanelFit};
 use crate::geom::RectPx;
 use crate::layout::Layout;
 use crate::quality::Scrim;
-use crate::render::SynthCtx;
+use crate::render::{Built, SynthCtx};
 use crate::renderer::load_source;
 use crate::synth::SynthConfig;
 
@@ -133,14 +134,15 @@ pub fn render_one(path: &Path, opts: &Render) -> Result<RgbaImage, Error> {
 /// чтобы тесты геометрии могли подать собранную `Layout` напрямую.
 ///
 /// Арифметика одна и та же, что у [`plan`]: рендер берёт `plan_with_layout` и
-/// добавляет к нему загрузку входа, холст и `render::compose`.
+/// добавляет к нему загрузку входа, холст и `render::build`.
 pub fn render_with_layout(path: &Path, layout: &Layout, opts: &Render) -> Result<RgbaImage, Error> {
-    Ok(render_core(path, layout, opts)?.0)
+    Ok(render_core(path, layout, opts)?.canvas)
 }
 
-/// Ядро прохода: загрузка входа, план панелей, холст и `render::compose` —
-/// ровно то же, что делает [`render_with_layout`], но вместе с растром
-/// возвращает ещё и `Vec<PanelFit>`.
+/// Ядро прохода: загрузка входа, план панелей, холст и `render::build` —
+/// ровно то же, что делает [`render_with_layout`], но возвращает весь
+/// [`Built`]: холст, тайлы панелей, план, стол, раскладку и прямоугольники
+/// содержимого.
 ///
 /// Это приватная функция, а не второй публичный вход: `fit_file` обязан
 /// измерять зону иконок по ТОМУ ЖЕ растру, который уходит в файл, поэтому
@@ -148,14 +150,19 @@ pub fn render_with_layout(path: &Path, layout: &Layout, opts: &Render) -> Result
 /// первой при первой же правке, а захардкоженный в ней `SynthCtx::none()`
 /// молча деградировал бы продуктовый путь (CLI из Task 15) с патч-синтеза на
 /// crossfade, и ни один тест этого не заметил бы.
+///
+/// Возврат — [`Built`], а не пара `(холст, план)`: `fit_file` обязан рисовать
+/// лист `--preview` по тому же одному проходу, что дал записанный кадр (R84).
+/// Второй вызов конвейера ради одного только листа переиграл бы Lanczos на
+/// обеих панелях и, когда в `PATH` найден `texture-synthesis`, запустил бы
+/// внешний бинарь дважды (+17-95 с), а честнее от этого лист бы не стал.
 fn render_core(
     path: &Path,
     layout: &Layout,
     opts: &Render,
-) -> Result<(RgbaImage, Vec<PanelFit>), Error> {
+) -> Result<Built, Error> {
     let src = load_source(path)?;
     let fits = plan_with_layout((src.width, src.height), layout, opts)?;
-    let canvas = renderer::canvas(layout);
     let override_bin = opts.synthesizer.as_deref();
     // Сначала ищем бинарь, и только с найденным создаём рабочий каталог: при
     // явном `--fill patches`, отсутствующем `texture-synthesis` и недоступном
@@ -166,16 +173,16 @@ fn render_core(
     } else {
         None
     };
-    let rendered = if let Some(bin) = bin {
+    if let Some(bin) = bin {
         let cfg = SynthConfig { seed: opts.seed, threads: opts.threads };
         // Каталог объявлен внутри ветки и живёт до конца блока: он нужен
-        // `synthesize` до последней вставки пикселей внутри `compose`, а `bin`
+        // `synthesize` до последней вставки пикселей внутри `render::tiles`, а `bin`
         // сюда переезжает владением — клонировать его незачем.
         let work = synth::WorkDir::new("synth")?;
-        render::compose(
+        render::build(
             &src.data,
+            layout,
             &fits,
-            canvas,
             opts.fill.kind_override(),
             &SynthCtx { bin: Some(bin), cfg, work: work.path() },
         )
@@ -183,9 +190,8 @@ fn render_core(
         // `SynthCtx::none()`: либо патчи не нужны вовсе, либо бинарь не найден
         // (спека §8) — в обоих случаях рука `Patches` остаётся каркасом
         // crossfade, а рабочий каталог создавать нечем.
-        render::compose(&src.data, &fits, canvas, opts.fill.kind_override(), &SynthCtx::none())
-    };
-    Ok((rendered?, fits))
+        render::build(&src.data, layout, &fits, opts.fill.kind_override(), &SynthCtx::none())
+    }
 }
 
 /// Аргументы сквозного прогона «файл -> файл» с проверкой читаемости.
@@ -206,6 +212,12 @@ pub struct FitArgs {
     pub scrim: Scrim,
     /// `--allow-icon-conflict`: писать файл даже при нелегальном контрасте.
     pub allow_icon_conflict: bool,
+    /// Куда положить лист предпросмотра (`--preview`). `None` — лист не
+    /// рисуется вовсе, и второго файла на диске не появляется.
+    pub preview: Option<PathBuf>,
+    /// Пикселей на миллиметр в листе (спека §7: по умолчанию 4 px/мм).
+    /// Читается только когда задан `preview`.
+    pub preview_px_per_mm: f64,
 }
 
 /// Вердикт прогона: что записали, по какой зоне считали читаемость и что в ней
@@ -239,35 +251,46 @@ pub struct Report {
 /// написать свой. Совет «попробуйте --scrim auto» из сообщения об ошибке при
 /// этом остаётся честным: испорченного вывода за спиной пользователя нет.
 ///
-/// Стол (`desk_geometry`) считается до записи, поэтому ни одна ветка `Err`
-/// этого прохода не возникает после того, как файл лёг на диск.
+/// Стол приходит из [`Built`], то есть посчитан до записи, и единственный
+/// `Err` после того, как кадр лёг на диск, — файловая ошибка записи листа
+/// (rc 5). Лист `--preview` пишется ПОСЛЕДНИМ: кадр, отвергнутый rc 9, не
+/// должен оставлять двух файлов вместо нуля.
 ///
 /// Растр приходит из [`render_core`], то есть из того же прохода, что и
 /// [`render_with_layout`], вместе с настоящим синтезатором, если он найден:
 /// измерять зону по растру, отличному от записываемого, смысла нет.
+///
+/// Лист рисуется по тайлам из [`Built`], то есть ДО `--scrim`: затемнение
+/// меняет пиксели холста, а не геометрию, и задача листа — раскладка, а не
+/// вердикт приёмки (спека §7).
 pub fn fit_file(args: &FitArgs, layout: &Layout) -> Result<Report, Error> {
-    let (mut canvas, fits) = render_core(&args.input, layout, &args.opts)?;
+    let mut built = render_core(&args.input, layout, &args.opts)?;
     let zone = layout::icon_zone(layout).ok_or_else(|| Error::GeometryUnavailable {
         reason: "layout has no monitors, so the icon zone cannot be defined".to_string(),
     })?;
-    let conflict = quality::scrim(&mut canvas, zone, args.scrim, quality::MIN_CONTRAST);
+    let conflict = quality::scrim(&mut built.canvas, zone, args.scrim, quality::MIN_CONTRAST);
     if !conflict.is_legible() && !args.allow_icon_conflict {
         // rc 9 ОБЯЗАН случиться до записи: спека §8, пункт rc 9
         return Err(Error::IconConflict { pct: conflict.pct(), min_cr: conflict.min_cr });
     }
-    // Порядок важен: единственная оставшаяся ошибка после `save` — файловая,
-    // поэтому стол читаем здесь же, до записи, и `Report` собирается уже без
-    // путей отказа (F6).
-    let desk = desk_geometry(layout)?;
-    canvas.save(&args.out).map_err(|e| Error::ImageEncode {
+    // Порядок важен: стол посчитан ещё в `render_core`, поэтому после `save`
+    // остаётся только запись листа, и `Report` не собирается на полуразобранном
+    // выводе (F6).
+    let dims = (built.canvas.width(), built.canvas.height());
+    built.canvas.save(&args.out).map_err(|e| Error::ImageEncode {
         path: args.out.clone(),
         reason: e.to_string(),
     })?;
+    if let Some(path) = &args.preview {
+        preview::desk_preview(&built, args.preview_px_per_mm)
+            .save(path)
+            .map_err(|e| Error::ImageEncode { path: path.clone(), reason: e.to_string() })?;
+    }
     Ok(Report {
-        canvas: (canvas.width(), canvas.height()),
-        desk,
+        canvas: dims,
+        desk: built.desk,
         zone,
-        fits,
+        fits: built.fits,
         conflict,
         scrim: args.scrim,
         out: args.out.clone(),
@@ -361,14 +384,63 @@ mod tests {
             opts,
             scrim,
             allow_icon_conflict: allow,
+            preview: None,
+            preview_px_per_mm: 4.0,
         }
+    }
+
+    /// Тот же конструктор с листом предпросмотра: имя листа уникально на
+    /// процесс (R46), потому что `--preview` пишет ВТОРОЙ файл рядом с холстом.
+    fn args_with_preview(out: &str, sheet: &str) -> FitArgs {
+        let mut a = args(out, Scrim::Never, false);
+        a.preview = Some(std::env::temp_dir().join(format!(
+            "wallfit-preview-{}-{}",
+            std::process::id(),
+            sheet
+        )));
+        a
     }
 
     /// Убирает вход и выход теста (R46). Выход — всегда, включая rc 9: при
     /// отказе там ничего не лежит, и `.ok()` на отсутствующем файле молчит.
+    /// Лист убирается тем же вызовом: при отказе его нет, `.ok()` молчит.
     fn cleanup(a: &FitArgs) {
         std::fs::remove_file(&a.input).ok();
         std::fs::remove_file(&a.out).ok();
+        if let Some(p) = &a.preview {
+            std::fs::remove_file(p).ok();
+        }
+    }
+
+    /// Превью пишется ПОСЛЕ проверки rc 9: кадр, отвергнутый приёмкой, не
+    /// имеет права оставить на диске два файла вместо нуля. Позитивная ветка
+    /// того же теста закрепляет, что лист — это мм-полотно стола 3732x1520, а
+    /// не холст 2944x1280.
+    #[test]
+    fn preview_is_written_only_after_acceptance_passes() {
+        let a = args_with_preview("wallfit-preview-rc9.png", "sheet.png");
+        let sheet = a.preview.clone().expect("preview path");
+        std::fs::remove_file(&a.out).ok();
+        std::fs::remove_file(&sheet).ok();
+        let layout = config::read_monitors(&a.opts.monitors).expect("layout");
+        let err = fit_file(&a, &layout).expect_err("белые обои обязаны дать rc 9");
+        assert_eq!(err.rc(), 9, "{err}");
+        assert!(!a.out.exists(), "при rc 9 холста на диске нет");
+        assert!(
+            !sheet.exists(),
+            "при rc 9 листа предпросмотра тоже нет: отказ не оставляет двух файлов"
+        );
+        // Тот же кадр, но конфликт разрешён явным флагом: обязаны появиться
+        // и холст, и лист. `a` не чистим посреди теста: `cleanup` снимает и
+        // входной файл, а второй прогон обязан читать ровно тот же вход.
+        let allowed = FitArgs { allow_icon_conflict: true, ..a.clone() };
+        fit_file(&allowed, &layout).expect("ok");
+        assert!(allowed.out.exists(), "после приёмки холст записан");
+        let sheet = allowed.preview.clone().expect("preview path");
+        assert!(sheet.exists(), "после приёмки записан и лист");
+        let im = image::open(&sheet).expect("лист открылся").to_rgba8();
+        assert_eq!((im.width(), im.height()), (3732, 1520), "лист = стол плюс корпуса при 4 px/мм");
+        cleanup(&allowed);
     }
 
     #[test]
