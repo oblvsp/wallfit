@@ -262,15 +262,31 @@ pub fn detect(bezels: &BTreeMap<String, f64>) -> Result<Layout, Error> {
     })
 }
 
-/// Порт `Layout.icon_zone` (`engine.py:280`): левый монитор, верхние 42 %
-/// ВЫСОТЫ ХОЛСТА (не панели), усечённые до целого: int(1280 * 0.42) = 537.
-pub fn icon_zone(layout: &Layout) -> Option<RectPx> {
-    let left = layout.monitors.iter().min_by_key(|m| (m.x, m.y))?;
-    let h = ((f64::from(layout.height) * 0.42) as u32).min(left.h).max(1);
+/// Панель, объявленная хостом зоны иконок (R140).
+///
+/// `None` — это `auto`: левая по канвасу панель, как исторически (§6).
+/// Названная панель ищется по точному имени из вывода xrandr; отсутствие
+/// возврата означает «такой панели на столе нет», и решать это обязан вызов
+/// с rc 3, а не молча затемнить левый экран.
+pub fn zone_host<'a>(layout: &'a Layout, name: Option<&str>) -> Option<&'a Monitor> {
+    match name {
+        None => layout.monitors.iter().min_by_key(|m| (m.x, m.y)),
+        Some(name) => layout.monitors.iter().find(|m| m.name == name),
+    }
+}
+
+/// Зона иконок на панели-хосте: порт `Layout.icon_zone` (`engine.py:280`),
+/// где верхние 42 % ВЫСОТЫ ХОЛСТА (не панели), усечённые до целого:
+/// int(1280 * 0.42) = 537. Холст, а не панель, потому что 42 % — доля рабочей
+/// области стола, а не свойство экрана; при хосте ниже этой доли зона упирается
+/// в его нижний край.
+pub fn icon_zone_rect(layout: &Layout, host: Option<&str>) -> Option<RectPx> {
+    let panel = zone_host(layout, host)?;
+    let h = ((f64::from(layout.height) * 0.42) as u32).min(panel.h).max(1);
     Some(RectPx {
-        x: u32::try_from(left.x).ok()?,
-        y: u32::try_from(left.y).ok()?,
-        w: left.w.max(1),
+        x: u32::try_from(panel.x).ok()?,
+        y: u32::try_from(panel.y).ok()?,
+        w: panel.w.max(1),
         h,
     })
 }
@@ -518,6 +534,36 @@ mod tests {
         let out = " 0: +*DP-2 1920/598x1080/336+1024+200   DP-2\n\
                    1: +HDMI-0 1024/340x1280/270+0+0        HDMI-0";
         let l = layout_from_lines(out, &BTreeMap::new()).expect("layout");
-        assert_eq!(icon_zone(&l).expect("non-empty layout"), RectPx { x: 0, y: 0, w: 1024, h: 537 });
+        assert_eq!(icon_zone_rect(&l, None).expect("non-empty layout"), RectPx { x: 0, y: 0, w: 1024, h: 537 });
+    }
+
+    /// R140: хостом зоны может быть названная панель, а не только левая.
+    #[test]
+    fn named_host_moves_the_icon_zone_to_that_panel() {
+        let out = " 0: +*DP-2 1920/598x1080/336+1024+200   DP-2\n\
+                   1: +HDMI-0 1024/340x1280/270+0+0        HDMI-0";
+        let l = layout_from_lines(out, &BTreeMap::new()).expect("layout");
+        assert_eq!(icon_zone_rect(&l, Some("DP-2")), Some(RectPx { x: 1024, y: 200, w: 1920, h: 537 }));
+        assert_eq!(icon_zone_rect(&l, Some("HDMI-0")), icon_zone_rect(&l, None));
+    }
+
+    #[test]
+    fn named_host_is_clamped_to_its_own_panel_height() {
+        // 42 % от ХОЛСТА (1280) = 537, а панель ниже — обязано упереться в её
+        // нижний край, иначе зона уходит за экран.
+        let out = " 0: +*DP-2 1920/598x500/156+1024+200   DP-2\n\
+                   1: +HDMI-0 1024/340x1280/270+0+0        HDMI-0";
+        let l = layout_from_lines(out, &BTreeMap::new()).expect("layout");
+        assert_eq!(icon_zone_rect(&l, Some("DP-2")).map(|r| (r.y, r.h)), Some((200, 500)));
+    }
+
+    #[test]
+    fn unknown_host_is_not_silently_the_left_panel() {
+        let out = " 0: +*DP-2 1920/598x1080/336+1024+200   DP-2\n\
+                   1: +HDMI-0 1024/340x1280/270+0+0        HDMI-0";
+        let l = layout_from_lines(out, &BTreeMap::new()).expect("layout");
+        assert!(zone_host(&l, Some("NOPE")).is_none());
+        assert_eq!(zone_host(&l, Some("DP-2")).map(|m| m.name.as_str()), Some("DP-2"));
+        assert_eq!(zone_host(&l, None).map(|m| m.name.as_str()), Some("HDMI-0"));
     }
 }

@@ -465,6 +465,71 @@ fn scrim_auto_legibilizes_and_writes_the_canvas() {
     assert_eq!(dark, 1024 * 537, "вся зона иконок прижата к потолку 148");
 }
 
+/// R140: хост зоны объявляется пользователем. Пока зона считалась только по
+/// левой панели, `--scrim auto` затемнял не тот экран, а вердикт rc 9 при этом
+/// оставался «всё легально».
+#[test]
+fn icon_zone_flag_moves_the_scrim_to_the_declared_panel() {
+    let s = Sandbox::new("icon-zone-dp2");
+    let (src, out, layout) = (white(&s, "src.png"), s.path("dp2.png"), fixture("layout.json"));
+    run(&s)
+        .args([
+            "fit", "-i", a(&src), "--monitors", a(&layout), "--scrim", "auto", "--icon-zone", "DP-2",
+            "--out", a(&out),
+        ])
+        .assert()
+        .code(0);
+    let im = image::open(&out).expect("decode").to_rgba8();
+    let dark = (200..737u32)
+        .flat_map(|y| (1024..2944u32).map(move |x| (x, y)))
+        .filter(|(x, y)| im.get_pixel(*x, *y)[0] <= 148)
+        .count();
+    assert_eq!(dark, 1920 * 537, "зона DP-2 (1024,200)-(2944,737) прижата к потолку 148");
+    let touched = (0..537u32)
+        .flat_map(|y| (0..1024u32).map(move |x| (x, y)))
+        .filter(|(x, y)| im.get_pixel(*x, *y)[0] != 255)
+        .count();
+    assert_eq!(touched, 0, "левая панель при хосте DP-2 не тронута вовсе");
+}
+
+#[test]
+fn unknown_icon_zone_host_exits_3_and_names_the_panels() {
+    let s = Sandbox::new("icon-zone-bad");
+    let (src, out, layout) = (white(&s, "src.png"), s.path("bad.png"), fixture("layout.json"));
+    let got = run(&s)
+        .args([
+            "fit", "-i", a(&src), "--monitors", a(&layout), "--icon-zone", "DP-9", "--out", a(&out),
+        ])
+        .assert()
+        .code(3);
+    let err = stderr(&got);
+    assert!(err.contains("DP-2") && err.contains("HDMI-0"), "список панелей в stderr: {err}");
+    assert!(!out.exists(), "rc 3 обязан не оставить файла");
+}
+
+#[test]
+fn json_names_the_panel_that_measured_the_icon_zone() {
+    let s = Sandbox::new("json-host");
+    let (src, out, layout) = (white(&s, "src.png"), s.path("host.png"), fixture("layout.json"));
+    let json = |extra: &[&'static str]| -> serde_json::Value {
+        let base = [
+            "fit", "-i", a(&src), "--monitors", a(&layout), "--scrim", "auto", "--out", a(&out),
+            "--json",
+        ];
+        let mut args = base.to_vec();
+        args.extend_from_slice(extra);
+        let got = run(&s).args(args).assert().code(0);
+        serde_json::from_str(&stdout(&got)).expect("вывод fit --json — json")
+    };
+    let auto = json(&[]);
+    assert_eq!(auto["zone_host"], "HDMI-0", "без флага хост — левая панель (§6)");
+    assert_eq!(auto["zone"]["w"], 1024);
+    let dp2 = json(&["--icon-zone", "DP-2"]);
+    assert_eq!(dp2["zone_host"], "DP-2", "отчёт называет, чем реально считалось");
+    assert_eq!((dp2["zone"]["x"].as_u64(), dp2["zone"]["y"].as_u64()), (Some(1024), Some(200)));
+    assert_eq!((dp2["zone"]["w"].as_u64(), dp2["zone"]["h"].as_u64()), (Some(1920), Some(537)));
+}
+
 /// `--allow-icon-conflict` не отменяет замер, а понижает rc 9 до
 /// предупреждения в stderr при rc 0 (спека §7).
 #[test]
@@ -633,6 +698,46 @@ fn probe_json_prints_the_same_geometry_as_the_table() {
     assert_eq!(v["monitors"][0]["px_per_mm"][0].as_f64(), Some(1024.0 / 270.0));
     assert_eq!(v["monitors"][1]["px_per_mm"][1].as_f64(), Some(1080.0 / 336.0));
     assert!(!text.contains("bezel 0.0 mm"), "при --json таблица не печатается: {text}");
+}
+
+/// Редактор раскладки (`tools/wallfit-desk.html`) рисует стойку по мм, но
+/// `probe --json` до этого отдавал только размеры панелей в мм и их канвас в
+/// пикселях — положение (`left_mm`/`top_mm`) оставалось внутри
+/// `desk::desk_geometry`. Пересчитывать его в JS означало бы второй источник
+/// правды про безели и вертикальное выравнивание, поэтому числа приходят от
+/// CLI. Порядок здесь — канвас `(x, y)`, как у `desk.panels`, а не как у
+/// `monitors[]`: это геометрия стола, а не вывод xrandr.
+#[test]
+fn probe_json_reports_panel_mm_rects_in_desk_space() {
+    let s = Sandbox::new("probe-mm-rect");
+    let got = run(&s)
+        .args(["probe", "--json", "--monitors", a(&fixture("layout.json"))])
+        .assert()
+        .code(0);
+    let text = stdout(&got);
+    let v: serde_json::Value = serde_json::from_str(&text).expect("вывод пробы — json");
+    let p = &v["desk"]["panels"];
+    assert_eq!(p.as_array().map(Vec::len), Some(2), "панели стола: {text}");
+    assert_eq!(p[0]["name"], "HDMI-0", "первая панель — по канвасу (0,0)");
+    assert_eq!(
+        p[0]["mm_rect"].as_array().map(|r| r.iter().map(serde_json::Value::as_f64).collect::<Vec<_>>()),
+        Some(vec![Some(20.0), Some(0.0), Some(270.0), Some(340.0)]),
+        "корпус слева даёт отступ = рамка 20 мм"
+    );
+    assert_eq!(p[0]["canvas"]["w"], 1024);
+    assert_eq!(
+        p[1]["mm_rect"].as_array().map(|r| r.iter().map(serde_json::Value::as_f64).collect::<Vec<_>>()),
+        Some(vec![Some(315.0), Some(4.0), Some(598.0), Some(336.0)]),
+        "зазор между картинками = 20 + 5 = 25 мм, верх выровнен по нижнему краю канваса"
+    );
+    assert_eq!(p[1]["canvas"]["x"], 1024);
+    assert_eq!(p[1]["canvas"]["y"], 200);
+    // Инвариант, на который опирается редактор: из прямоугольников панелей
+    // обязан сойтись габарит стола, а не только напечататься сверху.
+    let left = p[0]["mm_rect"][0].as_f64().unwrap() + p[0]["mm_rect"][2].as_f64().unwrap();
+    assert_eq!(v["desk"]["width_mm"], 893.0);
+    assert_eq!(left - p[0]["mm_rect"][0].as_f64().unwrap(), 270.0);
+    assert_eq!(p[1]["mm_rect"][0].as_f64().unwrap() - left, 25.0, "щель между экранами");
 }
 
 /// Детерминированный узор 1786x680. Нужен именно узор, а не однотонный

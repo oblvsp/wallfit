@@ -26,7 +26,7 @@ fn main() {
 fn run(cli: Cli) -> Result<(), Error> {
     match cli.cmd {
         Cmd::Probe(p) => probe(p),
-        Cmd::Fit(f) => fit(f),
+        Cmd::Fit(f) => fit(*f),
     }
 }
 
@@ -57,6 +57,9 @@ fn probe(p: cli::Probe) -> Result<(), Error> {
 fn fit(f: cli::Fit) -> Result<(), Error> {
     let layout =
         cli::resolve_layout(f.monitors.as_ref(), f.config.as_ref(), f.bezels.as_deref())?;
+    // Хост зоны проверяется сразу по раскладке: неизвестная панель — rc 3 до
+    // того, как мы вообще посмотрели на входной файл.
+    let icon_zone = cli::icon_zone_of(&layout, f.icon_zone.as_deref())?;
     // Значения `--focus`/`--shift` разбираем мы, а не clap (решение 102):
     // приставленный `value_parser` переписывал наш `ConfigInvalid` в
     // usage-ошибку, и битая форма флага уходила с rc 2 вместо rc 3.
@@ -97,6 +100,7 @@ fn fit(f: cli::Fit) -> Result<(), Error> {
             threads: f.threads,
         },
         scrim: f.scrim,
+        icon_zone,
         allow_icon_conflict: f.allow_icon_conflict,
     };
     let rep = wallfit::fit_file(&args, &layout)?;

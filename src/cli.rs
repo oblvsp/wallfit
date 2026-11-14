@@ -19,7 +19,7 @@ use crate::desk::Desk;
 use crate::error::Error;
 use crate::fit::{Anchor, PanelFit};
 use crate::geom::RectPx;
-use crate::layout::{bezel_for, Layout};
+use crate::layout::{bezel_for, zone_host, Layout};
 use crate::quality::{Conflict, Scrim};
 use crate::{Fill, Report};
 
@@ -56,7 +56,7 @@ pub enum Cmd {
     /// xrandr -> Layout, картинку не создаёт
     Probe(Probe),
     /// одно фото -> холст раскладки
-    Fit(Fit),
+    Fit(Box<Fit>),
 }
 
 #[derive(Debug, Args)]
@@ -122,6 +122,14 @@ pub struct Fit {
     pub threads: usize,
     #[arg(long, value_enum, default_value_t = Scrim::Never)]
     pub scrim: Scrim,
+    /// Панель, на которой лежит зона иконок: имя из раскладки или `auto`.
+    ///
+    /// Рядом с `--scrim`, а не в `Render`: зона — предмет приёмки (§10.1), а
+    /// не геометрии растра. Значение НЕ разбирает clap: проверять имя по
+    /// раскладке всё равно пришлось бы нам, а `value_parser` переписал бы
+    /// rc 3 в usage-ошибку rc 2 (решение 102).
+    #[arg(long)]
+    pub icon_zone: Option<String>,
     #[arg(long)]
     pub allow_icon_conflict: bool,
     #[arg(long)]
@@ -203,6 +211,37 @@ pub fn anchor_of(focus: Option<(f64, f64)>, gravity: Option<&str>) -> Result<Anc
         Some("golden") => Anchor::Focus(GOLDEN, GOLDEN),
         Some(other) => return Err(bad("--gravity", other, "unknown --gravity")),
     })
+}
+
+/// `--icon-zone ПАНЕЛЬ|auto` (R140, спека §6): `auto` — левая по канвасу
+/// панель, всё остальное — точное имя из раскладки.
+///
+/// Неизвестное имя обязано упасть, а не откатиться в `auto`: весь смысл флага
+/// в том, что вердикт «зона легальна» считался не по тому экрану. Молчаливый
+/// откат воспроизвёл бы ровно эту ошибку и добавил бы к ней обманутое ожидание
+/// пользователя. Поэтому rc 3 (§8 — ошибки разбора argv, а не опечатка) со
+/// списком панелей, которые xrandr действительно отдал.
+pub fn icon_zone_of(layout: &Layout, value: Option<&str>) -> Result<Option<String>, Error> {
+    let Some(text) = value else {
+        return Ok(None);
+    };
+    let name = text.trim();
+    if name == "auto" {
+        return Ok(None);
+    }
+    if name.is_empty() {
+        return Err(bad("--icon-zone", text, "expected a panel name or `auto`"));
+    }
+    if zone_host(layout, Some(name)).is_some() {
+        return Ok(Some(name.to_string()));
+    }
+    let mut names: Vec<&str> = layout.monitors.iter().map(|m| m.name.as_str()).collect();
+    names.sort_unstable();
+    Err(bad(
+        "--icon-zone",
+        text,
+        &format!("no such panel on this desk; available: {}", names.join(", ")),
+    ))
 }
 
 /// Числовой флаг обязан быть конечным, а масштабу листа ещё и строго
@@ -325,9 +364,10 @@ pub fn print_table(rep: &Report, out: &mut impl std::io::Write) -> Result<(), Er
     };
     writeln!(
         &mut line,
-        "quality  icon_zone {}x{}  conflict {:.2}%  min CR {min_cr}  scrim {}",
+        "quality  icon_zone {}x{} on {}  conflict {:.2}%  min CR {min_cr}  scrim {}",
         rep.zone.w,
         rep.zone.h,
+        rep.zone_host,
         rep.conflict.pct(),
         rep.scrim
     ).map_err(io_err)?;
@@ -371,6 +411,31 @@ struct JDesk {
     top_mm: f64,
     width_mm: f64,
     height_mm: f64,
+    /// Панели в мм-пространстве стола — те же `desk.panels`, из которых
+    /// `fit::panel_fits` считает окна источника. Порядок — обхода канваса
+    /// `(x, y)`, а не порядок вывода xrandr: это геометрия стола.
+    panels: Vec<JPanelMM>,
+}
+
+#[derive(Serialize)]
+struct JPanelMM {
+    name: String,
+    /// `[left, top, width, height]` в миллиметрах: без положения редактор
+    /// стойки вынужден был бы заново считать безели и вертикальное
+    /// выравнивание, а это второй источник правды.
+    mm_rect: [f64; 4],
+    canvas: JRect,
+}
+
+fn desk_panels(desk: &Desk) -> Vec<JPanelMM> {
+    desk.panels
+        .iter()
+        .map(|p| JPanelMM {
+            name: p.name.clone(),
+            mm_rect: [p.left_mm, p.top_mm, p.width_mm, p.height_mm],
+            canvas: rect(p.dst),
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -412,6 +477,10 @@ struct JReport {
     canvas: JSize,
     desk: JDesk,
     zone: JRect,
+    /// Панель, для которой посчитана `zone`: редактор по этому полю решает,
+    /// какой экран показывать в превью зоны, и не имеет права угадывать его
+    /// по координатам (R140).
+    zone_host: String,
     quality: JQuality,
     panels: Vec<JPanel>,
     out: String,
@@ -457,8 +526,10 @@ pub fn print_json(rep: &Report, out: &mut impl std::io::Write) -> Result<(), Err
             top_mm: desk.top_mm,
             width_mm: desk.width_mm,
             height_mm: desk.height_mm,
+            panels: desk_panels(desk),
         },
         zone: rect(rep.zone),
+        zone_host: rep.zone_host.clone(),
         quality: JQuality {
             pixels: rep.conflict.pixels,
             conflicts: rep.conflict.conflicts,
@@ -542,6 +613,7 @@ pub fn print_probe_json(
             top_mm: desk.top_mm,
             width_mm: desk.width_mm,
             height_mm: desk.height_mm,
+            panels: desk_panels(desk),
         },
         monitors: layout
             .monitors
@@ -705,6 +777,7 @@ mod tests {
                 },
             }],
             zone: RectPx { x: 0, y: 0, w: 0, h: 0 },
+            zone_host: "ZERO".to_string(),
             conflict: Conflict { pixels: 0, conflicts: 0, min_cr: f64::INFINITY },
             scrim: Scrim::Never,
             out: PathBuf::from("none.png"),

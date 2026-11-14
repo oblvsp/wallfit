@@ -225,6 +225,10 @@ pub struct FitArgs {
     pub opts: Render,
     /// Режим затемнения зоны иконок.
     pub scrim: Scrim,
+    /// Имя панели, на которой лежит зона иконок (`--icon-zone`). `None` —
+    /// `auto`, то есть левая по канвасу панель (§6). Проверяется на cli, до
+    /// всякой работы с растром: неизвестное имя — rc 3, а не тихий `auto`.
+    pub icon_zone: Option<String>,
     /// `--allow-icon-conflict`: писать файл даже при нелегальном контрасте.
     pub allow_icon_conflict: bool,
     /// Куда положить лист предпросмотра (`--preview`). `None` — лист не
@@ -247,6 +251,9 @@ pub struct Report {
     pub fits: Vec<PanelFit>,
     /// прямоугольник зоны иконок, по которому считается конфликт
     pub zone: RectPx,
+    /// Панель, для которой посчитана `zone` — имя из раскладки. Без него
+    /// вердикт «зона легальна» неотличим от «мы смотрели не туда» (R140).
+    pub zone_host: String,
     /// Замер читаемости ПОСЛЕ применения `scrim`.
     pub conflict: quality::Conflict,
     /// Каким режимом зона была тронута (или нет).
@@ -280,9 +287,20 @@ pub struct Report {
 /// вердикт приёмки (спека §7).
 pub fn fit_file(args: &FitArgs, layout: &Layout) -> Result<Report, Error> {
     let mut built = render_core(&args.input, layout, &args.opts)?;
-    let zone = layout::icon_zone(layout).ok_or_else(|| Error::GeometryUnavailable {
-        reason: "layout has no monitors, so the icon zone cannot be defined".to_string(),
-    })?;
+    // R140: зона берётся не «у левого монитора», а у объявленного хоста.
+    // Имя уже проверено на cli (rc 3), поэтому сюда доходит либо реальная
+    // панель, либо `auto`.
+    let Some(host) = layout::zone_host(layout, args.icon_zone.as_deref()) else {
+        return Err(Error::GeometryUnavailable {
+            reason: "layout has no monitors, so the icon zone cannot be defined".to_string(),
+        });
+    };
+    let Some(zone) = layout::icon_zone_rect(layout, Some(&host.name)) else {
+        return Err(Error::GeometryUnavailable {
+            reason: format!("panel `{}` is outside the canvas, so it has no icon zone", host.name),
+        });
+    };
+    let zone_host = host.name.clone();
     let conflict = quality::scrim(&mut built.canvas, zone, args.scrim, quality::MIN_CONTRAST);
     if !conflict.is_legible() && !args.allow_icon_conflict {
         // rc 9 ОБЯЗАН случиться до записи: спека §8, пункт rc 9
@@ -305,6 +323,7 @@ pub fn fit_file(args: &FitArgs, layout: &Layout) -> Result<Report, Error> {
         canvas: dims,
         desk: built.desk,
         zone,
+        zone_host,
         fits: built.fits,
         conflict,
         scrim: args.scrim,
@@ -415,6 +434,7 @@ mod tests {
             out: std::env::temp_dir().join(out),
             opts,
             scrim,
+            icon_zone: None,
             allow_icon_conflict: allow,
             preview: None,
             preview_px_per_mm: 4.0,
