@@ -7,16 +7,26 @@
   :root { --bg:#14161a; --fg:#d8dce3; --dim:#8b93a1; --ok:#4ec27f; --cut:#3fa7ff; --ext:#ff6b57;
           --line:#2b2f37; --warn:#ffc555; }
   * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:13px/1.45 system-ui,sans-serif; }
-  header { padding:10px 14px; border-bottom:1px solid var(--line); display:flex; gap:14px;
-           align-items:baseline; flex-wrap:wrap; }
+  body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg);
+         color:var(--fg); font:13px/1.45 system-ui,sans-serif; }
+  header { flex:0 0 auto; padding:10px 14px; border-bottom:1px solid var(--line); display:flex;
+           gap:14px; align-items:baseline; flex-wrap:wrap; }
   header b { font-size:15px; }
   header code { color:var(--dim); }
-  main { display:grid; grid-template-columns:1fr 358px; gap:0; height:calc(100vh - 45px); }
-  #wrap { overflow:hidden; position:relative; border-right:1px solid var(--line); }
+  /* Высота main — остаток окна, а не `100vh - 45px`: шапка переносится на две
+     строки на узком окне, и магическая константа уходила в прокрутку. */
+  main { flex:1 1 auto; min-height:0; display:grid; grid-template-rows:minmax(180px,1fr) minmax(0,46vh);
+         gap:0; }
+  #wrap { overflow:hidden; position:relative; border-bottom:1px solid var(--line); }
   canvas { display:block; width:100%; height:100%; cursor:grab; }
   canvas.drag { cursor:grabbing; }
-  aside { overflow:auto; padding:12px 14px 40px; }
+  /* Панель настроек — под холстом и в несколько колонок: вертикальный список
+     на всю ширину окна читался бы хуже, чем прежняя правая колонка. */
+  aside { overflow:auto; max-height:46vh; padding:10px 14px 24px; display:grid;
+          grid-template-columns:repeat(auto-fit,minmax(258px,1fr)); gap:0 22px;
+          align-items:start; }
+  aside section { min-width:0; }
+  aside section.wide { grid-column:1/-1; }
   h2 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim);
        margin:16px 0 6px; }
   h2:first-child { margin-top:0; }
@@ -52,48 +62,62 @@
 <main>
   <div id="wrap"><canvas id="cv"></canvas><div id="drop">отпустите — картинку</div></div>
   <aside>
-    <h2>масштаб</h2>
-    <div class="row">
-      <button id="pCover" onclick="preset('cover')">cover</button>
-      <button id="pContain" onclick="preset('contain')">contain</button>
-      <button id="pOne" onclick="preset('one')">1:1</button>
-      <input type="range" id="zoom" min="0.05" max="2" step="0.0005" oninput="onZoom(this.value)">
-    </div>
-    <div class="row"><span class="k">мм на пиксель источника</span>
-      <input type="number" id="mpp" step="0.0001" oninput="onMpp(this.value)"></div>
-    <div class="row"><span class="k">порог crossfade, мм</span>
-      <input type="number" id="thr" value="25" step="1" oninput="onThr(this.value)"></div>
-    <div class="row"><span class="k">seed</span><input type="number" id="seed" value="0" style="width:56px">
-      <span class="k">threads</span><input type="number" id="threads" value="6" style="width:56px"></div>
+    <section>
+      <h2>масштаб</h2>
+      <div class="row">
+        <button id="pCover" onclick="preset('cover')">cover</button>
+        <button id="pContain" onclick="preset('contain')">contain</button>
+        <button id="pOne" onclick="preset('one')">1:1</button>
+        <input type="range" id="zoom" min="0.05" max="2" step="0.0005" oninput="onZoom(this.value)">
+      </div>
+      <div class="row"><span class="k">мм на пиксель источника</span>
+        <input type="number" id="mpp" step="0.0001" oninput="onMpp(this.value)"></div>
+      <div class="row"><span class="k">порог crossfade, мм</span>
+        <input type="number" id="thr" value="25" step="1" oninput="onThr(this.value)"></div>
+      <div class="row"><span class="k">seed</span><input type="number" id="seed" value="0" style="width:56px">
+        <span class="k">threads</span><input type="number" id="threads" value="6" style="width:56px"></div>
+    </section>
 
-    <h2>что видно</h2>
-    <table id="read"></table>
+    <section>
+      <h2>что видно</h2>
+      <table id="read"></table>
+    </section>
 
-    <h2>панели</h2>
-    <table id="panels"></table>
+    <section>
+      <h2>панели</h2>
+      <table id="panels"></table>
+    </section>
 
-    <h2>слои</h2>
-    <div class="row">
-      <button id="tCut" class="on" onclick="tog('cut')">обрезать</button>
-      <button id="tExt" class="on" onclick="tog('ext')">достроить</button>
-      <button id="tZone" class="on" onclick="tog('zone')">зона иконок</button>
-      <button id="tLab" class="on" onclick="tog('labels')">подписи</button>
-    </div>
+    <section>
+      <h2>слои</h2>
+      <div class="row">
+        <button id="tCut" class="on" onclick="tog('cut')">обрезать</button>
+        <button id="tExt" class="on" onclick="tog('ext')">достроить</button>
+        <button id="tZone" class="on" onclick="tog('zone')">зона иконок</button>
+        <button id="tLab" class="on" onclick="tog('labels')">подписи</button>
+      </div>
+    </section>
 
-    <h2>зона иконок</h2>
-    <div class="row"><span class="k">монитор</span><select id="zoneOn" onchange="onZone(this.value)"></select>
-      <span class="k">левый = --icon-zone auto</span></div>
-    <div class="row"><span class="k" id="zoneInfo">выключено</span></div>
+    <section>
+      <h2>зона иконок</h2>
+      <div class="row"><span class="k">монитор</span><select id="zoneOn" onchange="onZone(this.value)"></select>
+        <span class="k">левый = --icon-zone auto</span></div>
+      <div class="row"><span class="k" id="zoneInfo">выключено</span></div>
+    </section>
 
-    <h2>экспорт</h2>
-    <div class="row"><button onclick="copyText(document.getElementById('cmd'))">скопировать команды</button>
-      <button onclick="copyText(document.getElementById('json'))">скопировать json</button></div>
-    <textarea id="cmd" readonly></textarea>
-    <textarea id="json" readonly style="height:96px"></textarea>
+    <section>
+      <h2>экспорт</h2>
+      <div class="row"><button onclick="copyText(document.getElementById('cmd'))">скопировать команды</button>
+        <button onclick="copyText(document.getElementById('json'))">скопировать json</button></div>
+      <textarea id="cmd" readonly></textarea>
+      <textarea id="json" readonly style="height:96px"></textarea>
+    </section>
 
-    <h2>самитест геометрии</h2>
-    <div class="row"><button onclick="runSelftest()">?selftest=1</button></div>
-    <div id="st"></div>
+    <section class="wide">
+      <h2>самитест геометрии</h2>
+      <div class="row"><button onclick="runSelftest()">?selftest=1</button></div>
+      <div id="st"></div>
+    </section>
   </aside>
 </main>
 <input type="file" id="file" accept="image/*,.json" style="display:none" onchange="onFile(this.files[0])">
@@ -603,6 +627,18 @@ function runSelftest() {
   t("по y далеко — не липнет", [sn1.yPx, sn1.marks.length], [100, 1]);
   const sn2 = snap({ mmPerPx: 0.1574, xPx: 1900, yPx: 100 }, f);
   t("вне допуска — позиция целая", [sn2.xPx, sn2.yPx, sn2.marks.length], [1900, 100, 0]);
+  /* Порядок блоков меряется живым макетом, а не грепом CSS: панель настроек
+     обязана лежать ПОД холстом и тянуться на его ширину. */
+  const wr = document.getElementById("wrap").getBoundingClientRect();
+  const ar = document.querySelector("aside").getBoundingClientRect();
+  t("панель настроек под холстом", ar.top >= wr.bottom - 1, true);
+  t("панель на всю ширину холста", ar.width >= wr.width - 1, true);
+  /* Панель снизу не должна выталкивать холст из окна: при высоте окна < 600 px
+     минимальные 180 px холста и 46 vh панели физически не помещаются, поэтому
+     случай заявляется только на взрослом окне — иначе проверка была бы вечной. */
+  if (innerHeight >= 600)
+    t("окно ≥600 px: страница без прокрутки",
+      [document.documentElement.scrollHeight <= innerHeight + 1, innerHeight], [true, innerHeight]);
   /* Рецепт собирается на настоящем renderExport, а не грепом файла: зона
      иконок в нём не фигурирует вовсе — ни шага синтеза, ни поля в JSON.
      Состояние после проверки возвращается, иначе самопроверка оставила бы в
