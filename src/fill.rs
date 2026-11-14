@@ -25,23 +25,6 @@ pub fn fold(i: i64, len: i64) -> i64 {
     }
 }
 
-/// Edge-replicate: всё, что вышло за `0..len`, липнет к ближнему краю.
-///
-/// Из продукта не вызывается: рука `edge` в `arm` берёт `anchor` напрямую,
-/// он уже зажат в содержимое по построению. Функция пришла из брифа Task 11
-/// (блок Interfaces требует `fill::clamp_idx`), а в плане её имя встречается
-/// ровно три раза — в списке интерфейсов (строка 2611), в юните `clamp_table`
-/// (2678) и в определении (2787): запланированного потребителя нет. Пометка
-/// для финального ревью — срезать вместе с юнитом, если потребитель не
-/// объявится к Task 12/13.
-pub fn clamp_idx(i: i64, len: i64) -> i64 {
-    if len <= 0 {
-        0
-    } else {
-        i.clamp(0, len - 1)
-    }
-}
-
 /// Одна ось: индексы руки `edge`, руки `mirror` и вес второй.
 struct Arm {
     e: i64,
@@ -187,16 +170,6 @@ mod tests {
     #[case(5, 0, 0)]
     fn fold_table(#[case] i: i64, #[case] len: i64, #[case] want: i64) {
         assert_eq!(fold(i, len), want);
-    }
-
-    #[rstest]
-    #[case(-1, 4, 0)]
-    #[case(0, 4, 0)]
-    #[case(3, 4, 3)]
-    #[case(9, 4, 3)]
-    #[case(-9, 0, 0)]
-    fn clamp_table(#[case] i: i64, #[case] len: i64, #[case] want: i64) {
-        assert_eq!(clamp_idx(i, len), want);
     }
 
     #[test]

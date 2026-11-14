@@ -317,7 +317,7 @@ pub fn fit_file(args: &FitArgs, layout: &Layout) -> Result<Report, Error> {
 ///
 /// Предикат намеренно шире, чем «бинарь найден»: он отвечает только на вопрос
 /// «искать ли бинарь вообще». Рабочий каталог создаётся уже после поиска и
-/// только когда бинарь найден: при отсутствующем `texture-synthesis` `compose`
+/// только когда бинарь найден: при отсутствующем `texture-synthesis` `build`
 /// честно отдаёт каркас crossfade (спека §8, rc 0), и каталог ему для этого не
 /// нужен вовсе.
 pub fn needs_patches(fits: &[PanelFit], opts: &Render) -> bool {
