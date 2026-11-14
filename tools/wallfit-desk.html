@@ -83,8 +83,7 @@
     <h2>зона иконок</h2>
     <div class="row"><span class="k">монитор</span><select id="zoneOn" onchange="onZone(this.value)"></select>
       <span class="k">левый = --icon-zone auto</span></div>
-    <div class="row"><button id="tFill" onclick="togFill()">зона под достройку</button>
-      <span class="k" id="zoneInfo">выключено</span></div>
+    <div class="row"><span class="k" id="zoneInfo">выключено</span></div>
 
     <h2>экспорт</h2>
     <div class="row"><button onclick="copyText(document.getElementById('cmd'))">скопировать команды</button>
@@ -127,7 +126,6 @@ const S = {
   thresholdMm: 25,
   show: { cut:true, ext:true, zone:true, labels:true },
   zoneOn: null,              // монитор-хозяин иконок; null = левый, как считает CLI
-  zoneFill: false,           // true: зона становится участком достройки
   snapMark: [],              // при какие края прилип кадр при последней тяге
 };
 
@@ -248,13 +246,10 @@ function summary(v, img) {
   const deskPx = area(deskRect), shownPx = area(shown);
   const extPx = plan.reduce((a, p) => a + (area(p.src) - area(p.present)), 0);
   const cutPx = area(photo) - shownPx;
-  // Зона под достройку: новая работа — только та её часть, где сейчас фото.
   const zPx = zonePxRect(v);
-  const zoneFill = S.zoneFill && zPx ? area(intersect(zPx, photo)) : 0;
-  return { plan, deskRect, photo, zPx, zoneFill,
+  return { plan, deskRect, photo, zPx,
     upscale: upscale(v),
     extShare: deskPx ? extPx / deskPx : 0,
-    zoneShare: deskPx ? zoneFill / deskPx : 0,
     cutShare: area(photo) ? cutPx / area(photo) : 0,
     sides: (() => { const m = {}; for (const p of plan) for (const [s, mm] of p.missing)
       m[s] = Math.max(m[s] || 0, mm); return m; })(),
@@ -320,13 +315,6 @@ function draw() {
   if (S.show.ext) {
     g.globalAlpha = .42;
     g.drawImage(mask("#ff6b57", mmR, [photo]), 0, 0, W, H);
-    // Зона под достройку краснеет и там, где её закрывает фото: это уже не
-    // «взять из кадра», а «собрать заново». Берём ровно зону∩фото — остальное
-    // уже покраснело как зазор, а повторный слой дал бы двойную плотность.
-    if (S.zoneFill && z) {
-      const zp = intersect(z, photo);
-      if (zp.w > 0 && zp.h > 0) g.drawImage(mask("#ff6b57", [zp], []), 0, 0, W, H);
-    }
     g.globalAlpha = 1;
   }
   if (S.show.cut) { g.globalAlpha = .30; g.drawImage(mask("#3fa7ff", [photo], mmR), 0, 0, W, H); g.globalAlpha = 1; }
@@ -381,8 +369,6 @@ function renderRead(sum) {
     ["обрезать", `${(sum.cutShare * 100).toFixed(1)} % кадра`],
     ["зона иконок", z ? `${z.host} ${z.w.toFixed(0)}×${z.h.toFixed(0)} мм = ` +
       `${z.px.w}×${z.px.h} px` : "нет"],
-    ["под иконками достроить", S.zoneFill
-      ? `<span class="warn">${(sum.zoneShare * 100).toFixed(1)} % стола</span>` : "выключено"],
     ["пропущено по сторонам", Object.keys(sum.sides).length
       ? Object.entries(sum.sides).map(([s, mm]) => `${s} ${mm.toFixed(0)} мм`).join(" · ") : "нет"],
     ["кадр", `${S.img.w}x${S.img.h} px  ${S.img.name}`],
@@ -413,11 +399,6 @@ function renderExport(sum) {
   const v = S.view, img = S.img, p = splitPx(v, img);
   const { sw, sh, c, band } = p;
   const z = iconZoneMm();
-  // Патч зоны в координатах ШТАМПА: начало штампа — левый верх окна стола,
-  // поэтому сдвиг = пиксельные координаты зоны минус (xPx, yPx). Синтезируется
-  // вся зона целиком, независимо от того, сколько её закрыто фото.
-  const zp = S.zoneFill && sum.zPx ? { x: Math.round(sum.zPx.x - v.xPx),
-    y: Math.round(sum.zPx.y - v.yPx), w: Math.round(sum.zPx.w), h: Math.round(sum.zPx.h) } : null;
   const thr = S.thresholdMm, sd = document.getElementById("seed").value, th = document.getElementById("threads").value;
   const syn = (side, w, h) => [
     `# ${side}: достроить ${w}x${h} px из фактуры вырезки`,
@@ -447,16 +428,6 @@ function renderExport(sum) {
       `# 2) сборка: сначала строка слева направо, затем столбец сверху вниз`,
       `convert ${row.join(" ")} +append row.png`,
       `convert ${col.join(" ")} -append stamp.png`);
-    if (zp) {
-      lines.push(
-        `# 2a) зона иконок ${z.host}: ${z.w.toFixed(0)}x${z.h.toFixed(0)} мм -> патч ` +
-          `${zp.w}x${zp.h} px в (+${zp.x},+${zp.y}) штампа`,
-        `texture-synthesis --out field_zone.png --out-size ${zp.w}x${zp.h} --in-size ${c.w}x${c.h}` +
-          ` --seed ${sd} --threads ${th} --no-progress generate crop.png`,
-        `convert stamp.png field_zone.png -geometry +${zp.x}+${zp.y} -composite stamp.png`,
-        `#    границы патча останутся жёсткими: этот шаблон не зовёт --inpaint,`,
-        `#    а мягкое перо вокруг зоны — отдельная доработка (замеры R141/R142)`);
-    }
     const zf = z ? ` --icon-zone ${z.host}` : "";
     lines.push(
       `# 3) финальный рендер: штамп покрывает стол целиком, поэтому внутри fit`,
@@ -473,7 +444,7 @@ function renderExport(sum) {
     threshold_mm: thr, upscale: +sum.upscale.toFixed(4),
     synthesized_share: +sum.extShare.toFixed(4), cropped_share: +sum.cutShare.toFixed(4),
     icon_zone: z ? { host: z.host, mm: [+z.x.toFixed(2), +z.y.toFixed(2), +z.w.toFixed(2), +z.h.toFixed(2)],
-      px: z.px, to_extend: S.zoneFill, stamp_rect: zp ? [zp.x, zp.y, zp.w, zp.h] : null } : null,
+      px: z.px } : null,
     stamp_px: [sw, sh], crop_px: [c.w, c.h, c.x, c.y], bands_px: band,
     panels: sum.plan.map(q => ({ name: q.name, kind: q.kind, src: q.src, missing: q.missing })),
   }, null, 1);
@@ -538,8 +509,6 @@ function syncZone() {
     ? `${z.px.w}×${z.px.h} px = ${z.w.toFixed(0)}×${z.h.toFixed(0)} мм` : "монитор не найден в раскладке";
 }
 function onZone(n) { S.zoneOn = n === leftmostName() ? null : n; syncZone(); draw(); }
-function togFill() { S.zoneFill = !S.zoneFill;
-  document.getElementById("tFill").classList.toggle("on", S.zoneFill); draw(); }
 
 cv.addEventListener("pointerdown", e => {
   cv.setPointerCapture(e.pointerId); cv.classList.add("drag");
@@ -634,6 +603,24 @@ function runSelftest() {
   t("по y далеко — не липнет", [sn1.yPx, sn1.marks.length], [100, 1]);
   const sn2 = snap({ mmPerPx: 0.1574, xPx: 1900, yPx: 100 }, f);
   t("вне допуска — позиция целая", [sn2.xPx, sn2.yPx, sn2.marks.length], [1900, 100, 0]);
+  /* Рецепт собирается на настоящем renderExport, а не грепом файла: зона
+     иконок в нём не фигурирует вовсе — ни шага синтеза, ни поля в JSON.
+     Состояние после проверки возвращается, иначе самопроверка оставила бы в
+     панели экспорт чужой кадр 3840x2160. */
+  const img0 = S.img, view0 = S.view;
+  S.img = f; S.view = at(containMpp(f));
+  renderExport(summary(S.view, S.img));
+  const cmd = document.getElementById("cmd").value;
+  const js = JSON.parse(document.getElementById("json").value);
+  t("рецепт: шага достройки зоны нет", cmd.includes("field_zone"), false);
+  t("рецепт: шага достройки зоны нет и в JSON",
+    js.icon_zone ? ("to_extend" in js.icon_zone) : false, false);
+  t("рецепт: хост зоны всё равно передаётся в fit",
+    cmd.includes("--icon-zone HDMI-0"), true);
+  t("рецепт: шага ровно три, вставки про зону убраны",
+    (cmd.match(/^# \d+\)/gm) || []).join(" "), "# 1) # 2) # 3)");
+  S.img = img0; S.view = view0;
+  draw();
   document.getElementById("st").textContent = out.join("\n") + `\n${pass}/${pass + fail} PASS`;
   document.title = fail ? `selftest FAIL ${fail}` : `selftest ${pass}/${pass + fail}`;
   return { pass, fail, out };
