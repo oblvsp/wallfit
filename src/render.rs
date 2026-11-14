@@ -365,9 +365,15 @@ fn tiles(
 
 /// Публичная тонкая обёртка над `tiles`: только холст, ровно как раньше.
 ///
-/// Сигнатура не менялась (R83), поэтому все вызовы Task 10/11/12 остаются в
-/// силе; `mut` с параметра снят — это не часть сигнатуры, а холст теперь
-/// переезжает в `tiles` владением.
+/// Это публичная проекция `tiles`, которая держится ради существующих
+/// тестовых вызовов и внешнего потребителя (сигнатура не менялась, R83; `mut`
+/// с параметра холста снят — это не часть сигнатуры, а холст теперь переезжает
+/// в `tiles` владением). Вызовов самой `compose` в crate нет ни в продукте, ни
+/// в тестах, и утверждение брифа про «все вызовы Task 10/11/12 остаются в
+/// силе» относилось к `render_one`/`render_with_layout`/`content_rect`, а не к
+/// `compose` (M4). Чтобы публичная API-поверхность не гнила без контроля,
+/// `compose_and_build_paint_the_same_canvas` сверяет её ответ с
+/// `build(..).canvas` пиксель в пиксель.
 pub fn compose(
     src: &RgbaImage,
     fits: &[PanelFit],
@@ -427,4 +433,53 @@ pub fn build(
         layout: layout.clone(),
         content: t.content,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use crate::layout::Monitor;
+    use crate::{plan_with_layout, Fill, Render};
+    use image::Rgba;
+    use std::collections::BTreeMap;
+
+    /// M4: `compose` остаётся публичной, хотя ни один вызов в crate её больше
+    /// не трогает. Непроверенный публичный API гниёт молча: этот тест держит
+    /// равенство `compose(..) == build(..).canvas` на крошечной одноэкранной
+    /// раскладке, чтобы две руки не разъехались при первой же правке `tiles`.
+    #[test]
+    fn compose_and_build_paint_the_same_canvas() {
+        let layout = Layout {
+            width: 10,
+            height: 10,
+            monitors: vec![Monitor {
+                name: "M".to_string(),
+                x: 0,
+                y: 0,
+                w: 10,
+                h: 10,
+                mm_w: 10.0,
+                mm_h: 10.0,
+                bezel_mm: 0.0,
+            }],
+            bezels: BTreeMap::new(),
+        };
+        let src = RgbaImage::from_pixel(10, 10, Rgba([255, 255, 255, 255]));
+        let opts = Render { fill: Fill::Mirror, ..Render::authors_default() };
+        let fits = plan_with_layout((src.width(), src.height()), &layout, &opts).expect("план");
+        let ctx = SynthCtx::none();
+        // Переопределение руки (`--fill`) передаётся обеим вызовами одинаково:
+        // сравниваются именно два прохода, а не два режима достройки.
+        let fill = opts.fill.kind_override();
+        let composed =
+            compose(&src, &fits, crate::renderer::canvas(&layout), fill, &ctx).expect("compose");
+        let built = build(&src, &layout, &fits, fill, &ctx).expect("build");
+        assert_eq!(composed.dimensions(), built.canvas.dimensions(), "габарит холста");
+        assert!(
+            composed.pixels().zip(built.canvas.pixels()).all(|(a, b)| a == b),
+            "публичная проекция tiles разошлась с build по пикселям"
+        );
+    }
 }

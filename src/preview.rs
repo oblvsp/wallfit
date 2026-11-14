@@ -18,7 +18,6 @@ use image::{Rgba, RgbaImage};
 
 use crate::desk::{Desk, DeskPanel};
 use crate::geom::RectPx;
-use crate::layout::bezel_for;
 use crate::render::Built;
 
 /// Фон листа: всё, что левее или правее внешнего корпуса, то есть за столом.
@@ -35,7 +34,16 @@ pub const STROKE_PX: u32 = 2;
 pub const HATCH_STEP: u32 = 8;
 
 /// Контур толщиной `width` внутрь `r`.
+///
+/// `r` усекается кадром на входе примитива (F1). Начало и размер панели
+/// считаются отдельными `round` и на законном входе расходятся до пикселя
+/// каждая, а нулевые рамки (`bezel_mm = 0.0` код возврата 3 пропускает) дают
+/// лист ровно без отступа, куда этот пиксель и вылезает. Усечение здесь, а не
+/// у производителя, потому что примитивов три (`stroke`, `hatch`, `band`) и
+/// каждый обязан быть безопасным сам по себе: по §8 спеки ошибка пользователя
+/// не имеет права ронять инструмент паникой.
 pub fn stroke(img: &mut RgbaImage, r: RectPx, width: u32, color: Rgba<u8>) {
+    let r = r.clamped_into(RectPx { x: 0, y: 0, w: img.width(), h: img.height() });
     for y in r.y..r.bottom() {
         for x in r.x..r.right() {
             let edge = (x - r.x) < width
@@ -51,14 +59,18 @@ pub fn stroke(img: &mut RgbaImage, r: RectPx, width: u32, color: Rgba<u8>) {
 
 /// Кольцо толщиной `thickness` **снаружи** `inner`, с усечением по картинке.
 ///
+/// Усечение — по тому же праву, что у `stroke` и `hatch` (F1): примитив сам
+/// знает про границы кадра, а `thickness.saturating_mul(2)` (M7) не оставляет
+/// переполнения на огромной рамке, пока `clamped_into` режет её по кадру.
+///
 /// Усечение обязательное, а не страховка: у HDMI-0 рамка 20 мм, и кольцо
 /// уезжает влево за нуль ровно там, где начинается лист.
 pub fn band(img: &mut RgbaImage, inner: RectPx, thickness: u32, color: Rgba<u8>) {
     let outer = RectPx {
         x: inner.x.saturating_sub(thickness),
         y: inner.y.saturating_sub(thickness),
-        w: inner.w.saturating_add(2 * thickness),
-        h: inner.h.saturating_add(2 * thickness),
+        w: inner.w.saturating_add(thickness.saturating_mul(2)),
+        h: inner.h.saturating_add(thickness.saturating_mul(2)),
     }
     .clamped_into(RectPx { x: 0, y: 0, w: img.width(), h: img.height() });
     for y in outer.y..outer.bottom() {
@@ -77,6 +89,10 @@ pub fn band(img: &mut RgbaImage, inner: RectPx, thickness: u32, color: Rgba<u8>)
 /// остатка на авторской раскладке (100x1360 при шаге 8), поэтому зазор
 /// показывает ровно 17 000 штрих-пикселей.
 pub fn hatch(img: &mut RgbaImage, r: RectPx, step: u32, color: Rgba<u8>) {
+    // Полосы `dead_rects` строятся из тех же `r.x`/`r.w`, что и блит, а
+    // `desk_rect` внутри них = pad + round(габарита) может на пиксель пережить
+    // лист (F1), поэтому усечение кадру стоит здесь, а не в производителе.
+    let r = r.clamped_into(RectPx { x: 0, y: 0, w: img.width(), h: img.height() });
     let step = step.max(1);
     for y in r.y..r.bottom() {
         for x in r.x..r.right() {
@@ -108,6 +124,10 @@ pub fn canvas_size(desk: &Desk, max_bezel_mm: f64, px_per_mm: f64) -> (u32, u32)
 /// краем предыдущей и левым краем следующей — мёртвая полоса на всю высоту
 /// стола (это и есть 25 мм зазора + полосы вертикального смещения), а сверху
 /// и снизу каждой панели добавляется полоса её собственного смещения.
+///
+/// Возвращает прямоугольники стола, а не кадра: на пиксель за лист они могут
+/// выйти вслед за `panel_rect` (F1), и усечение делает примитив `hatch`, а не
+/// этот производитель — иначе геометрия зазора зависела бы от размера кадра.
 pub fn dead_rects(desk: &Desk, px_per_mm: f64, pad_px: u32) -> Vec<RectPx> {
     let mut taken: Vec<RectPx> =
         desk.panels.iter().map(|p| panel_rect(desk, p, px_per_mm, pad_px)).collect();
@@ -155,19 +175,40 @@ fn panel_rect(desk: &Desk, p: &DeskPanel, px_per_mm: f64, pad_px: u32) -> RectPx
 /// Полотно предпросмотра: стол в мм-масштабе, корпуса, мёртвые полосы,
 /// реальное содержимое панелей и граница поля.
 ///
-/// Панель берётся со СВОЕЙ рамкой из `layout.bezels` (`bezel_for`), а отступ
-/// листа — от самой широкой рамки целиком: иначе кольцо левой панели уехало
-/// бы за край листа. `DeskPanel` поля `bezel_mm` не имеет намеренно (Task 6
-/// не переписываем), поэтому источник рамки один — раскладка.
+/// Рамка берётся ОТТОВА, откуда и геометрия стола, — из `Monitor::bezel_mm`
+/// (`built.layout.monitors`, поиск по имени панели): `desk_geometry` считает
+/// `left_mm` и `width_mm` именно по нему (`src/desk.rs:130`), а карта
+/// `layout.bezels` в файле `--monitors` опциональна (`#[serde(default)]`,
+/// `src/config.rs:40`). Два источника дали бы лист, который молча рисует
+/// неверную физику: без карты отступ исчезал, кольца сжимались до единицы, а
+/// миллиметровые зазоры оставались настоящими (F3). `DeskPanel` поля `bezel_mm`
+/// не имеет намеренно — Task 6 не переписываем.
+///
+/// Порядок слоёв: корпуса -> мёртвые полосы -> граница поля. Штриховка зазора
+/// поэтому перекрывает правое кольцо HDMI-0 (зазор 1160..1260 попадает в
+/// наружное кольцо до 1240), и это осознанно: в 25 мм зазора нет ни одного
+/// пикселя, который показывает хоть один экран, так что «мёртвая» раскраска
+/// главнее корпуса (M6).
 pub fn desk_preview(built: &Built, px_per_mm: f64) -> RgbaImage {
-    let max_bezel = built.layout.bezels.values().copied().fold(0.0f64, f64::max);
+    let max_bezel = built
+        .layout
+        .monitors
+        .iter()
+        .map(|m| m.bezel_mm)
+        .fold(0.0f64, f64::max);
     let (w, h) = canvas_size(&built.desk, max_bezel, px_per_mm);
     let pad_px = ((max_bezel * px_per_mm).round() as u32).min(w / 2).min(h / 2);
+    let frame = RectPx { x: 0, y: 0, w, h };
     let mut img = RgbaImage::from_pixel(w, h, BACKGROUND);
 
     for (i, p) in built.desk.panels.iter().enumerate() {
         let r = panel_rect(&built.desk, p, px_per_mm, pad_px);
-        let bezel_mm = bezel_for(&built.layout.bezels, &p.name).unwrap_or(0.0);
+        let bezel_mm = built
+            .layout
+            .monitors
+            .iter()
+            .find(|m| m.name == p.name)
+            .map_or(0.0, |m| m.bezel_mm);
         let bezel = ((bezel_mm * px_per_mm).round() as u32).max(1);
         band(&mut img, r, bezel, BODY);
         let Some(patch) = built.patches.get(i) else { continue };
@@ -176,14 +217,21 @@ pub fn desk_preview(built: &Built, px_per_mm: f64) -> RgbaImage {
         if patch.width() == 0 || patch.height() == 0 {
             continue;
         }
-        // nearest-neighbour: превью показывает геометрию, а не качество фильтра
-        for dy in 0..r.h {
-            for dx in 0..r.w {
+        // nearest-neighbour: превью показывает геометрию, а не качество
+        // фильтра. Усечение один раз здесь (F1): отдельного примитива блита
+        // нет, а `put_pixel` по правому столбцу панели, которая свесилась за
+        // кадр на пиксель из-за расхождения `round`, — это паника на файле,
+        // который rc 3 обязан пропустить. Делителем остаётся `r.w` (честная
+        // ширина панели), поэтому усекается именно хвост, а не растягивается
+        // оставшееся содержимое.
+        let blit = r.clamped_into(frame);
+        for dy in 0..blit.h {
+            for dx in 0..blit.w {
                 let sx = (u64::from(dx) * u64::from(patch.width()) / u64::from(r.w.max(1))) as u32;
                 let sy = (u64::from(dy) * u64::from(patch.height()) / u64::from(r.h.max(1))) as u32;
                 img.put_pixel(
-                    r.x + dx,
-                    r.y + dy,
+                    blit.x + dx,
+                    blit.y + dy,
                     *patch.get_pixel(sx.min(patch.width() - 1), sy.min(patch.height() - 1)),
                 );
             }
@@ -213,10 +261,9 @@ pub fn desk_preview(built: &Built, px_per_mm: f64) -> RgbaImage {
             w: (f64::from(content.w) * kx).round() as u32,
             h: (f64::from(content.h) * ky).round() as u32,
         };
-        // `round` начала и `round` размера могут разойтись на пиксель, и при
-        // нулевых рамках (лист = стол без отступа) этот пиксель вылезает за
-        // правый край; `clamped_into` убирает и панику `put_pixel` за краем.
-        stroke(&mut img, cr.clamped_into(RectPx { x: 0, y: 0, w, h }), STROKE_PX, FIELD);
+        // Усечение кадру делает сам `stroke` (F1), поэтому здесь остаётся
+        // честный прямоугольник поля, а не его копия, порезанная производителем.
+        stroke(&mut img, cr, STROKE_PX, FIELD);
     }
     img
 }
@@ -271,5 +318,93 @@ mod tests {
         };
         assert_eq!(canvas_size(&desk, 20.0, 4.0), (3732, 1520));
         assert_eq!(canvas_size(&desk, 0.0, 4.0), (3572, 1360));
+    }
+
+    /// F1: примитивы рисуют `put_pixel` по координатам прямоугольника, поэтому
+    /// усечение кадром — обязанность примитива, а не производителя: любой вход,
+    /// где `round` начала и `round` размера разошлись с `round` габарита.
+    /// Без усечения такой вход роняет инструмент паникой на законном файле:
+    /// `bezel_mm = 0.0` код возврата 3 пропускает.
+    #[test]
+    fn stroke_and_hatch_clip_at_the_right_and_bottom_edge() {
+        let mut im = blank(8, 8);
+        stroke(&mut im, RectPx { x: 4, y: 4, w: 8, h: 8 }, 1, Rgba([255, 0, 0, 255]));
+        assert_eq!(
+            count(&im, Rgba([255, 0, 0, 255])),
+            12,
+            "усечённый угол 4x4: периметр 12 пикселей, за кадром рисовать нечего"
+        );
+        let mut hatched = blank(8, 8);
+        hatch(&mut hatched, RectPx { x: 4, y: 4, w: 8, h: 8 }, 4, Rgba([0, 255, 0, 255]));
+        assert_eq!(count(&hatched, Rgba([0, 255, 0, 255])), 4, "16 px кадра при шаге 4");
+        // Начало ЦЕЛИКОМ за краем кадра — пустой прямоугольник, а не паника.
+        let mut beyond = blank(8, 8);
+        stroke(&mut beyond, RectPx { x: 9, y: 0, w: 4, h: 4 }, 1, Rgba([255, 0, 0, 255]));
+        hatch(&mut beyond, RectPx { x: 0, y: 9, w: 4, h: 4 }, 4, Rgba([0, 255, 0, 255]));
+        assert_eq!(count(&beyond, Rgba([255, 0, 0, 255])), 0, "контур целиком за краем не рисуется");
+        assert_eq!(count(&beyond, Rgba([0, 255, 0, 255])), 0, "штриховка целиком за краем не рисуется");
+    }
+
+    /// M9: сквозной лист рисует границу поля при `STROKE_PX = 2`, а юнит-тест
+    /// выше и тест брифа покрыли только толщину 1.
+    #[test]
+    fn stroke_at_the_preview_thickness_is_two_pixels_wide() {
+        let mut im = blank(8, 8);
+        stroke(&mut im, RectPx { x: 1, y: 1, w: 6, h: 6 }, STROKE_PX, Rgba([255, 0, 0, 255]));
+        assert_eq!(count(&im, Rgba([255, 0, 0, 255])), 32, "6x6 минус внутренние 2x2");
+        assert_eq!(im.get_pixel(2, 2).0, [255, 0, 0, 255], "второй слой внутрь ещё контур");
+        assert_eq!(im.get_pixel(3, 3).0, [0, 0, 0, 255], "третьим слоем контур не лезет");
+    }
+
+    /// F1: тот же выход за кадр на реальном пути. Раскладка законна: два
+    /// монитора по 100.4 мм с нулевыми рамками (rc 3 пропускает 0.0), ppm 4.0.
+    /// Лист = ровно стол, `round` габарита 803, а правый край второй панели
+    /// 402 + round(401.6) = 804: последний столбец свешивается на пиксель, и
+    /// без усечения на границе блита это `panicked at ... out of bounds`.
+    #[test]
+    fn desk_preview_clips_the_panel_blit_to_the_sheet() {
+        let layout = crate::layout::Layout {
+            width: 804,
+            height: 402,
+            monitors: vec![
+                crate::layout::Monitor {
+                    name: "A".to_string(),
+                    x: 0,
+                    y: 0,
+                    w: 402,
+                    h: 402,
+                    mm_w: 100.4,
+                    mm_h: 100.4,
+                    bezel_mm: 0.0,
+                },
+                crate::layout::Monitor {
+                    name: "B".to_string(),
+                    x: 402,
+                    y: 0,
+                    w: 402,
+                    h: 402,
+                    mm_w: 100.4,
+                    mm_h: 100.4,
+                    bezel_mm: 0.0,
+                },
+            ],
+            bezels: std::collections::BTreeMap::new(),
+        };
+        let desk = crate::desk::desk_geometry(&layout).expect("стол");
+        let built = crate::render::Built {
+            canvas: RgbaImage::new(804, 402),
+            patches: vec![
+                RgbaImage::from_pixel(2, 2, Rgba([255, 0, 0, 255])),
+                RgbaImage::from_pixel(2, 2, Rgba([0, 255, 0, 255])),
+            ],
+            fits: vec![],
+            desk,
+            layout,
+            content: vec![],
+        };
+        let img = desk_preview(&built, 4.0);
+        assert_eq!((img.width(), img.height()), (803, 402), "лист = стол без отступа при нулевых рамках");
+        assert_eq!(img.get_pixel(802, 0).0, [0, 255, 0, 255], "последний столбец кадра взят из тайля B");
+        assert_eq!(img.get_pixel(400, 0).0, [255, 0, 0, 255], "панель A до своего правого края цела");
     }
 }

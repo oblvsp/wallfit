@@ -418,7 +418,10 @@ mod tests {
     /// не холст 2944x1280.
     #[test]
     fn preview_is_written_only_after_acceptance_passes() {
-        let a = args_with_preview("wallfit-preview-rc9.png", "sheet.png");
+        // M10: и `out`, и лист получают pid в имени — тест пишет два файла,
+        // и оба обязаны быть уникальны на процесс (R46).
+        let out = format!("wallfit-preview-{}-rc9.png", std::process::id());
+        let a = args_with_preview(&out, "sheet.png");
         let sheet = a.preview.clone().expect("preview path");
         std::fs::remove_file(&a.out).ok();
         std::fs::remove_file(&sheet).ok();
