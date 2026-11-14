@@ -233,9 +233,14 @@ pub struct Report {
 /// Порядок здесь — часть контракта (спека §8, строка rc 9): растр собирается,
 /// зона иконок затемняется согласно `--scrim`, и только если контраст белой
 /// подписи легален — либо вызывающий явно разрешил конфликт — файл появляется
-/// на диске. При rc 9 выходного файла нет вовсе: иначе `--set-wallpaper` из
-/// Task 15 подхватил бы нечитаемые обои молча, а «попробуйте --scrim auto» из
-/// сообщения об ошибке стало бы советом поверх уже испорченного вывода.
+/// на диске. При rc 9 выходной файл не создаётся и не перезаписывается: если
+/// по пути `out` уже лежал чужой кадр, он остаётся байт в байт, потому что
+/// удалять пользовательский файл из-за собственной ошибки хуже, чем не
+/// написать свой. Совет «попробуйте --scrim auto» из сообщения об ошибке при
+/// этом остаётся честным: испорченного вывода за спиной пользователя нет.
+///
+/// Стол (`desk_geometry`) считается до записи, поэтому ни одна ветка `Err`
+/// этого прохода не возникает после того, как файл лёг на диск.
 ///
 /// Растр приходит из [`render_core`], то есть из того же прохода, что и
 /// [`render_with_layout`], вместе с настоящим синтезатором, если он найден:
@@ -250,13 +255,17 @@ pub fn fit_file(args: &FitArgs, layout: &Layout) -> Result<Report, Error> {
         // rc 9 ОБЯЗАН случиться до записи: спека §8, пункт rc 9
         return Err(Error::IconConflict { pct: conflict.pct(), min_cr: conflict.min_cr });
     }
+    // Порядок важен: единственная оставшаяся ошибка после `save` — файловая,
+    // поэтому стол читаем здесь же, до записи, и `Report` собирается уже без
+    // путей отказа (F6).
+    let desk = desk_geometry(layout)?;
     canvas.save(&args.out).map_err(|e| Error::ImageEncode {
         path: args.out.clone(),
         reason: e.to_string(),
     })?;
     Ok(Report {
         canvas: (canvas.width(), canvas.height()),
-        desk: desk_geometry(layout)?,
+        desk,
         zone,
         fits,
         conflict,
@@ -308,23 +317,33 @@ mod tests {
     use crate::quality::Scrim;
     use image::RgbaImage;
 
-    /// Вход под всю зону иконок: сплошной белый кадр 8930x3400. Белой подписи
+    /// Вход под всю зону иконок: сплошной белый кадр 2000x870. Белой подписи
     /// такой фон даёт контраст ровно 1.0000, то есть 100 % конфликтных пикселей
     /// без синтезатора и без подгонки чисел — ровно то, что приёмка §10.1
     /// обязана отвергнуть.
     ///
-    /// Имя входного файла выводится из имени выходного, а не одно на всех:
-    /// тесты живут в одном тестовом бинаре и в nextest идут параллельно
-    /// потоками, поэтому общий путь дал бы чтение наполовину записанного PNG
-    /// (R76).
+    /// Размер входа на приёмку не влияет: метрика считается по зоне холста, а
+    /// холст и зону даёт раскладка, а не вход (F3). Прежние 8930x3400 стоили
+    /// 30.4 Мпикс на декод и запись PNG в каждом из трёх тестов. При
+    /// `Anchor::TopLeft` и нулевом сдвиге cover-окно целиком лежит внутри
+    /// кадра (окно 2000x761.47 при кадре 2000x870), поэтому поле `missing`
+    /// пусто, достройка поля не нужна, а `SourceTooSmall` не возникает: нужный
+    /// апскейл 1.6934 при потолке `allow_upscale` 2.0.
+    ///
+    /// Имя входа уникально на процесс и на тест (R76: три теста живут в одном
+    /// бинаре и идут параллельно, общий путь дал бы чтение наполовину
+    /// записанного PNG), чистится до записи и после всех проверок — как
+    /// `stripe_source` в `tests/common/mod.rs` (R46).
     fn white_desk_source(out: &str) -> PathBuf {
-        let stem = out
-            .strip_prefix("wallfit-")
-            .unwrap_or(out)
-            .strip_suffix(".png")
-            .unwrap_or(out);
-        let p = std::env::temp_dir().join(format!("wallfit-white-{stem}.png"));
-        let im = RgbaImage::from_pixel(8930, 3400, image::Rgba([255, 255, 255, 255]));
+        // Резерв по шагам: иначе `out` без расширения вернул бы имя целиком
+        // после уже снятой приставки, то есть
+        // `wallfit-white-wallfit-rc9.png` (F6).
+        let stem = out.strip_prefix("wallfit-").unwrap_or(out);
+        let stem = stem.strip_suffix(".png").unwrap_or(stem);
+        let pid = std::process::id();
+        let p = std::env::temp_dir().join(format!("wallfit-white-{pid}-{stem}.png"));
+        let im = RgbaImage::from_pixel(2000, 870, image::Rgba([255, 255, 255, 255]));
+        std::fs::remove_file(&p).ok();
         im.save(&p).expect("save");
         p
     }
@@ -345,6 +364,13 @@ mod tests {
         }
     }
 
+    /// Убирает вход и выход теста (R46). Выход — всегда, включая rc 9: при
+    /// отказе там ничего не лежит, и `.ok()` на отсутствующем файле молчит.
+    fn cleanup(a: &FitArgs) {
+        std::fs::remove_file(&a.input).ok();
+        std::fs::remove_file(&a.out).ok();
+    }
+
     #[test]
     fn unreadable_zone_fails_before_the_file_exists() {
         let a = args("wallfit-rc9.png", Scrim::Never, false);
@@ -353,6 +379,26 @@ mod tests {
         let err = fit_file(&a, &layout).expect_err("must fail");
         assert_eq!(err.rc(), 9, "{err}");
         assert!(!a.out.exists(), "при rc 9 выходного файла быть не должно");
+        cleanup(&a);
+    }
+
+    /// Вторая ветка того же rc 9 (F5): отказ обязан не трогать то, что уже
+    /// лежит по пути `out`. Код файл не создаёт и не перезаписывает, а удалять
+    /// чужой кадр из-за собственной ошибки было бы хуже, чем не написать свой.
+    #[test]
+    fn rc9_leaves_a_foreign_file_at_out_untouched() {
+        let a = args("wallfit-rc9-keep.png", Scrim::Never, false);
+        let mark = RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 255, 255]));
+        mark.save(&a.out).expect("метка записана");
+        let before = std::fs::read(&a.out).expect("метка прочитана");
+        let layout = config::read_monitors(&a.opts.monitors).expect("layout");
+        let err = fit_file(&a, &layout).expect_err("must fail");
+        assert_eq!(err.rc(), 9, "{err}");
+        let after = std::fs::read(&a.out).expect("чужой файл не пропал");
+        assert_eq!(after, before, "при rc 9 чужой кадр по пути out не перезаписан");
+        let got = image::open(&a.out).expect("открылась").to_rgba8();
+        assert_eq!(got.get_pixel(0, 0).0, [255, 0, 255, 255], "содержимое метки цело");
+        cleanup(&a);
     }
 
     #[test]
@@ -364,6 +410,7 @@ mod tests {
         assert!(rep.conflict.is_legible(), "pct {}", rep.conflict.pct());
         assert!(a.out.exists());
         assert_eq!(rep.canvas, (2944, 1280));
+        cleanup(&a);
     }
 
     #[test]
@@ -374,5 +421,6 @@ mod tests {
         let rep = fit_file(&a, &layout).expect("ok");
         assert_eq!(rep.conflict.pct(), 100.0, "белый фон под всей зоной");
         assert!(a.out.exists());
+        cleanup(&a);
     }
 }
