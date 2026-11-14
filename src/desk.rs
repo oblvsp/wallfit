@@ -49,9 +49,9 @@ fn invalid_mm(mm: f64) -> bool {
 /// на панель — ошибка, а не упрощение.
 ///
 /// `None` — если мм нулевые, отрицательные или неконечные, либо сторона
-/// канваса пуста: `dst.w / inf` дал бы нулевую плотность, а её запрещено
-/// подавать в `geom::px_span` (постоянное требование Task 2) — там она
-/// превращается в inf/NaN вместо полосы.
+/// канваса пуста: `dst.w / inf` дал бы нулевую плотность, а при нулевой
+/// плотности перевод мм -> px (`render::content_rect` делит панель на
+/// `src.w`) превращается в inf/NaN вместо полосы.
 pub fn px_per_mm(p: &DeskPanel) -> Option<(f64, f64)> {
     if invalid_mm(p.width_mm) || invalid_mm(p.height_mm) || p.dst.w == 0 || p.dst.h == 0 {
         return None;
@@ -459,8 +459,8 @@ mod tests {
             dst: RectPx { x: 0, y: 0, w: 1024, h: 1280 },
         };
         // `dst.w / inf` = 0.0, и прежняя проверка возвращала Some((0.0, ..)):
-        // нулевую плотность запрещено подавать в `geom::px_span` (постоянное
-        // требование Task 2) — там она даёт inf/NaN вместо полосы
+        // нулевая плотность позже даёт inf/NaN в переводе мм -> px, поэтому
+        // отказывать надо здесь, а не в потребителе
         for bad in [f64::INFINITY, f64::NAN] {
             assert_eq!(px_per_mm(&DeskPanel { width_mm: bad, ..base.clone() }), None);
             assert_eq!(px_per_mm(&DeskPanel { height_mm: bad, ..base.clone() }), None);

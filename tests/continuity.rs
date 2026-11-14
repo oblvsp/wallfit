@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use common::{flat_source, stripe_source};
 use image::RgbaImage;
-use wallfit::fit::{FillKind, Side};
+use wallfit::fit::FillKind;
 use wallfit::layout::{Layout, Monitor};
 use wallfit::render::content_rect;
 use wallfit::geom::RectPx;
@@ -148,17 +148,17 @@ fn degenerate_present_leaves_the_panel_opaque_black() {
 
 #[test]
 fn sixty_mm_shift_leaves_228_canvas_px_of_field_on_hdmi0() {
+    // Проверяется контентный путь (`content_rect`), тем самым которым рисует
+    // `tiles`, а не отдельная арифметика провала: 60 мм поля при 1024 px /
+    // 270 мм = 3.7926 px/мм сдвигают начало содержимого на 227.556 -> 228 px,
+    // и остаются 210 мм = 796 px.
     let hdmi = &plan((8930, 3400), &opts(Fill::Auto, (-60.0, 0.0))).expect("plan")[0];
-    assert_eq!(
-        hdmi.gap_px(Side::Left),
-        Some(228),
-        "gap_px обязан считать от мм панели: 60 мм * 1024/270 = 227.6 -> 228, а не от пикселей источника (Task 8 уже закрепляет это своим тестом)"
-    );
     let c = content_rect(hdmi).expect("content");
     assert_eq!((c.x, c.w), (228, 796), "остались 210 мм = 796 px, поле 60 мм = 228 px");
     assert_eq!(c.x + c.w, hdmi.dst.w, "справа поля нет");
-    assert!(hdmi.gap_px(Side::Right).is_none());
-    assert_eq!(hdmi.gap_px(Side::Top), None);
+    // отсутствие поля по другой стороне видно теми же числами: край
+    // содержимого прижат к краю панели
+    assert_eq!((c.y, c.h), (0, hdmi.dst.h), "сдвиг только по x, поля по y быть не может");
 }
 
 #[test]

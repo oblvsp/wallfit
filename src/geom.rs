@@ -1,4 +1,7 @@
-//! Пиксельные и миллиметровые прямоугольники + арифметика между ними.
+//! Пиксельные (`RectPx`) и миллиметровые (`RectF64`) прямоугольники и
+//! операции над ними. Перевод мм <-> пиксели здесь не живёт: он привязан к
+//! плотности конкретной панели и считается в `desk::px_per_mm` (формула) и
+//! `render::content_rect` (пиксельный ответ).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RectPx {
@@ -97,25 +100,9 @@ impl RectPx {
     }
 }
 
-/// мм -> пиксели с округлением до целого. `None` на отрицательных, NaN,
-/// бесконечностях и всём, что не влезает в `u32`.
-pub fn mm_to_px(mm: f64, px_per_mm: f64) -> Option<u32> {
-    if !mm.is_finite() || !px_per_mm.is_finite() || mm < 0.0 || px_per_mm <= 0.0 {
-        return None;
-    }
-    let px = (mm * px_per_mm).round();
-    u32::try_from(px as i128).ok().filter(|&v| (v as f64) <= f64::from(u32::MAX))
-}
-
-/// Обратное преобразование: сколько миллиметров занимает полоса в `px` пикселей.
-pub fn px_span(px: u32, px_per_mm: f64) -> f64 {
-    f64::from(px) / px_per_mm
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstest::rstest;
 
     #[test]
     fn intersection_of_overlapping_rects_is_the_overlap() {
@@ -132,22 +119,6 @@ mod tests {
         let a = RectF64 { x: 0.0, y: 0.0, w: 10.0, h: 10.0 };
         let b = RectF64 { x: 10.0, y: 0.0, w: 10.0, h: 10.0 };
         assert!(a.intersection(&b).is_empty());
-    }
-
-    #[rstest]
-    #[case(100.0, 3.7926, Some(379))]
-    #[case(100.0, 3.2107, Some(321))]
-    #[case(0.0, 3.7926, Some(0))]
-    #[case(-1.0, 3.7926, None)]
-    #[case(1e18, 3.7926, None)]
-    #[case(100.0, 0.0, None)]
-    #[case(f64::NAN, 1.0, None)]
-    fn mm_to_px_rounds_and_refuses_garbage(
-        #[case] mm: f64,
-        #[case] px_per_mm: f64,
-        #[case] want: Option<u32>,
-    ) {
-        assert_eq!(mm_to_px(mm, px_per_mm), want);
     }
 
     #[test]
@@ -186,11 +157,4 @@ mod tests {
         assert_eq!(a.union(b), RectPx { x: 2, y: 1, w: 7, h: 7 });
     }
 
-    #[test]
-    fn px_span_is_inverse_of_mm_to_px_within_one_pixel() {
-        let px_per_mm = 1920.0 / 598.0;
-        let mm = 25.0;
-        let back = px_span(mm_to_px(mm, px_per_mm).unwrap(), px_per_mm);
-        assert!((back - mm).abs() < 1.0 / px_per_mm, "back={back}");
-    }
 }
