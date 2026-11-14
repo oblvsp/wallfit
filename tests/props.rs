@@ -20,7 +20,7 @@ use proptest::test_runner::{Config, RngAlgorithm, RngSeed};
 use std::collections::BTreeMap;
 use wallfit::desk::{desk_geometry, px_per_mm, Desk};
 use wallfit::error::Error;
-use wallfit::fit::{desk_fit, panel_fits, Anchor, FillKind};
+use wallfit::fit::{desk_fit, panel_fits, Anchor};
 use wallfit::layout::{panel_mm, Layout, Monitor};
 
 /// Кейсов на свойство (спека §9).
@@ -177,8 +177,17 @@ fn desk_of(layout: &Layout) -> Desk {
 
 /// Окно на годном столе обязано построиться: потолок апскейла заведомо
 /// недостижим, поэтому любой отказ — дефект.
+///
+/// Масштаб берётся ВДВОЕ крупнее cover-числа, а не `None`: при cover-масштабе
+/// окно равно источнику по лимитирующей оси, и любой ненулевой `--shift`
+/// выводит стол за кадр, то есть с 15.11 честно отказывает rc 8. Удвоенный
+/// масштаб оставляет по каждой оси не меньше половины источника запаса (для
+/// `SRC` это 1000 px = не менее одного габарита стола в миллиметрах), и
+/// сдвиги свойств в десятки миллиметров остаются внутри фотографии.
 fn window_of(desk: &Desk, anchor: Anchor, shift_mm: (f64, f64)) -> wallfit::fit::Window {
-    desk_fit(SRC, desk, anchor, shift_mm, 1e12, None)
+    let mm_per_px =
+        2.0 * (desk.width_mm / f64::from(SRC.0)).max(desk.height_mm / f64::from(SRC.1));
+    desk_fit(SRC, desk, anchor, shift_mm, 1e12, Some(mm_per_px))
         .unwrap_or_else(|e| panic!("desk_fit отказал на годном столе: {e}"))
 }
 
@@ -216,7 +225,7 @@ proptest! {
     #[test]
     fn geometry_never_leaks_nan_none_or_overflow(
         layout in layout_any(10.0),
-        shift in -2000.0f64..2000.0,
+        frac in -0.4f64..0.4,
     ) {
         let broken = layout
             .monitors
@@ -253,21 +262,30 @@ proptest! {
         prop_assert!(desk.width_mm > 0.0 && desk.height_mm > 0.0, "габарит стола не положительный");
         for p in &desk.panels {
             // «None» из спеки: плотность обязана существовать у каждой панели,
-            // иначе `--preview` и достройка теряют экран молча.
+            // иначе `--preview` теряет экран молча.
             let k = px_per_mm(p);
             prop_assert!(k.is_some(), "px_per_mm отдал None для панели {}", p.name);
             let (kx, ky) = k.unwrap();
             prop_assert!(kx.is_finite() && ky.is_finite(), "бесконечная плотность {kx}x{ky}");
         }
+        // Сдвиг задаётся долей запаса окна, а не миллиметром: при cover-масштабе
+        // окно равно источнику по лимитирующей оси, и любой ненулевой сдвиг
+        // с 15.11 — это отказ rc 8, а не арифметика. Поэтому окно берётся
+        // вдвое крупнее cover-числа (запас не меньше 500 px по каждой оси), а
+        // сдвиг не выходит из этого запаса.
+        let mm_per_px = 2.0
+            * (desk.width_mm / f64::from(SRC.0)).max(desk.height_mm / f64::from(SRC.1));
+        let shift = frac * 400.0 * mm_per_px;
         // `desk_fit` на годном столе либо даёт конечное окно, либо отказывает
-        // по одной из трёх документированных причин; четвёртая — дефект.
-        let win = match desk_fit((2000, 2000), &desk, Anchor::Center, (shift, shift), 8.0, None) {
+        // по одной из четырёх документированных причин; пятая — дефект.
+        let win = match desk_fit(SRC, &desk, Anchor::Center, (shift, shift), 8.0, Some(mm_per_px)) {
             Ok(w) => w,
             Err(e) => {
                 prop_assert!(
                     matches!(
                         e,
                         Error::SourceTooSmall { .. }
+                            | Error::FrameNotCovered { .. }
                             | Error::GeometryUnavailable { .. }
                             | Error::ConfigInvalid { .. }
                     ),
@@ -286,22 +304,20 @@ proptest! {
         ] {
             prop_assert!(v.is_finite(), "{what} = {v} не конечное число");
         }
-        for f in panel_fits(&win, &desk, 60.0) {
+        for f in panel_fits(&win, &desk) {
             for (what, v) in [
                 ("src.x", f.src.x),
                 ("src.y", f.src.y),
                 ("src.w", f.src.w),
                 ("src.h", f.src.h),
-                ("gap_mm", f.fill.gap_mm),
+                ("panel_mm.0", f.panel_mm.0),
+                ("panel_mm.1", f.panel_mm.1),
             ] {
                 prop_assert!(
                     v.is_finite(),
                     "{}: {what} = {v} не конечное число",
                     f.name
                 );
-            }
-            for (side, mm) in &f.fill.missing {
-                prop_assert!(mm.is_finite() && *mm > 0.0, "{}: {side}Missing = {mm}", f.name);
             }
         }
     }
@@ -367,13 +383,13 @@ proptest! {
             prop_assert_eq!(x.dst.w, y.dst.w);
             prop_assert_eq!(x.dst.h, y.dst.h);
         }
-        let fa = panel_fits(&wa, &a, 60.0);
-        let fb = panel_fits(&wb, &b, 60.0);
+        let fa = panel_fits(&wa, &a);
+        let fb = panel_fits(&wb, &b);
         prop_assert_eq!(fa.len(), fb.len());
         for (x, y) in fa.iter().zip(&fb) {
             prop_assert_eq!(
-                (x.src.x, x.src.y, x.src.w, x.src.h, x.fill.gap_mm, x.fill.kind),
-                (y.src.x, y.src.y, y.src.w, y.src.h, y.fill.gap_mm, y.fill.kind),
+                (x.src.x, x.src.y, x.src.w, x.src.h, x.panel_mm),
+                (y.src.x, y.src.y, y.src.w, y.src.h, y.panel_mm),
                 "{}: сдвиг раскладки поменял прямоугольник источника",
                 x.name
             );
@@ -472,21 +488,42 @@ proptest! {
         );
     }
 
-    /// 6. Вердикт достройки согласован с её входом: пустой список missing —
-    ///    это `FillKind::None`, а непустой — никогда `None`. Без этого порога
-    ///    `--allow-upscale` и отчёт разошлись бы в том, что рисуется.
+    /// 6. Кадрирование, которое прошло `desk_fit`, накрывает стол целиком:
+    ///    окно каждой панели лежит и внутри окна, и внутри источника с допуском
+    ///    в половину пикселя. До 15.11 за этот же край отвечал вердикт
+    ///    достройки (`FillKind`): выезд за кадр был легален и дорисовывался.
+    ///    Теперь права на выезд нет ни у одной панели, и ослабление отказа
+    ///    `FrameNotCovered` (rc 8) падает ровно здесь.
     #[test]
-    fn fill_kind_agrees_with_missing_sides(layout in layout_valid(10.0), shift in -1500.0f64..1500.0) {
+    fn an_accepted_window_never_puts_a_panel_outside_the_source(
+        layout in layout_valid(10.0),
+        frac in -0.2f64..0.2,
+    ) {
         let desk = desk_of(&layout);
-        let win = window_of(&desk, Anchor::Focus(0.5, 0.5), (shift, shift));
-        for f in panel_fits(&win, &desk, 60.0) {
-            prop_assert_eq!(
-                f.fill.missing.is_empty(),
-                f.fill.kind == FillKind::None,
-                "{}: missing={:?}, kind={:?}",
+        // Сдвиг — доля габарита стола: при удвоенном cover-масштабе (см.
+        // `window_of`) запас по каждой оси не меньше самого габарита, поэтому
+        // такая пара не может выйти за кадр и обязана дойти до проверок.
+        let win = window_of(&desk, Anchor::Focus(0.5, 0.5), (frac * desk.width_mm, frac * desk.height_mm));
+        let tol = 0.5 * win.mm_per_px;
+        for f in panel_fits(&win, &desk) {
+            prop_assert!(
+                f.src.x >= win.x_px - tol && f.src.y >= win.y_px - tol
+                    && f.src.right() <= win.x_px + win.w_px + tol
+                    && f.src.bottom() <= win.y_px + win.h_px + tol,
+                "{}: окно панели {:?} вышло за кадрирование {:?}",
                 f.name,
-                f.fill.missing,
-                f.fill.kind
+                f.src,
+                win.rect()
+            );
+            prop_assert!(
+                f.src.x >= -tol && f.src.y >= -tol
+                    && f.src.right() <= f64::from(SRC.0) + tol
+                    && f.src.bottom() <= f64::from(SRC.1) + tol,
+                "{}: окно панели {:?} вышло за источник {}x{}",
+                f.name,
+                f.src,
+                SRC.0,
+                SRC.1
             );
         }
     }

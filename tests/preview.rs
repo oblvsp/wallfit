@@ -1,16 +1,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-//! `--preview`: мм-полотно стола, мёртвая полоса и граница достройки
-//! (спека §7, Task 14).
+//! `--preview`: мм-полотно стола, корпуса и мёртвая полоса (спека §7, Task 14).
 //!
 //! Тесты вызывают `render::build` напрямую, минуя `fit_file`: лист описывает
-//! геометрию, а не вердикт приёмки, и привязка к `--scrim` только замедлила бы
-//! проверку. Вход — 1786x680 px при том же столе 893x340 мм, то есть 2 px/мм
-//! вместо 10 (R86): `content_rect` в пикселях панели от масштаба не зависит
-//! (300/540 = 1500/2700 -> те же 569 px и 455 px), поэтому все мм-ожидания
-//! ниже остаются в силе, а декод и единственная интерполяция дешевле примерно
-//! в 25 раз. `Built` собирается один раз на сдвиг и живёт в именованном
-//! `OnceLock` (M5): кэш привязан к конкретному раскладу, а не к знаку сдвига,
-//! поэтому три теста делят два билда и ни один не получает чужой растр.
+//! геометрию, а не вердикт приёмки. Вход — 1786x680 px при том же столе
+//! 893x340 мм, то есть 2 px/мм вместо 10 (R86): все мм-ожидания ниже от
+//! масштаба не зависят, а декод и единственная интерполяция дешевле примерно
+//! в 25 раз. `Built` собирается один раз и живёт в именованном `OnceLock`
+//! (M5).
+//!
+//! Полоса достройки и её граница отсюда убраны 15.11 (R156): кадрирование,
+//! выходящее за фото, теперь отказ (`FrameNotCovered`, rc 8), а не поле на
+//! листе, поэтому сдвинутого расклада больше не существует.
 //!
 //! Файлов на диск тест не пишет вовсе: `build` принимает растр (R85), поэтому
 //! гигиена `/tmp` (R46) соблюдается по построению.
@@ -19,8 +19,8 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use image::{Rgba, RgbaImage};
-use wallfit::render::{build, Built, SynthCtx};
-use wallfit::{preview, Fill, Render, plan_with_layout};
+use wallfit::render::{build, Built};
+use wallfit::{preview, plan_with_layout};
 
 fn layout() -> wallfit::layout::Layout {
     wallfit::config::read_monitors(
@@ -31,7 +31,7 @@ fn layout() -> wallfit::layout::Layout {
 
 /// Белое поле 1786x680 = 893x340 мм при 2 px/мм с чёрной полосой 100 px =
 /// 50 мм. Пиксели содержимого эти тесты не читают, но однотонный вход не
-/// отличал бы реальное содержимое панели от достройки поля.
+/// отличал бы реальное содержимое панели от пустого тайля.
 fn source() -> RgbaImage {
     let mut im = RgbaImage::from_pixel(1786, 680, Rgba([255, 255, 255, 255]));
     for x in 100..300 {
@@ -42,29 +42,17 @@ fn source() -> RgbaImage {
     im
 }
 
-/// Один `Built` на сдвиг (R86): план и одна интерполяция на панель недешевы,
-/// а читают из него здесь только геометрию. `SynthCtx::none()` (R69) — ни
-/// один тест этого файла не зависит от внешнего бинаря.
-fn build_at(shift_mm: (f64, f64)) -> Built {
-    let opts = Render { fill: Fill::Mirror, shift_mm, ..Render::authors_default() };
-    let src = source();
-    let l = layout();
-    let fits = plan_with_layout((src.width(), src.height()), &l, &opts).expect("plan");
-    build(&src, &l, &fits, opts.fill.kind_override(), &SynthCtx::none()).expect("build")
-}
-
-/// Расклад без сдвига: поле достройки пустое, границы поля на листе нет.
-/// Кэш именованный (M5): ветка по знаку сдвига молча отдала бы кому-нибудь
-/// с `-300` растр, собранный для `-150`.
+/// Один `Built` на весь файл (R86): план и одна интерполяция на панель
+/// недешевы, а читают из него здесь только геометрию.
 fn built_clean() -> &'static Built {
     static CLEAN: OnceLock<Built> = OnceLock::new();
-    CLEAN.get_or_init(|| build_at((0.0, 0.0)))
-}
-
-/// Тот же расклад, сдвинутый на -150 мм по x: у HDMI-0 появляется поле.
-fn built_shifted() -> &'static Built {
-    static SHIFTED: OnceLock<Built> = OnceLock::new();
-    SHIFTED.get_or_init(|| build_at((-150.0, 0.0)))
+    CLEAN.get_or_init(|| {
+        let opts = wallfit::Render::authors_default();
+        let src = source();
+        let l = layout();
+        let fits = plan_with_layout((src.width(), src.height()), &l, &opts).expect("plan");
+        build(&src, &l, &fits).expect("build")
+    })
 }
 
 fn count(im: &RgbaImage, color: [u8; 4]) -> usize {
@@ -146,7 +134,6 @@ fn sheet_reads_the_bezel_from_monitors_not_from_the_bezels_map() {
         fits: vec![],
         desk: wallfit::desk::desk_geometry(&l).expect("desk"),
         layout: l,
-        content: vec![],
     };
     let img = preview::desk_preview(&built, 4.0);
     assert_eq!(
@@ -162,25 +149,13 @@ fn sheet_reads_the_bezel_from_monitors_not_from_the_bezels_map() {
     assert_eq!(hatched, 17_000, "зазор стоит на x=1160 даже без карты рамок");
 }
 
-#[test]
-fn field_boundary_is_marked_only_when_there_is_a_field() {
-    let clean = preview::desk_preview(built_clean(), 4.0);
-    assert_eq!(count(&clean, [255, 0, 255, 255]), 0, "без сдвига границы достройки нет");
-    let shifted = preview::desk_preview(built_shifted(), 4.0);
-    let in_gap_band = (80..1440u32)
-        .filter(|y| (676..686u32).any(|x| shifted.get_pixel(x, *y).0 == [255, 0, 255, 255]))
-        .count();
-    assert!(in_gap_band > 100, "граница поля не найдена у x=680 (=150 мм*4): {in_gap_band}");
-    assert!(count(&shifted, [255, 0, 255, 255]) > 0);
-}
-
 /// F2: путь вставки тайлов. Ни одна предыдущая проверка не смотрела ВНУТРЬ
 /// прямоугольника панели: `(0, 0)` — кольцо корпуса, `(3731, 0)` — фон,
-/// `1160..1260` — зазор, `676..686` — пурпур. Без этого теста удалённый цикл
-/// nearest-neighbour оставлял на листе одни корпуса — внутренность панели
-/// при этом фон (24, 24, 24), а весь набор — зелёным. То есть заглавное
-/// поведение задачи («рамки панелей» = что реально видит экран) переставало
-/// существовать, и ни одна проверка этого не замечала.
+/// `1160..1260` — зазор. Без этого теста удалённый цикл nearest-neighbour
+/// оставлял на листе одни корпуса — внутренность панели при этом фон
+/// (24, 24, 24), а весь набор — зелёным. То есть заглавное поведение задачи
+/// («рамки панелей» = что реально видит экран) переставало существовать, и ни
+/// одна проверка этого не замечала.
 ///
 /// Замер листа на чистом сборе (сдвиг 0), вход 1786x680 с чёрной полосой
 /// 100..300 px, то есть 50..150 мм стола:
@@ -207,4 +182,14 @@ fn panel_bodies_show_the_patched_tiles() {
         "полоса 100 x 340 мм = 400 x 1360 px при 4 px/мм, всего чёрных {black}"
     );
     assert!(count(&img, [96, 96, 96, 255]) > 0, "корпуса никуда не делись");
+}
+
+/// Пурпурного цвета границы поля на листе нет: сам примитив `stroke` и его
+/// константа убраны вместе с достройкой (R156), и этот тест держит форму
+/// листа как контракт — возвращать границу значит возвращать на лист то, что
+/// продукт больше не рисует.
+#[test]
+fn the_sheet_has_no_field_boundary_colour() {
+    let img = preview::desk_preview(built_clean(), 4.0);
+    assert_eq!(count(&img, [255, 0, 255, 255]), 0, "цвета границы достройки на листе нет");
 }

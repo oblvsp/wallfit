@@ -1,13 +1,13 @@
 //! Разбор argv и печать. Ни одного пикселя здесь не рисуется (спека §7).
 //!
-//! Имена стратегии достройки и режима затемнения приходят из тех же типов,
-//! что у библиотеки: `--fill` принимает `crate::Fill`, `--scrim` —
-//! `crate::quality::Scrim` (решение 1). Отсюда следует то, ради чего это
-//! сделано: строка флага `--scrim auto` и строка отчёта `scrim auto`
-//! физически не могут разойтись, потому что и там, и там один variant.
-//! Числовые же имена в отчёте идут через `Display` (`FillKind`, `Side`,
-//! `Scrim`), поэтому таблица в stdout и `--json` печатают одно и то же
-//! дерево слов.
+//! Отчёт печатает геометрию и ничего больше: дорисовка поля и приёмка
+//! читаемости вырезаны из продукта 15.11 (R156), поэтому в stdout и в
+//! `--json` остались только прямоугольники канваса и источника, миллиметры
+//! стола и путь записи.
+//!
+//! Числа в отчёте форматируются здесь, а берутся из тех же struct, что
+//! считает библиотека, поэтому таблица в stdout и `--json` печатают одно и то
+//! же дерево значений, а не два независимо отформатированных.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -19,19 +19,11 @@ use crate::desk::Desk;
 use crate::error::Error;
 use crate::fit::{Anchor, PanelFit};
 use crate::geom::RectPx;
-use crate::layout::{bezel_for, zone_host, Layout};
-use crate::quality::{Conflict, Scrim};
-use crate::{Fill, Report};
+use crate::layout::{bezel_for, Layout};
+use crate::Report;
 
-/// `--threshold-mm`: до какого провала в мм ещё дотягивает crossfade (§6).
-pub const DEFAULT_THRESHOLD_MM: f64 = 60.0;
 /// `--allow-upscale`: потолок физического растяжения источника (§8, rc 8).
 pub const DEFAULT_ALLOW_UPSCALE: f64 = 2.0;
-/// `--seed`: зерно патч-синтеза.
-pub const DEFAULT_SEED: u64 = 0;
-/// `--threads`: help `texture-synthesis` обещает 100 % детерминированный
-/// выход только при одном потоке, поэтому дефолт — 1, а не число ядер.
-pub const DEFAULT_THREADS: usize = 1;
 /// 25 мм зазора = 100 px, стол 893 мм = 3572 px (спека §7).
 pub const DEFAULT_PREVIEW_PX_PER_MM: f64 = 4.0;
 /// 1 - 1/phi: `--gravity golden` сажает интерес в золотое сечение кадра.
@@ -107,8 +99,6 @@ pub struct Fit {
     /// Разбор — ours, см. `focus`.
     #[arg(long, allow_hyphen_values = true)]
     pub shift: Option<String>,
-    #[arg(long, value_enum, default_value_t = Fill::Auto)]
-    pub fill: Fill,
     /// Явный масштаб мм/px вместо cover-правила по входному кадру.
     ///
     /// Значение проверяет `desk_fit`, а не разбор argv: отказ обязан быть и на
@@ -117,27 +107,8 @@ pub struct Fit {
     /// usage-ошибку rc 2 там, где `0` честно отдаёт rc 3 (решение 102).
     #[arg(long, allow_hyphen_values = true)]
     pub mm_per_px: Option<f64>,
-    #[arg(long, default_value_t = DEFAULT_THRESHOLD_MM)]
-    pub threshold_mm: f64,
     #[arg(long, default_value_t = DEFAULT_ALLOW_UPSCALE)]
     pub allow_upscale: f64,
-    /// Явный путь к бинарю патч-синтеза; `None` — поиск по `PATH` (§8, rc 0).
-    #[arg(long)]
-    pub synthesizer: Option<PathBuf>,
-    #[arg(long, default_value_t = DEFAULT_SEED)]
-    pub seed: u64,
-    #[arg(long, default_value_t = DEFAULT_THREADS)]
-    pub threads: usize,
-    #[arg(long, value_enum, default_value_t = Scrim::Never)]
-    pub scrim: Scrim,
-    /// Панель, на которой лежит зона иконок: имя из раскладки или `auto`.
-    ///
-    /// Рядом с `--scrim`, а не в `Render`: зона — предмет приёмки (§10.1), а
-    /// не геометрии растра. Значение НЕ разбирает clap: проверять имя по
-    /// раскладке всё равно пришлось бы нам, а `value_parser` переписал бы
-    /// rc 3 в usage-ошибку rc 2 (решение 102).
-    #[arg(long)]
-    pub icon_zone: Option<String>,
     #[arg(long)]
     pub preview: Option<PathBuf>,
     #[arg(long, default_value_t = DEFAULT_PREVIEW_PX_PER_MM)]
@@ -217,37 +188,6 @@ pub fn anchor_of(focus: Option<(f64, f64)>, gravity: Option<&str>) -> Result<Anc
         Some("golden") => Anchor::Focus(GOLDEN, GOLDEN),
         Some(other) => return Err(bad("--gravity", other, "unknown --gravity")),
     })
-}
-
-/// `--icon-zone ПАНЕЛЬ|auto` (R140, спека §6): `auto` — левая по канвасу
-/// панель, всё остальное — точное имя из раскладки.
-///
-/// Неизвестное имя обязано упасть, а не откатиться в `auto`: весь смысл флага
-/// в том, что вердикт «зона легальна» считался не по тому экрану. Молчаливый
-/// откат воспроизвёл бы ровно эту ошибку и добавил бы к ней обманутое ожидание
-/// пользователя. Поэтому rc 3 (§8 — ошибки разбора argv, а не опечатка) со
-/// списком панелей, которые xrandr действительно отдал.
-pub fn icon_zone_of(layout: &Layout, value: Option<&str>) -> Result<Option<String>, Error> {
-    let Some(text) = value else {
-        return Ok(None);
-    };
-    let name = text.trim();
-    if name == "auto" {
-        return Ok(None);
-    }
-    if name.is_empty() {
-        return Err(bad("--icon-zone", text, "expected a panel name or `auto`"));
-    }
-    if zone_host(layout, Some(name)).is_some() {
-        return Ok(Some(name.to_string()));
-    }
-    let mut names: Vec<&str> = layout.monitors.iter().map(|m| m.name.as_str()).collect();
-    names.sort_unstable();
-    Err(bad(
-        "--icon-zone",
-        text,
-        &format!("no such panel on this desk; available: {}", names.join(", ")),
-    ))
 }
 
 /// Числовой флаг обязан быть конечным, а масштабу листа ещё и строго
@@ -331,8 +271,8 @@ fn io_err(e: std::fmt::Error) -> Error {
     Error::Io(std::io::Error::other(e))
 }
 
-/// Таблица в stdout: имена мониторов, прямоугольники холста и источника, мм и
-/// вердикт достройки (спека §7 — подписей на листе нет, всё здесь).
+/// Таблица в stdout: имена мониторов, прямоугольники холста и источника и мм
+/// (спека §7 — подписей на листе нет, всё здесь).
 pub fn print_table(rep: &Report, out: &mut impl std::io::Write) -> Result<(), Error> {
     use std::fmt::Write as _;
     let mut line = String::new();
@@ -342,51 +282,15 @@ pub fn print_table(rep: &Report, out: &mut impl std::io::Write) -> Result<(), Er
         rep.canvas.0, rep.canvas.1, rep.desk.width_mm, rep.desk.height_mm
     ).map_err(io_err)?;
     for fit in &rep.fits {
-        let fill = if fit.fill.missing.is_empty() {
-            "none".to_string()
-        } else {
-            let sides = fit
-                .fill
-                .missing
-                .iter()
-                .map(|(s, v)| format!("{s} {:.1} mm", v))
-                .collect::<Vec<_>>()
-                .join(" ");
-            format!("{} {sides}", fit.fill.kind)
-        };
         writeln!(
             &mut line,
-            "{:<8} canvas {}x{} at {},{}   src {:.1},{:.1} {:.1}x{:.1}   fill {fill}",
+            "{:<8} canvas {}x{} at {},{}   src {:.1},{:.1} {:.1}x{:.1}",
             fit.name, fit.dst.w, fit.dst.h, fit.dst.x, fit.dst.y, fit.src.x, fit.src.y, fit.src.w,
             fit.src.h
         ).map_err(io_err)?;
     }
-    // «not measured» и `null` в `--json` — один вердикт из одной функции
-    // (решение 107): у пустой зоны `min_cr` = +inf, и печатать его числом
-    // значит сделать вид, что замер был.
-    let min_cr = match measured_min_cr(&rep.conflict) {
-        Some(v) => format!("{v:.2}"),
-        None => "not measured".to_string(),
-    };
-    writeln!(
-        &mut line,
-        "quality  icon_zone {}x{} on {}  conflict {:.2}%  min CR {min_cr}  scrim {}",
-        rep.zone.w,
-        rep.zone.h,
-        rep.zone_host,
-        rep.conflict.pct(),
-        rep.scrim
-    ).map_err(io_err)?;
     writeln!(&mut line, "out      {}", rep.out.display()).map_err(io_err)?;
     out.write_all(line.as_bytes()).map_err(Error::Io)
-}
-
-/// Худший контраст зоны иконок ИЛИ «замер не проводился». Пустая зона даёт в
-/// `Conflict::min_cr` нейтраль сравнения `+inf` — это артефакт свёртки min, а
-/// не результат измерения, и оба вывода (`--json` и таблица) обязаны
-/// сказать «не измерялось» одними словами (решение 107).
-fn measured_min_cr(conflict: &Conflict) -> Option<f64> {
-    (conflict.pixels > 0).then_some(conflict.min_cr)
 }
 
 #[derive(Serialize)]
@@ -445,13 +349,6 @@ fn desk_panels(desk: &Desk) -> Vec<JPanelMM> {
 }
 
 #[derive(Serialize)]
-struct JFill {
-    kind: String,
-    gap_mm: f64,
-    missing: Vec<(String, f64)>,
-}
-
-#[derive(Serialize)]
 struct JPanel {
     name: String,
     dst: JRect,
@@ -461,19 +358,8 @@ struct JPanel {
     /// дал бы `NaN`, который serde_json пишет как `null` сам (1.0.154,
     /// src/ser.rs:169-175). Guard нужен не ради отказа сериализации, а ради
     /// неразличимого иначе случая: `dst.w == 0` при ненулевом `panel_mm` без
-    /// него дал бы честное на вид `0.0` (решение 104). Тот же мотив, что у
-    /// `min_cr: Option` в Task 13.
+    /// него дал бы честное на вид `0.0` (решение 104).
     px_per_mm: (Option<f64>, Option<f64>),
-    fill: JFill,
-}
-
-#[derive(Serialize)]
-struct JQuality {
-    pixels: u64,
-    conflicts: u64,
-    pct: f64,
-    min_cr: Option<f64>,
-    scrim: String,
 }
 
 #[derive(Serialize)]
@@ -482,12 +368,6 @@ struct JReport {
     /// (решение 4).
     canvas: JSize,
     desk: JDesk,
-    zone: JRect,
-    /// Панель, для которой посчитана `zone`: редактор по этому полю решает,
-    /// какой экран показывать в превью зоны, и не имеет права угадывать его
-    /// по координатам (R140).
-    zone_host: String,
-    quality: JQuality,
     panels: Vec<JPanel>,
     out: String,
 }
@@ -515,11 +395,6 @@ fn panel(f: &PanelFit) -> JPanel {
         src: JRectF { x: f.src.x, y: f.src.y, w: f.src.w, h: f.src.h },
         desk_mm: f.panel_mm,
         px_per_mm: (density(f.dst.w, f.panel_mm.0), density(f.dst.h, f.panel_mm.1)),
-        fill: JFill {
-            kind: f.fill.kind.to_string(),
-            gap_mm: f.fill.gap_mm,
-            missing: f.fill.missing.iter().map(|(s, v)| (s.to_string(), *v)).collect(),
-        },
     }
 }
 
@@ -533,17 +408,6 @@ pub fn print_json(rep: &Report, out: &mut impl std::io::Write) -> Result<(), Err
             width_mm: desk.width_mm,
             height_mm: desk.height_mm,
             panels: desk_panels(desk),
-        },
-        zone: rect(rep.zone),
-        zone_host: rep.zone_host.clone(),
-        quality: JQuality {
-            pixels: rep.conflict.pixels,
-            conflicts: rep.conflict.conflicts,
-            pct: rep.conflict.pct(),
-            // Пустая зона — «не измерялось», а не число: тот же вердикт, что
-            // печатает таблица (решение 107).
-            min_cr: measured_min_cr(&rep.conflict),
-            scrim: rep.scrim.to_string(),
         },
         panels: rep.fits.iter().map(panel).collect(),
         out: rep.out.display().to_string(),
@@ -647,8 +511,6 @@ mod tests {
 
     use super::*;
     use crate::desk::Desk;
-    use crate::fit::{FillKind, FillSpec, Side};
-    use crate::quality::Conflict;
 
     fn rc(text: &str) -> i32 {
         parse_bezels("--bezels", text).err().map(|e| e.rc()).unwrap_or(0)
@@ -728,9 +590,9 @@ mod tests {
 
     #[test]
     fn check_number_guards_nan_and_zero_scale() {
-        assert_eq!(check_number("threshold-mm", f64::NAN, false).err().unwrap().rc(), 3);
-        assert_eq!(check_number("threshold-mm", f64::INFINITY, false).err().unwrap().rc(), 3);
-        check_number("threshold-mm", 0.0, false).expect("нулевой порог легален");
+        assert_eq!(check_number("allow-upscale", f64::NAN, false).err().unwrap().rc(), 3);
+        assert_eq!(check_number("allow-upscale", f64::INFINITY, false).err().unwrap().rc(), 3);
+        check_number("allow-upscale", 0.0, false).expect("нулевой потолок легален");
         assert_eq!(check_number("preview-px-per-mm", 0.0, true).err().unwrap().rc(), 3);
         assert_eq!(check_number("preview-px-per-mm", -1.0, true).err().unwrap().rc(), 3);
         check_number("preview-px-per-mm", 4.0, true).expect("дефолт легален");
@@ -741,22 +603,8 @@ mod tests {
         );
     }
 
-    /// Имена в отчёте — один источник с флагом (решение 1): `--scrim auto`
-    /// и `scrim: "auto"` в `--json` не могут разойтись.
-    #[test]
-    fn report_words_are_lowercase_and_stable() {
-        assert_eq!(FillKind::Crossfade.to_string(), "crossfade");
-        assert_eq!(FillKind::None.to_string(), "none");
-        assert_eq!(Side::Left.to_string(), "left");
-        assert_eq!(Scrim::Never.to_string(), "never");
-        assert_eq!(Scrim::Force.to_string(), "force");
-        assert_eq!(clap::ValueEnum::to_possible_value(&Fill::Patches).unwrap().get_name(), "patches");
-        assert_eq!(clap::ValueEnum::to_possible_value(&Scrim::Auto).unwrap().get_name(), "auto");
-    }
-
-    /// Отчёт, у которого панель не получила ни пикселя, а зона иконок —
-    /// ни измеряемого пикселя. Единственный экземпляр для двух проверок:
-    /// `--json` и таблица обязаны расходиться только вместе.
+    /// Отчёт, у которого панель не получила ни пикселя. Единственный
+    /// экземпляр: `--json` и таблица обязаны расходиться только вместе.
     fn degenerate_report() -> Report {
         Report {
             canvas: (0, 0),
@@ -775,17 +623,7 @@ mod tests {
                 // NaN `null` и без guard'а, и assertion на `null` стал бы
                 // пустой проверкой.
                 panel_mm: (270.0, 340.0),
-                fill: FillSpec {
-                    present: crate::geom::RectF64::new(0.0, 0.0, 0.0, 0.0),
-                    missing: vec![],
-                    gap_mm: 0.0,
-                    kind: FillKind::None,
-                },
             }],
-            zone: RectPx { x: 0, y: 0, w: 0, h: 0 },
-            zone_host: "ZERO".to_string(),
-            conflict: Conflict { pixels: 0, conflicts: 0, min_cr: f64::INFINITY },
-            scrim: Scrim::Never,
             out: PathBuf::from("none.png"),
         }
     }
@@ -804,27 +642,36 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&text).expect("читается обратно");
         assert_eq!(v["panels"][0]["px_per_mm"][0], serde_json::Value::Null);
         assert_eq!(v["panels"][0]["px_per_mm"][1], serde_json::Value::Null);
-        assert_eq!(v["quality"]["min_cr"], serde_json::Value::Null);
-        assert_eq!(v["quality"]["pct"], 0.0, "пустая зона даёт 0 %, а не NaN");
         assert_eq!(v["canvas"]["w"], 0, "канвас — объект (решение 4)");
     }
 
-    /// Решение 107: «не измерено» в таблице и `null` в JSON — один вердикт,
-    /// а не два независимо отформатированных числа. До фикса таблица
-    /// печатала `min CR inf`, выдавая арифметический артефакт пустой зоны за
-    /// результат замера.
+    /// Дорисовка поля и приёмка читаемости вырезаны из продукта (R156), и
+    /// форма вывода — это то, что осталось: геометрия и путь записи. Тест
+    /// держит структуру, потому что `main` печатает ровно эти два вывода, а
+    /// редактор читает `--json`.
     #[test]
-    fn table_and_json_agree_that_an_empty_zone_is_not_measured() {
+    fn the_report_is_geometry_and_the_output_path() {
         let rep = degenerate_report();
         let mut json: Vec<u8> = Vec::new();
         print_json(&rep, &mut json).expect("json");
         let text = String::from_utf8(json).expect("utf-8");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("читается обратно");
-        assert!(v["quality"]["min_cr"].is_null(), "в JSON пустая зона — null");
+        let v: serde_json::Value = serde_json::from_str(&text).expect("читается");
+        let doc = v.as_object().expect("объект верхнего уровня");
+        for gone in ["zone", "zone_host", "quality"] {
+            assert!(!doc.contains_key(gone), "поля `{gone}` в отчёте нет: {text}");
+        }
+        for kept in ["canvas", "desk", "panels", "out"] {
+            assert!(doc.contains_key(kept), "геометрия `{kept}` осталась: {text}");
+        }
+        let p0 = &v["panels"][0];
+        let panel_doc = p0.as_object().expect("панель");
+        for gone in ["fill", "present", "missing", "gap_mm"] {
+            assert!(!panel_doc.contains_key(gone), "вердикта достройки `{gone}` нет: {p0}");
+        }
         let mut table: Vec<u8> = Vec::new();
         print_table(&rep, &mut table).expect("таблица");
         let got = String::from_utf8(table).expect("utf-8");
-        assert!(got.contains("min CR not measured"), "таблица обязана сказать то же: {got}");
-        assert!(!got.contains("inf"), "в таблице нет арифметического артефакта: {got}");
+        assert_eq!(got.lines().count(), 3, "canvas, панель, out: {got}");
+        assert!(got.contains("out      none.png"), "путь записи: {got}");
     }
 }

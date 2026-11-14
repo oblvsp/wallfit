@@ -5,7 +5,7 @@
 <title>wallfit: стойка столов</title>
 <style>
   :root { --bg:#14161a; --fg:#d8dce3; --dim:#8b93a1; --ok:#4ec27f; --cut:#3fa7ff; --ext:#ff6b57;
-          --line:#2b2f37; --warn:#ffc555; }
+          --line:#2b2f37; }
   * { box-sizing:border-box; }
   body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg);
          color:var(--fg); font:13px/1.45 system-ui,sans-serif; }
@@ -44,7 +44,6 @@
   td.v { text-align:right; white-space:nowrap; }
   .bad { color:var(--ext); font-weight:600; }
   .good { color:var(--ok); }
-  .warn { color:var(--warn); }
   textarea { width:100%; height:118px; background:#101318; color:#c3cad6; border:1px solid var(--line);
              border-radius:4px; font:11px/1.4 ui-monospace,monospace; resize:vertical; }
   #drop { position:absolute; inset:0; display:none; place-items:center; background:#000a;
@@ -72,10 +71,6 @@
       </div>
       <div class="row"><span class="k">мм на пиксель источника</span>
         <input type="number" id="mpp" step="0.0001" oninput="onMpp(this.value)"></div>
-      <div class="row"><span class="k">порог crossfade, мм</span>
-        <input type="number" id="thr" value="25" step="1" oninput="onThr(this.value)"></div>
-      <div class="row"><span class="k">seed</span><input type="number" id="seed" value="0" style="width:56px">
-        <span class="k">threads</span><input type="number" id="threads" value="6" style="width:56px"></div>
     </section>
 
     <section>
@@ -92,17 +87,9 @@
       <h2>слои</h2>
       <div class="row">
         <button id="tCut" class="on" onclick="tog('cut')">обрезать</button>
-        <button id="tExt" class="on" onclick="tog('ext')">достроить</button>
-        <button id="tZone" class="on" onclick="tog('zone')">зона иконок</button>
+        <button id="tOut" class="on" onclick="tog('outside')">вне кадра</button>
         <button id="tLab" class="on" onclick="tog('labels')">подписи</button>
       </div>
-    </section>
-
-    <section>
-      <h2>зона иконок</h2>
-      <div class="row"><span class="k">монитор</span><select id="zoneOn" onchange="onZone(this.value)"></select>
-        <span class="k">левый = --icon-zone auto</span></div>
-      <div class="row"><span class="k" id="zoneInfo">выключено</span></div>
     </section>
 
     <section>
@@ -147,15 +134,14 @@ const S = {
   layout: LIVE,
   img: null,                 // {w,h,url,name}
   view: { mmPerPx: 0.2636, xPx: 0, yPx: 0 },
-  thresholdMm: 25,
-  show: { cut:true, ext:true, zone:true, labels:true },
-  zoneOn: null,              // монитор-хозяин иконок; null = левый, как считает CLI
+  show: { cut: true, outside: true, labels: true },
   snapMark: [],              // при какие края прилип кадр при последней тяге
 };
 
 /* ------------------------------------------------------- чистая геометрия
-   Повторяет `fit::panel_fits` (src/fit.rs:352) и `layout::icon_zone_rect`
-   (src/layout.rs:283) без изменения формул; сверяется с живым CLI в selftest. */
+   Повторяет `fit::panel_fits` (src/fit.rs:352) без изменения формул; сверяется
+   с живым CLI в selftest. Продукт достраивать поле больше не умеет, поэтому
+   здесь остаётся только окно источника и вопрос «накрыта ли панель». */
 const desk = () => S.layout.desk;
 const panels = () => desk().panels;
 const worstPxPerMm = L => Math.max(...L.monitors.flatMap(m => m.px_per_mm.filter(Number.isFinite)));
@@ -185,43 +171,16 @@ function missing(rect, img, mmPerPx) {
   const B = (rect.y + rect.h - img.h) * mmPerPx; if (B > tol) out.push(["bottom", B]);
   return out;
 }
-function fillKind(miss, presentEmpty, threshold) {
-  if (miss.length === 0) return "None";
-  if (presentEmpty) return "Patches";
-  return Math.max(...miss.map(m => m[1])) <= threshold ? "Crossfade" : "Patches";
-}
+/* Панель накрыта, если окно источника целиком лежит в кадре с тем же допуском
+   в полпикселя, что и `fit::desk_fit`: некрытая панель — это отказ rc 8, а не
+   полоса, которую CLI «достроит». */
 function panelPlan(v, img) {
   return panels().map(p => {
     const s = srcRect(v, p);
-    const present = intersect(s, { x:0, y:0, w:img.w, h:img.h });
     const miss = missing(s, img, v.mmPerPx);
-    return { name: p.name, src: s, present, missing: miss,
-             kind: fillKind(miss, area(present) === 0, S.thresholdMm),
+    return { name: p.name, src: s, missing: miss, covered: miss.length === 0,
              mm: p.mm_rect, canvas: p.canvas };
   });
-}
-/* Зона иконок: по умолчанию левый монитор целиком по ширине и 42 % ВЫСОТЫ ХОЛСТА
-   (не панели) — ровно как `layout::icon_zone_rect` (src/layout.rs:283). Выбор
-   монитора здесь существует потому, что у живого стола иконки живут на DP-2;
-   с R140 то же самое умеет и CLI (`--icon-zone`), и экспорт передаёт хост
-   прямо в команду, чтобы превью и вердикт rc 9 считались одним экраном. */
-function iconZoneMm(L = S.layout, on = S.zoneOn) {
-  const leftmost = L.monitors.reduce((a, m) => ((m.x < a.x || (m.x === a.x && m.y < a.y)) ? m : a));
-  const host = (on ? L.monitors.find(m => m.name === on) : null) || leftmost;
-  const h = Math.max(1, Math.min(host.h, Math.trunc(L.canvas.h * 0.42)));
-  const p = L.desk.panels.find(q => q.name === host.name);
-  if (!p) return null;
-  const ppm = L.monitors.find(m => m.name === host.name).px_per_mm;
-  return { x: p.mm_rect[0] + (host.x - p.canvas.x) / ppm[0],
-           y: p.mm_rect[1] + (host.y - p.canvas.y) / ppm[1],
-           w: host.w / ppm[0], h: h / ppm[1], px: { w: host.w, h }, host: host.name };
-}
-/* Та же зона в пикселях кадра — в этом пространстве живёт окно источника. */
-function zonePxRect(v, d = desk()) {
-  const z = iconZoneMm(); if (!z) return null;
-  const inv = 1 / v.mmPerPx;
-  return { x: v.xPx + (z.x - d.left_mm) * inv, y: v.yPx + (z.y - d.top_mm) * inv,
-           w: z.w * inv, h: z.h * inv };
 }
 
 /* ------------------------------------------------------------- прилипание
@@ -268,12 +227,10 @@ function summary(v, img) {
   const deskRect = { x: v.xPx, y: v.yPx, w: d.width_mm / v.mmPerPx, h: d.height_mm / v.mmPerPx };
   const shown = intersect(photo, deskRect);
   const deskPx = area(deskRect), shownPx = area(shown);
-  const extPx = plan.reduce((a, p) => a + (area(p.src) - area(p.present)), 0);
   const cutPx = area(photo) - shownPx;
-  const zPx = zonePxRect(v);
-  return { plan, deskRect, photo, zPx,
+  return { plan, deskRect, photo,
     upscale: upscale(v),
-    extShare: deskPx ? extPx / deskPx : 0,
+    outsideShare: deskPx ? (deskPx - shownPx) / deskPx : 0,
     cutShare: area(photo) ? cutPx / area(photo) : 0,
     sides: (() => { const m = {}; for (const p of plan) for (const [s, mm] of p.missing)
       m[s] = Math.max(m[s] || 0, mm); return m; })(),
@@ -288,8 +245,9 @@ const X = mm => world.ox + mm * world.k, Y = mm => world.oy + mm * world.k;
 
 /* Непрозрачная маска `rects минус holes`. Цвет задаётся здесь, а вот СИЛА
    наложения — на совести вызывающего (globalAlpha): два полупрозрачных слоя
-   подряд дали бы в пересечении двойное затемнение, и «красный» участок зоны
-   выглядел бы темнее красного зазора. */
+   подряд дали бы в пересечении двойное затемнение, и «красный» участок выглядел
+   бы темнее красного зазора. `color` — строка или функция от контекста маски:
+   так в маску попадает узор, который создан тем же контекстом. */
 function mask(color, rects, hole) {
   const o = document.createElement("canvas");
   o.width = cv.width; o.height = cv.height;
@@ -298,7 +256,7 @@ function mask(color, rects, hole) {
   // transform на HiDPI маска съеживается в 1/dpr угла и подсвечивает не то.
   const dpr = devicePixelRatio || 1;
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
-  c.fillStyle = color;
+  c.fillStyle = typeof color === "function" ? color(c) : color;
   for (const r of rects) c.fillRect(X(r.x), Y(r.y), r.w * world.k, r.h * world.k);
   c.globalCompositeOperation = "destination-out";
   // Вырезать можно только НЕПРОЗРАЧНЫМ: с полупрозрачным цветом destination-out
@@ -307,6 +265,18 @@ function mask(color, rects, hole) {
   c.fillStyle = "#000";
   for (const r of hole) c.fillRect(X(r.x), Y(r.y), r.w * world.k, r.h * world.k);
   return o;
+}
+
+/* Штриховка «сюда нельзя»: сплошной красный читался бы как «здесь достроят»,
+   а полосатый замаранный участок — как запрет, ровно то, что теперь означает
+   стол вне кадра (fit отвечает на него rc 8, а не картинкой). */
+function hatch(c) {
+  const tile = document.createElement("canvas");
+  tile.width = tile.height = 12;
+  const t = tile.getContext("2d");
+  t.strokeStyle = "#ff3b30"; t.lineWidth = 4;
+  t.beginPath(); t.moveTo(-4, 8); t.lineTo(8, -4); t.moveTo(4, 16); t.lineTo(16, 4); t.stroke();
+  return c.createPattern(tile, "repeat");
 }
 
 function draw() {
@@ -329,16 +299,15 @@ function draw() {
   /* Всё ниже в АБСОЛЮТНЫХ миллиметрах: `mm_rect` из probe --json уже несёт
      desk.left_mm, а X()/Y() сами смещают стойку, поэтому второй раз
      отнимать left_mm нельзя. Окно источника (p.src) — это пиксели кадра, и
-     для картинки оно непригодно: зоны рисуются по p.mm. */
+     для картинки оно непригодно: прямоугольники рисуются по p.mm. */
   const photo = photoRect(v);
   const mmR = sum.plan.map(p => ({ x: p.mm[0], y: p.mm[1], w: p.mm[2], h: p.mm[3] }));
   g.imageSmoothingQuality = "high";
   g.drawImage(S.el, X(photo.x), Y(photo.y), photo.w * k, photo.h * k);
 
-  const z = iconZoneMm();
-  if (S.show.ext) {
-    g.globalAlpha = .42;
-    g.drawImage(mask("#ff6b57", mmR, [photo]), 0, 0, W, H);
+  if (S.show.outside) {
+    g.globalAlpha = .55;
+    g.drawImage(mask(c => hatch(c), mmR, [photo]), 0, 0, W, H);
     g.globalAlpha = 1;
   }
   if (S.show.cut) { g.globalAlpha = .30; g.drawImage(mask("#3fa7ff", [photo], mmR), 0, 0, W, H); g.globalAlpha = 1; }
@@ -347,7 +316,7 @@ function draw() {
   g.setLineDash([5, 4]); g.strokeStyle = "#8b93a1"; g.lineWidth = 1;
   g.strokeRect(X(d.left_mm), Y(d.top_mm), d.width_mm * k, d.height_mm * k); g.setLineDash([]);
   for (const [i, p] of sum.plan.entries()) {
-    g.strokeStyle = p.kind === "None" ? "#4ec27f" : p.kind === "Crossfade" ? "#ffc555" : "#ff6b57";
+    g.strokeStyle = p.covered ? "#4ec27f" : "#ff6b57";
     g.lineWidth = 2;
     g.strokeRect(X(mmR[i].x), Y(mmR[i].y), mmR[i].w * k, mmR[i].h * k);
   }
@@ -359,11 +328,6 @@ function draw() {
     g.globalAlpha = .55;
     g.drawImage(mask("#000000", [{ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }], mmR), 0, 0, W, H);
     g.globalAlpha = 1;
-  }
-  if (S.show.zone && z) {
-    g.fillStyle = "rgba(255,255,255,.10)"; g.strokeStyle = "#ffc555"; g.setLineDash([3, 3]);
-    g.fillRect(X(z.x), Y(z.y), z.w * k, z.h * k);
-    g.strokeRect(X(z.x), Y(z.y), z.w * k, z.h * k); g.setLineDash([]);
   }
   // Метки прилипания: линия ровно по краю монитора, к которому встал кадр.
   for (const m of S.snapMark) {
@@ -377,90 +341,88 @@ function draw() {
     for (const [i, p] of sum.plan.entries()) {
       const px = X(mmR[i].x) + 6, py = Y(mmR[i].y) + 14;
       g.fillText(`${p.name} ${p.canvas.w}x${p.canvas.h} px  ${p.mm[2].toFixed(0)}x${p.mm[3].toFixed(0)} мм`, px, py);
-      g.fillText(`fill ${p.kind}${p.missing.length ? "  " + p.missing.map(m => m[0] + " " + m[1].toFixed(0) + " мм").join(", ") : ""}`, px, py + 13);
+      g.fillText(p.covered ? "накрыта"
+        : "вне кадра: " + p.missing.map(m => `${m[0]} ${m[1].toFixed(0)} мм`).join(", "), px, py + 13);
     }
   }
   renderRead(sum);
 }
 
 function renderRead(sum) {
-  const bad = sum.upscale > 1.0001, z = iconZoneMm();
+  const bad = sum.upscale > 1.0001, uncovered = sum.plan.filter(p => !p.covered);
   const rows = [
     ["апскейл", `<span class="${bad ? "bad" : "good"}">${sum.upscale.toFixed(3)}</span>` +
       (bad ? " <span class=bad>rc 8</span>" : "")],
     ["источник под этот масштаб", `${sum.stamp[0]}x${sum.stamp[1]} px`],
-    ["достроить", `<span class="${sum.extShare > .05 ? "warn" : "good"}">${(sum.extShare * 100).toFixed(1)} % стола</span>`],
+    ["вне кадра", `<span class="${sum.outsideShare > 0 ? "bad" : "good"}">` +
+      `${(sum.outsideShare * 100).toFixed(1)} % стола</span>`],
     ["обрезать", `${(sum.cutShare * 100).toFixed(1)} % кадра`],
-    ["зона иконок", z ? `${z.host} ${z.w.toFixed(0)}×${z.h.toFixed(0)} мм = ` +
-      `${z.px.w}×${z.px.h} px` : "нет"],
     ["пропущено по сторонам", Object.keys(sum.sides).length
       ? Object.entries(sum.sides).map(([s, mm]) => `${s} ${mm.toFixed(0)} мм`).join(" · ") : "нет"],
+    ["вердикт", uncovered.length
+      ? `<span class=bad>rc 8 — ${uncovered.map(p => p.name).join(", ")}</span>`
+      : '<span class=good>стол накрывается кадром</span>'],
     ["кадр", `${S.img.w}x${S.img.h} px  ${S.img.name}`],
   ];
   document.getElementById("read").innerHTML =
     rows.map(r => `<tr><td class=k>${r[0]}</td><td class=v>${r[1]}</td></tr>`).join("");
   document.getElementById("panels").innerHTML = sum.plan.map(p =>
-    `<tr><td class=k>${p.name}</td><td class=v>${p.kind} ${p.missing.length ? "· " +
+    `<tr><td class=k>${p.name}</td><td class=v>${p.covered ? "накрыта" : "вне кадра"} ${p.missing.length ? "· " +
       p.missing.map(m => `${m[0]} ${m[1].toFixed(1)}`).join(", ") : ""}</td></tr>`).join("");
   renderExport(sum);
 }
 
-/* Оценка вырезки и полос достройки. Одно округление на всё: ширина =
-   left + crop + right ровно, потому что правая и нижняя полосы — остаток до
-   штампа, а не независимый расчёт. Это только комментарий к рецепту и поля
-   JSON: настоящие полосы считает fit по своему `--mm-per-px`, и вердикт
-   сверяют по его `--json`, а не по этим числам. */
+/* Вырезка — то, что fit возьмёт из кадра при выбранном масштабе. Одно
+   округление на всё: ширина = left + crop + remainder ровно. Это только
+   комментарий к рецепту и поле JSON: настоящую вырезку считает fit по своему
+   `--mm-per-px`, и вердикт сверяют по его `--json`, а не по этим числам. */
 function splitPx(v, img) {
   const [sw, sh] = stampSize(v), R = Math.round;
   const crop = intersect({ x: 0, y: 0, w: img.w, h: img.h }, { x: v.xPx, y: v.yPx, w: sw, h: sh });
-  const c = { x: R(crop.x), y: R(crop.y), w: R(crop.w), h: R(crop.h) };
-  const band = { left: Math.max(0, -R(v.xPx)), top: Math.max(0, -R(v.yPx)) };
-  band.right = Math.max(0, sw - c.w - band.left);
-  band.bottom = Math.max(0, sh - c.h - band.top);
-  return { sw, sh, c, band };
+  return { sw, sh, c: { x: R(crop.x), y: R(crop.y), w: R(crop.w), h: R(crop.h) } };
 }
 
 function renderExport(sum) {
   const v = S.view, img = S.img, p = splitPx(v, img);
-  const { sw, sh, c, band } = p;
-  const z = iconZoneMm();
-  const thr = S.thresholdMm, sd = document.getElementById("seed").value, th = document.getElementById("threads").value;
+  const { sw, sh, c } = p;
   // Числа печатаются округлённо, но все соотношения считаются уже по
   // округлённым: иначе напечатанный `--shift` и окно, которое видит пользователь,
   // разошлись бы на долю пикселя, и самопроверка меряла бы не тот текст.
   const mpp = +v.mmPerPx.toFixed(6);
   const mm = x => { const r = Math.round(x * 1000) / 1000; return (r === 0 ? 0 : r).toFixed(3); };
   const shift = `${mm(v.xPx * mpp)},${mm(v.yPx * mpp)}`;
-  const zf = z ? ` --icon-zone ${z.host}` : "";
+  const uncovered = sum.plan.filter(q => !q.covered);
   const lines = [
     `# кадр ${img.w}x${img.h} px, mm_per_px = ${mpp}, апскейл ${sum.upscale.toFixed(3)}`,
-    `# штамп ${sw}x${sh} px = весь стол при этом масштабе; вырезка ${c.w}x${c.h}+${c.x}+${c.y},`,
-    `# полосы left ${band.left} right ${band.right} top ${band.top} bottom ${band.bottom} px`,
+    `# вырезка ${c.w}x${c.h}+${c.x}+${c.y} px из окна стола ${sw}x${sh} px при этом масштабе`,
     `# стол ${desk().width_mm}x${desk().height_mm} мм: если живая раскладка CLI другая,`,
     `# напечатанный масштаб уже не означает тот же кадр`,
   ];
   if (c.w < 1 || c.h < 1) {
     lines.push("# кадра не хватает даже на один пиксель стола — сдвиньте кадр заново");
   } else {
+    if (uncovered.length)
+      lines.push(
+        `# вне кадра: ${uncovered.map(q => `${q.name} (${q.missing.map(m => `${m[0]} ${m[1].toFixed(1)} мм`).join(", ")})`).join(", ")} —`,
+        `# на этом масштабе кадр не накрывает весь стол, и fit откажет rc 8. Двигайте кадр`,
+        `# или поднимайте --mm-per-px: больший масштаб режет из кадра меньшее окно.`);
     lines.push(
       `# 1) рендер. Масштаб и положение окна уходят в CLI как есть (--mm-per-px,`,
-      `#    --focus 0,0 и --shift), поэтому полосы достраивает сам fit: слово,`,
-      `#    которое он напечатает в вердикте (crossfade или патчи), и есть сделанная`,
-      `#    работа. Отдельные кроп, синтез и сборка штампа из рецепта убраны — они`,
-      `#    обещали одно, а считали другое.`,
+      `#    --focus 0,0 и --shift): fit берёт из кадра ровно это окно и кропает его`,
+      `#    по панелям. Достройки поля в рецепте нет: если кадра не хватает на стол,`,
+      `#    CLI отказывает, а не дорисовывает пиксели.`,
       `wallfit fit -i "${img.name}" -o wallpaper.png --mm-per-px ${mpp} --focus 0,0` +
-      ` --shift ${shift} --threshold-mm ${thr} --scrim auto${zf} --seed ${sd} --threads ${th}`);
+      ` --shift ${shift}`);
   }
   document.getElementById("cmd").value = lines.join("\n");
   document.getElementById("json").value = JSON.stringify({
     image: { w: img.w, h: img.h, name: img.name },
     mm_per_px: mpp, x_px: Math.round(v.xPx), y_px: Math.round(v.yPx),
-    threshold_mm: thr, upscale: +sum.upscale.toFixed(4),
-    synthesized_share: +sum.extShare.toFixed(4), cropped_share: +sum.cutShare.toFixed(4),
-    icon_zone: z ? { host: z.host, mm: [+z.x.toFixed(2), +z.y.toFixed(2), +z.w.toFixed(2), +z.h.toFixed(2)],
-      px: z.px } : null,
-    stamp_px: [sw, sh], crop_px: [c.w, c.h, c.x, c.y], bands_px: band,
-    panels: sum.plan.map(q => ({ name: q.name, kind: q.kind, src: q.src, missing: q.missing })),
+    upscale: +sum.upscale.toFixed(4),
+    outside_share: +sum.outsideShare.toFixed(4), cropped_share: +sum.cutShare.toFixed(4),
+    stamp_px: [sw, sh], crop_px: [c.w, c.h, c.x, c.y],
+    covered: uncovered.length === 0,
+    panels: sum.plan.map(q => ({ name: q.name, covered: q.covered, src: q.src, missing: q.missing })),
   }, null, 1);
 }
 
@@ -476,7 +438,7 @@ function onFile(f) {
 }
 function useLayout(o, name) {
   if (!o.desk || !o.desk.panels || !o.monitors) throw new Error("не probe --json: нет desk.panels");
-  S.layout = o; S.zoneOn = null; syncZone();
+  S.layout = o;
   document.getElementById("src").textContent = "раскладка: " + name; draw();
 }
 function preset(k) {
@@ -486,7 +448,7 @@ function preset(k) {
   // xPx — это координата КАДРА, попадающая в левый верхний угол стола. При
   // cover окно кадра меньше кадра, поэтому центрировать надо кадр вокруг окна:
   // (img - deskPx)/2, а не наоборот, иначе окно уезжает за край и рождает
-  // фантомную достройку там, где ничего не недостаёт.
+  // фантомный rc 8 там, где ничего не недостаёт.
   v.xPx = (S.img.w - d.width_mm / v.mmPerPx) / 2;
   v.yPx = (S.img.h - d.height_mm / v.mmPerPx) / 2;
   S.snapMark = [];
@@ -506,23 +468,10 @@ function syncInputs() {
 // они уезжают сами, поэтому метки снимаем, а не пересчитываем.
 const onZoom = x => { S.view.mmPerPx = +x; S.snapMark = []; syncInputs(); draw(); };
 const onMpp = x => { if (Number.isFinite(+x) && +x > 0) { S.view.mmPerPx = +x; S.snapMark = []; syncInputs(); draw(); } };
-const onThr = x => { S.thresholdMm = +x || 0; draw(); };
+const LAYER_BTN = { cut: "tCut", outside: "tOut", labels: "tLab" };
 function tog(k) { S.show[k] = !S.show[k];
-  document.getElementById("t" + k[0].toUpperCase() + k.slice(1).replace("labels", "Lab")).classList.toggle("on", S.show[k]);
+  document.getElementById(LAYER_BTN[k]).classList.toggle("on", S.show[k]);
   draw(); }
-/* Монитор-хозяин иконок. null = левый, то есть ровно то, что считает CLI,
-   поэтому значение по умолчанию и выбор левого монитора дают одну картинку. */
-const leftmostName = (L = S.layout) =>
-  L.monitors.reduce((a, m) => (m.x < a.x || (m.x === a.x && m.y < a.y) ? m : a)).name;
-function syncZone() {
-  const sel = document.getElementById("zoneOn");
-  sel.innerHTML = S.layout.monitors.map(m => `<option>${m.name}</option>`).join("");
-  sel.value = S.zoneOn || leftmostName();
-  const z = iconZoneMm();
-  document.getElementById("zoneInfo").textContent = z
-    ? `${z.px.w}×${z.px.h} px = ${z.w.toFixed(0)}×${z.h.toFixed(0)} мм` : "монитор не найден в раскладке";
-}
-function onZone(n) { S.zoneOn = n === leftmostName() ? null : n; syncZone(); draw(); }
 
 cv.addEventListener("pointerdown", e => {
   cv.setPointerCapture(e.pointerId); cv.classList.add("drag");
@@ -565,7 +514,7 @@ addEventListener("keydown", e => {
 
 /* ------------------------------------------------------------- selftest
    Те же фикстуры, что у Rust-тестов: `tests/fixtures/layout.json` даёт панели
-   (20,0,270,340) и (315,4,598,336), стол 893x340, зона иконок 1024x537 px. */
+   (20,0,270,340) и (315,4,598,336), стол 893x340 мм. */
 function runSelftest() {
   const out = []; let pass = 0, fail = 0;
   const t = (name, got, want) => {
@@ -582,33 +531,20 @@ function runSelftest() {
   t("HDMI-0 src = 1024.4x1289.9", [p0.x.toFixed(1), p0.y.toFixed(1), p0.w.toFixed(1), p0.h.toFixed(1)], ["0.0", "0.0", "1024.4", "1289.9"]);
   t("DP-2 src = 1119.2,15.2 2268.8x1274.8", [p1.x.toFixed(1), p1.y.toFixed(1), p1.w.toFixed(1), p1.h.toFixed(1)], ["1119.2", "15.2", "2268.8", "1274.8"]);
   t("апскейл на 3388x1290 = 1.000", +upscale(v).toFixed(4), 0.9996);
-  t("порог crossfade включительно", fillKind([["right", 25]], false, 25), "Crossfade");
-  t("сверх порога — патчи", fillKind([["right", 25.1]], false, 25), "Patches");
-  t("дыра шире панели — патчи", fillKind([["right", 1]], true, 25), "Patches");
   t("допуск полпикселя", missing({ x: -0.1, y: 0, w: 100, h: 100 }, { w: 1000, h: 1000 }, 0.25).length, 0);
-  t("зона иконок 1024x537 px", iconZoneMm().px, { w: 1024, h: 537 });
-  t("зона в мм", [+iconZoneMm().w.toFixed(1), +iconZoneMm().h.toFixed(1)], [270.0, 142.6]);
-  // Тот же 42 %-от канваса закон, применённый к DP-2: 537 px при 3.214 px/мм.
-  const zd = iconZoneMm(S.layout, "DP-2");
-  t("зона на DP-2: хост", zd.host, "DP-2");
-  t("зона на DP-2: 1920x537 px", zd.px, { w: 1920, h: 537 });
-  t("зона на DP-2: левый верх = панель", [zd.x, zd.y], [315, 4]);
-  t("зона на DP-2: размер в мм", [+zd.w.toFixed(1), +zd.h.toFixed(1)], [598.0, 167.1]);
+  // Накрытие поточно: окно стола целиком внутри кадра — обе панели накрыты.
+  t("накрыты обе панели", panelPlan(v, { w: 3840, h: 2160 }).map(p => p.covered), [true, true]);
   t("cover для 3840x2160", +coverMpp({ w: 3840, h: 2160 }).toFixed(4), 0.2326);
   t("contain для 3840x2160", +containMpp({ w: 3840, h: 2160 }).toFixed(4), 0.1574);
   t("1:1 => 3387x1290", stampSize({ mmPerPx: oneMpp() }), [3387, 1290]);
-  /* Разбивка штампа на вырезку и полосы. right/bottom — остаток до ceil-штампа,
-     поэтому сумма равна sw/sh ровно при любом смещении: эти числа идут в
-     комментарий рецепта и в JSON, и фантомная пиксельная разница в них
-     выглядела бы как расхождение с вердиктом fit. */
+  /* Вырезка = пересечение кадра и окна стола при данном масштабе. Полосы
+   достройки из расчёта убраны вместе с самой достройкой: то, чего в кадре не
+   хватило, больше не склеивается, а означает отказ rc 8. */
   const f = { w: 3840, h: 2160, name: "f" }, at = mpp =>
     ({ mmPerPx: mpp, xPx: (f.w - d.width_mm / mpp) / 2, yPx: (f.h - d.height_mm / mpp) / 2 });
   const gc = splitPx(at(coverMpp(f)), f), gt = splitPx(at(containMpp(f)), f);
-  t("cover: полос достройки нет", [gc.band.left, gc.band.right, gc.band.top, gc.band.bottom], [0, 0, 0, 0]);
-  t("cover: вырезка = штамп", [gc.c.w, gc.c.h], [gc.sw, gc.sh]);
+  t("cover: вырезка = окно стола", [gc.c.w, gc.c.h], [gc.sw, gc.sh]);
   t("contain: кадр целиком в вырезке", gt.c.w, 3840);
-  t("contain: горизонтали собраны в штамп", gt.band.left + gt.c.w + gt.band.right, gt.sw);
-  t("contain: вертикали собраны в штамп", gt.band.top + gt.c.h + gt.band.bottom, gt.sh);
   /* Прилипание. Допусь 3 мм при 0.1574 мм/px = 19.06 px кадра; края панелей в
      px от левого верха стола: 0, 1715.33, 1874.79, 5673.24 (левый/правый HDMI,
      левый/правый DP-2). */
@@ -632,15 +568,14 @@ function runSelftest() {
       [document.documentElement.scrollHeight <= innerHeight + 1, innerHeight], [true, innerHeight]);
   /* Рецепт собирается на настоящем renderExport, а не грепом файла. Проверяем
      не текст шагов, а то, что физически уйдёт в CLI: масштаб и окно. Именно их
-     расхождение давало дефект — редактор подписывал полосе Crossfade, а рецепт
-     синтезировал её сам, и слово в вердикте ничего не значило.
+     расхождение и давало дефект — редактор обещал одно, а команда делала
+     другое, поэтому меряется текст команды, а не подписи над ней.
      Состояние после проверки возвращается, иначе самопроверка оставила бы в
      панели экспорт чужой кадр 3840x2160. */
   const img0 = S.img, view0 = S.view;
   S.img = f; S.view = at(containMpp(f));
   renderExport(summary(S.view, S.img));
   const cmd = document.getElementById("cmd").value;
-  const js = JSON.parse(document.getElementById("json").value);
   const mRec = +(cmd.match(/--mm-per-px ([\d.eE+-]+)/) || [])[1];
   const rec = (cmd.match(/--shift (-?[\d.]+),(-?[\d.]+)/) || []).slice(1).map(Number);
   const x0 = S.view.xPx, y0 = S.view.yPx;
@@ -655,13 +590,41 @@ function runSelftest() {
   t("рецепт: fit получает масштаб редактора", mRec, +containMpp(f).toFixed(6));
   t("рецепт: shift восстанавливает окно редактора",
     [Math.abs(x0 * mRec - rec[0]) < 1e-3, Math.abs(y0 * mRec - rec[1]) < 1e-3], [true, true]);
-  t("рецепт: seed и threads уходят в fit, а не в синтезатор",
-    [/--seed \d+/.test(cmd), /--threads \d+/.test(cmd)], [true, true]);
-  t("рецепт: достройка зоны не фигурирует и в команде, и в JSON",
-    [cmd.includes("field_zone"), js.icon_zone ? ("to_extend" in js.icon_zone) : false],
-    [false, false]);
-  t("рецепт: хост зоны всё равно передаётся в fit",
-    cmd.includes("--icon-zone HDMI-0"), true);
+  /* ------------------------------------------------------- снятая достройка
+     Рычагов дорисовки в продукте больше нет, поэтому редактор не вправе ни
+     показывать их в интерфейсе, ни печатать в рецепте. Меряем живой DOM и
+     живой текст команды, а не греп файла: греп зелёный и на расхождении кода
+     с подписью. */
+  t("слои: кнопок «достроить» и «зона иконок» нет",
+    [...document.querySelectorAll("aside button")].map(b => b.textContent.trim())
+      .filter(x => /достроить|зона иконок/.test(x)), []);
+  t("секции «зона иконок» на странице нет",
+    [...document.querySelectorAll("aside h2")].filter(h => h.textContent.trim() === "зона иконок").length, 0);
+  t("рычагов дорисовки в настройках нет",
+    ["thr", "seed", "threads", "zoneOn"].filter(id => document.getElementById(id)), []);
+  t("рецепт: флагов дорисовки не осталось",
+    ["--threshold-mm", "--scrim", "--seed", "--threads", "--icon-zone", "--fill"].filter(f => cmd.includes(f)), []);
+  t("рецепт: ровно одна команда fit", (cmd.match(/^wallfit fit/gm) || []).length, 1);
+  t("рецепт: длиннее масштаба и окна ничего не уходит",
+    cmd.split("\n").find(l => l.startsWith("wallfit fit")).split(/\s+/).filter(w => w.startsWith("--")),
+    ["--mm-per-px", "--focus", "--shift"]);
+  /* Стол вне кадра — это отказ rc 8, а не полоса, которую «достроит» CLI.
+     Левый край стола при xPx = -600 лежит на 139.5 мм раньше кадра, поэтому
+     HDMI-0 не накрыт, а DP-2 накрыт: флаг `covered` обязан быть поточным,
+     иначе красная разметка и вердикт разошлись бы с командами. */
+  S.img = f; S.view = { mmPerPx: coverMpp(f), xPx: -600, yPx: 0 };
+  renderExport(summary(S.view, S.img));
+  const cmd8 = document.getElementById("cmd").value;
+  const js8 = JSON.parse(document.getElementById("json").value);
+  t("отказ: рецепт называет rc 8", /rc 8/.test(cmd8), true);
+  t("отказ: в json нет полей дорисовки",
+    ["threshold_mm", "icon_zone", "bands_px", "synthesized_share"].filter(k => k in js8), []);
+  t("отказ: накрытие считается попанельно", js8.panels.map(p => p.covered), [false, true]);
+  S.view = at(coverMpp(f));
+  renderExport(summary(S.view, S.img));
+  const jsC = JSON.parse(document.getElementById("json").value);
+  t("cover: стол накрывается, и rc 8 в рецепте нет",
+    [/rc 8/.test(document.getElementById("cmd").value), jsC.panels.every(p => p.covered)], [false, true]);
   S.img = img0; S.view = view0;
   draw();
   document.getElementById("st").textContent = out.join("\n") + `\n${pass}/${pass + fail} PASS`;
@@ -672,7 +635,7 @@ function runSelftest() {
    единственный видимый доказательство, что JS не разъехался с CLI. Chrome в
    file:// срезает и query, и хеш, поэтому полагаться на `?selftest=1` нельзя;
    кнопка в панели остаётся для ручного повтора. */
-syncZone(); syncInputs(); draw(); runSelftest();
+syncInputs(); draw(); runSelftest();
 </script>
 </body>
 </html>

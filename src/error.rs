@@ -23,6 +23,16 @@ pub enum Error {
     #[error("source is too small: need {need:.2}x upscale, --allow-upscale is {allow:.2}x")]
     SourceTooSmall { need: f64, allow: f64 },
 
+    #[error(
+        "framing leaves {gap_mm:.1} mm of the desk outside the photo; {}",
+        if .min_mm_per_px.is_finite() {
+            format!("use --mm-per-px >= {:.6}", .min_mm_per_px)
+        } else {
+            "no --mm-per-px covers the desk at this --focus/--shift".to_string()
+        }
+    )]
+    FrameNotCovered { gap_mm: f64, min_mm_per_px: f64 },
+
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -36,7 +46,7 @@ impl Error {
             Error::ImageDecode { .. } | Error::ImageEncode { .. } => 5,
             Error::Io(_) => 6,
             Error::XrandrMissing => 7,
-            Error::SourceTooSmall { .. } => 8,
+            Error::SourceTooSmall { .. } | Error::FrameNotCovered { .. } => 8,
         }
     }
 }

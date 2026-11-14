@@ -60,7 +60,7 @@ fn fixture(name: &str) -> PathBuf {
     manifest().join("tests/fixtures").join(name)
 }
 
-/// Каталог заглушек `xrandr` и `texture-synthesis` для тестов кодов возврата.
+/// Каталог заглушки `xrandr` для тестов разрешения раскладки без живого X.
 fn stub_bin() -> PathBuf {
     manifest().join("tests/fixtures/stubs")
 }
@@ -86,27 +86,15 @@ fn run(s: &Sandbox) -> Command {
     c
 }
 
-/// Однотонный вход 1786x680 = стол 893x340 мм ровно по 0.5 px/мм. Размер
-/// выбран не на глаз: cover-окно совпадает с источником по обеим осям,
-/// поэтому `--shift -60,0` даёт `gap_mm` ровно 60.0 без ulp-хвоста, а нужный
-/// апскейл 1.896 укладывается в потолок 2.0. Тот же рассуждение, что в
-/// Task 13 (F3): на приёмку зоны иконок размер входа не влияет, влияет
-/// только её содержимое.
-fn solid(s: &Sandbox, name: &str, px: [u8; 4]) -> PathBuf {
-    let p = s.path(name);
-    RgbaImage::from_pixel(1786, 680, Rgba(px)).save(&p).expect("save");
-    p
-}
-
-/// Белый: контраст белой подписи к белому 1.00 => нелегальная зона (вердикт,
-/// с 14.11 не отказ).
+/// Белый вход 1786x680 = стол 893x340 мм ровно по 0.5 мм/px. Размер выбран не
+/// на глаз: cover-окно совпадает с источником по обеим осям, поэтому на
+/// cover-масштабе любой ненулевой `--shift` уже отказ (тесты rc 8), а нужный
+/// апскейл 1.896 укладывается в потолок 2.0. Содержимое кадра продукт больше
+/// не измеряет, поэтому цвет не решает ничего.
 fn white(s: &Sandbox, name: &str) -> PathBuf {
-    solid(s, name, [255, 255, 255, 255])
-}
-
-/// Средне-серый 96: контраст 6.30:1, гейт §10.1 проходит без `--scrim`.
-fn grey(s: &Sandbox, name: &str) -> PathBuf {
-    solid(s, name, [96, 96, 96, 255])
+    let p = s.path(name);
+    RgbaImage::from_pixel(1786, 680, Rgba([255, 255, 255, 255])).save(&p).expect("save");
+    p
 }
 
 fn stdout(o: &Assert) -> String {
@@ -205,13 +193,13 @@ fn bad_monitors_file_outranks_missing_input() {
 // `fit` вообще ничего не читает.
 //
 // Решение 6: с настоящим рендером прежний вход `1x1.png` дал бы rc 8
-// (`SourceTooSmall`), а белый кадр давал отказ по зоне иконок. Менять надо
-// источник, не ожидание: нейтральный средне-серый 96 проходил гейт §10.1 без
-// лечебных флагов, поэтому rc 0 остаётся нулём и без `--scrim`.
+// (`SourceTooSmall`), поэтому контроль берёт кадр размера стола. Цвет был
+// важен, пока в продукте жил гейт читаемости; после 15.11 (R156) он не решает
+// ничего, и rc 0 остаётся нулём без всяких лечебных флагов.
 #[test]
 fn valid_monitors_and_existing_input_exit_zero() {
     let s = Sandbox::new("positive-control");
-    let src = grey(&s, "control.png");
+    let src = white(&s, "control.png");
     let out = s.path("control-out.png");
     wallfit(&s)
         .args([
@@ -248,8 +236,7 @@ fn focus_and_gravity_are_mutually_exclusive() {
     let (src, out, layout) = (white(&s, "src.png"), s.path("out.png"), fixture("layout.json"));
     let (src, out, layout) = (a(&src), a(&out), a(&layout));
     for solo in [&["--focus", "0.5,0.5"][..], &["--gravity", "center"][..]] {
-        let mut args =
-            vec!["fit", "-i", src, "--monitors", layout, "--scrim", "auto", "--out", out];
+        let mut args = vec!["fit", "-i", src, "--monitors", layout, "--out", out];
         args.extend_from_slice(solo);
         run(&s).args(&args).assert().code(0);
     }
@@ -341,8 +328,6 @@ fn bezels_flag_overrides_the_monitor_field_on_the_monitors_path() {
         a(&src),
         "--monitors",
         a(&layout),
-        "--scrim",
-        "auto",
         "--out",
         a(&out),
         "--preview",
@@ -431,146 +416,118 @@ fn one_pixel_source_is_too_small() {
     assert!(!s.path("wallfit.png").exists(), "при rc 8 файла на диске нет");
 }
 
-// ------------------------------------------------------------------ зона иконок
+// ------------------------------------------------- rc 8: кадр не накрывает стол
 
-/// Решение от 14.11: читаемость оценивает человек, поэтому нелегальный
-/// контраст — больше не отказ. Растр обязан быть записан, а вердикт обязан
-/// остаться числом в stderr.
+/// Кадрирование из редактора (`--mm-per-px` крупнее cover-правила) больше не
+/// рисует полосы: стол вне фото — отказ, и текст обязан назвать минимальный
+/// масштаб, при котором кадр ещё накрывает стол целиком.
 #[test]
-fn unreadable_zone_is_written_and_warned() {
-    let s = Sandbox::new("zone-warn");
-    let (src, out, layout) =
-        (white(&s, "src.png"), s.path("zone-warn.png"), fixture("layout.json"));
+fn framing_smaller_than_the_desk_exits_8_and_names_the_minimum_scale() {
+    let s = Sandbox::new("not-covered");
+    let (src, out, layout) = (white(&s, "src.png"), s.path("nocover.png"), fixture("layout.json"));
+    std::fs::remove_file(&out).ok();
+    let got = run(&s)
+        .args([
+            "fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&out), "--focus", "0,0",
+            "--mm-per-px", "0.48",
+        ])
+        .assert()
+        .code(8);
+    let err = stderr(&got);
+    // 893 - 1786*0.48 = 35.72 мм справа.
+    assert!(err.contains("35.7 mm"), "провал в мм в тексте: {err}");
+    assert!(err.contains("--mm-per-px >= 0.500"), "минимум масштаба в тексте: {err}");
+    assert!(!out.exists(), "при rc 8 файла на диске нет");
+}
+
+/// `--shift` наружу из кадра — тот же отказ: при cover-окне равном кадру сдвиг
+/// на 60 мм оставляет 60 мм стола без фото.
+#[test]
+fn a_shift_beyond_the_photo_exits_8() {
+    let s = Sandbox::new("shift-out");
+    let (src, out, layout) = (white(&s, "src.png"), s.path("shift.png"), fixture("layout.json"));
+    std::fs::remove_file(&out).ok();
+    let got = run(&s)
+        .args([
+            "fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&out), "--shift", "-60,0",
+        ])
+        .assert()
+        .code(8);
+    let err = stderr(&got);
+    assert!(err.contains("60.0 mm"), "провал = сам сдвиг: {err}");
+    // (0.5*893 + 60) / (0.5*1786) = 0.5671 мм/px
+    assert!(err.contains("--mm-per-px >= 0.5671"), "минимум масштаба в тексте: {err}");
+    assert!(!out.exists(), "при rc 8 файла на диске нет");
+}
+
+// ------------------------------------------------------------- мёртвые флаги
+
+/// Достройка поля снята совсем, поэтому её рычаги — неизвестные аргументы:
+/// usage-ошибка rc 2, а не rc 3 и не тихий rc 0 с прежним смыслом.
+#[rstest]
+#[case("--fill")]
+#[case("--threshold-mm")]
+#[case("--synthesizer")]
+#[case("--seed")]
+#[case("--threads")]
+#[case("--scrim")]
+#[case("--icon-zone")]
+#[case("--allow-icon-conflict")]
+fn removed_field_filling_flags_are_usage_errors(#[case] flag: &str) {
+    let s = Sandbox::new(&format!("removed{flag}"));
+    let (src, out, layout) = (white(&s, "src.png"), s.path("removed.png"), fixture("layout.json"));
+    std::fs::remove_file(&out).ok();
+    let got = run(&s)
+        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&out), flag, "0"])
+        .assert()
+        .code(2);
+    let err = stderr(&got);
+    // Не «invalid value», а именно неизвестный аргумент: флаг снят, а не
+    // сменил допустимые значения.
+    assert!(err.contains("unexpected argument"), "usage-ошибка про сам флаг: {err}");
+    assert!(err.contains(flag), "usage-ошибка обязана назвать флаг: {err}");
+    assert!(!out.exists(), "на usage-ошибке растр не пишется");
+}
+
+/// Отчёт больше ничего не измеряет в зоне иконок: ни строки `quality`, ни
+/// `zone`/`quality`/`fill` в `--json`.
+#[test]
+fn the_report_has_no_icon_zone_and_no_fill_verdict() {
+    let s = Sandbox::new("no-zone");
+    let (src, out, layout) = (white(&s, "src.png"), s.path("nozone.png"), fixture("layout.json"));
     std::fs::remove_file(&out).ok();
     let got = run(&s)
         .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&out)])
         .assert()
         .code(0);
-    assert!(out.exists(), "отказа по читаемости нет: холст обязан быть записан");
-    let warn = stderr(&got);
-    assert!(warn.contains("warning"), "в stderr должно быть предупреждение: {warn}");
-    assert!(warn.contains("icon"), "и оно должно быть про зону иконок: {warn}");
-}
+    let text = stdout(&got);
+    assert!(text.contains("canvas"), "таблица остаётся таблицей: {text}");
+    assert!(!text.contains("quality"), "строки замера больше нет: {text}");
+    assert!(!text.contains("icon"), "про зону иконок не пишут: {text}");
+    assert!(!text.contains("fill"), "вердикта достройки больше нет: {text}");
+    assert_eq!(stderr(&got), "", "нелегальный контраст больше не предупреждает: {}", stderr(&got));
 
-#[test]
-fn scrim_auto_legibilizes_and_writes_the_canvas() {
-    let s = Sandbox::new("scrim-auto");
-    let (src, out, layout) = (white(&s, "src.png"), s.path("auto.png"), fixture("layout.json"));
-    run(&s)
-        .args([
-            "fit", "-i", a(&src), "--monitors", a(&layout), "--scrim", "auto", "--out", a(&out),
-        ])
+    let got = run(&s)
+        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&out), "--json"])
         .assert()
         .code(0);
-    assert_eq!(dims(&out), (2944, 1280));
-    let im = image::open(&out).expect("decode").to_rgba8();
-    let dark = (0..537u32)
-        .flat_map(|y| (0..1024u32).map(move |x| (x, y)))
-        .filter(|(x, y)| im.get_pixel(*x, *y)[0] <= 148)
-        .count();
-    assert_eq!(dark, 1024 * 537, "вся зона иконок прижата к потолку 148");
-}
-
-/// R140: хост зоны объявляется пользователем. Пока зона считалась только по
-/// левой панели, `--scrim auto` затемнял не тот экран, а вердикт был
-/// «всё легально».
-#[test]
-fn icon_zone_flag_moves_the_scrim_to_the_declared_panel() {
-    let s = Sandbox::new("icon-zone-dp2");
-    let (src, out, layout) = (white(&s, "src.png"), s.path("dp2.png"), fixture("layout.json"));
-    run(&s)
-        .args([
-            "fit", "-i", a(&src), "--monitors", a(&layout), "--scrim", "auto", "--icon-zone", "DP-2",
-            "--out", a(&out),
-        ])
-        .assert()
-        .code(0);
-    let im = image::open(&out).expect("decode").to_rgba8();
-    let dark = (200..737u32)
-        .flat_map(|y| (1024..2944u32).map(move |x| (x, y)))
-        .filter(|(x, y)| im.get_pixel(*x, *y)[0] <= 148)
-        .count();
-    assert_eq!(dark, 1920 * 537, "зона DP-2 (1024,200)-(2944,737) прижата к потолку 148");
-    let touched = (0..537u32)
-        .flat_map(|y| (0..1024u32).map(move |x| (x, y)))
-        .filter(|(x, y)| im.get_pixel(*x, *y)[0] != 255)
-        .count();
-    assert_eq!(touched, 0, "левая панель при хосте DP-2 не тронута вовсе");
-}
-
-#[test]
-fn unknown_icon_zone_host_exits_3_and_names_the_panels() {
-    let s = Sandbox::new("icon-zone-bad");
-    let (src, out, layout) = (white(&s, "src.png"), s.path("bad.png"), fixture("layout.json"));
-    let got = run(&s)
-        .args([
-            "fit", "-i", a(&src), "--monitors", a(&layout), "--icon-zone", "DP-9", "--out", a(&out),
-        ])
-        .assert()
-        .code(3);
-    let err = stderr(&got);
-    assert!(err.contains("DP-2") && err.contains("HDMI-0"), "список панелей в stderr: {err}");
-    assert!(!out.exists(), "rc 3 обязан не оставить файла");
-}
-
-#[test]
-fn json_names_the_panel_that_measured_the_icon_zone() {
-    let s = Sandbox::new("json-host");
-    let (src, out, layout) = (white(&s, "src.png"), s.path("host.png"), fixture("layout.json"));
-    let json = |extra: &[&'static str]| -> serde_json::Value {
-        let base = [
-            "fit", "-i", a(&src), "--monitors", a(&layout), "--scrim", "auto", "--out", a(&out),
-            "--json",
-        ];
-        let mut args = base.to_vec();
-        args.extend_from_slice(extra);
-        let got = run(&s).args(args).assert().code(0);
-        serde_json::from_str(&stdout(&got)).expect("вывод fit --json — json")
-    };
-    let auto = json(&[]);
-    assert_eq!(auto["zone_host"], "HDMI-0", "без флага хост — левая панель (§6)");
-    assert_eq!(auto["zone"]["w"], 1024);
-    let dp2 = json(&["--icon-zone", "DP-2"]);
-    assert_eq!(dp2["zone_host"], "DP-2", "отчёт называет, чем реально считалось");
-    assert_eq!((dp2["zone"]["x"].as_u64(), dp2["zone"]["y"].as_u64()), (Some(1024), Some(200)));
-    assert_eq!((dp2["zone"]["w"].as_u64(), dp2["zone"]["h"].as_u64()), (Some(1920), Some(537)));
-}
-
-/// Флаг снят вместе с отказом. Прежний `--allow-icon-conflict` теперь
-/// неизвестный аргумент, и usage-ошибка обязана назвать его самим флагом, а
-/// не промолчать и не написать растр.
-#[test]
-fn allow_icon_conflict_is_no_longer_an_option() {
-    let s = Sandbox::new("no-allow-flag");
-    let (src, out, layout) =
-        (white(&s, "src.png"), s.path("noallow.png"), fixture("layout.json"));
-    let got = run(&s)
-        .args([
-            "fit",
-            "-i",
-            a(&src),
-            "--monitors",
-            a(&layout),
-            "--allow-icon-conflict",
-            "--out",
-            a(&out),
-        ])
-        .assert()
-        .code(2);
-    let msg = stderr(&got);
-    assert!(msg.contains("--allow-icon-conflict"), "usage-ошибка обязана назвать флаг: {msg}");
-    assert!(!out.exists(), "на usage-ошибке растр не пишется");
+    let v: serde_json::Value = serde_json::from_str(&stdout(&got)).expect("json");
+    for key in ["zone", "zone_host", "quality"] {
+        assert!(v.get(key).is_none(), "в верхнем уровне `--json` нет поля `{key}`: {v}");
+    }
+    assert!(v["panels"][0].get("fill").is_none(), "у панели нет поля `fill`: {}", v["panels"][0]);
+    assert_eq!(v["panels"][0]["name"], "HDMI-0", "панели остаются панелями");
 }
 
 // ------------------------------------------------------------------ вывод
 
 #[test]
-fn json_reports_the_zone_and_the_two_source_rects() {
+fn json_reports_the_desk_and_the_two_source_rects() {
     let s = Sandbox::new("json");
     let (src, out, layout) = (white(&s, "src.png"), s.path("json.png"), fixture("layout.json"));
     let got = run(&s)
         .args([
-            "fit", "-i", a(&src), "--monitors", a(&layout), "--scrim", "auto", "--shift", "-60,0",
+            "fit", "-i", a(&src), "--monitors", a(&layout), "--focus", "0,0", "--mm-per-px", "0.5",
             "--out", a(&out), "--json",
         ])
         .assert()
@@ -579,65 +536,61 @@ fn json_reports_the_zone_and_the_two_source_rects() {
     let v: serde_json::Value = serde_json::from_str(&text).expect("json");
     assert_eq!(v["canvas"]["w"], 2944, "канвас — объект {{w, h}} (решение 4)");
     assert_eq!(v["canvas"]["h"], 1280);
-    assert_eq!(v["zone"]["w"], 1024, "зона иконок = левый монитор");
-    assert_eq!(v["zone"]["h"], 537, "int(1280 * 0.42)");
     assert_eq!(v["desk"]["width_mm"], 893.0);
+    assert_eq!(v["desk"]["height_mm"], 340.0);
     assert_eq!(v["panels"][0]["name"], "HDMI-0");
     assert_eq!(v["panels"][0]["dst"]["w"], 1024);
-    assert_eq!(v["panels"][0]["fill"]["gap_mm"], 60.0, "--shift -60,0 = 60 мм провала");
-    assert_eq!(v["panels"][0]["fill"]["kind"], "crossfade");
-    assert_eq!(v["quality"]["conflicts"], 0);
-    // Два прямоугольника источника: inv = 1/0.5 = 2 ровно, поэтому числа
-    // бит-в-бит, а не «примерно».
-    assert_eq!(v["panels"][0]["src"]["x"], -120.0);
+    // Два прямоугольника источника: inv = 1/0.5 = 2 px/мм ровно, поэтому
+    // числа бит-в-бит, а не «примерно»: 270x340 мм и 598x336 мм плюс 295 мм
+    // до DP-2 (270 мм экрана и 25 мм мёртвой полосы) и 4 мм вертикального
+    // смещения низкой панели.
+    assert_eq!(v["panels"][0]["src"]["x"], 0.0);
+    assert_eq!(v["panels"][0]["src"]["y"], 0.0);
     assert_eq!(v["panels"][0]["src"]["w"], 540.0);
-    assert_eq!(v["panels"][1]["src"]["x"], 470.0);
+    assert_eq!(v["panels"][0]["src"]["h"], 680.0);
+    assert_eq!(v["panels"][1]["src"]["x"], 590.0);
     assert_eq!(v["panels"][1]["src"]["y"], 8.0);
+    assert_eq!(v["panels"][1]["src"]["w"], 1196.0);
+    assert_eq!(v["panels"][1]["src"]["h"], 672.0);
     // Решение 10: деления guard'ятся, но на законном входе обязаны быть
     // числами, а не null.
     assert!(v["panels"][0]["px_per_mm"][0].as_f64().unwrap() > 3.79);
     assert!(v["panels"][0]["px_per_mm"][0].as_f64().unwrap() < 3.80);
     assert_eq!(v["out"], a(&out));
-    assert!(!text.contains("icon_zone"), "при --json таблица в stdout не печатается");
+    assert!(!text.contains("icon"), "при --json таблица в stdout не печатается");
 }
 
 /// `--mm-per-px`: масштаб из редактора, а не из cover-правила.
 ///
-/// Без флага cover-окно по построению целиком влезает в кадр, поэтому
-/// `missing` рождается только плотностью панелей и достройка из argv
-/// недостижима — ровно та причина, по которой рецепт HTML-редактора строил
-/// полосы сам и подписывал их не тем словом, что CLI.
+/// Крупнее cover-числа — кадрирование: окно меньше кадра, стол накрывается
+/// целиком, и прямоугольники источника уезжают вместе с `--focus`. Мельче —
+/// отказ rc 8, его закрепляет
+/// `framing_smaller_than_the_desk_exits_8_and_names_the_minimum_scale`,
+/// поэтому здесь только две легальные ветки: паритет с cover и обрезка.
 #[test]
-fn explicit_mm_per_px_opens_bands_the_cover_rule_cannot() {
+fn explicit_mm_per_px_crops_a_smaller_window_out_of_the_frame() {
     let s = Sandbox::new("mm-per-px");
     let (src, out, layout) = (white(&s, "src.png"), s.path("mmpp.png"), fixture("layout.json"));
-    let fit = |extra: &[&str]| -> String {
+    let fit = |extra: &[&str]| -> serde_json::Value {
         let mut cmd = run(&s);
         cmd.args(["fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&out), "--json"]);
         cmd.args(extra);
-        stdout(&cmd.assert().code(0))
+        serde_json::from_str(&stdout(&cmd.assert().code(0))).expect("json")
     };
-    let plain = fit(&[]);
-    // Тот же кадр при cover-масштабе (0.5 мм/px) — вердикт не меняется.
-    let same = fit(&["--mm-per-px", "0.5"]);
-    assert_eq!(plain, same, "Some(cover) обязан совпасть с None побитово");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&plain).expect("json")["panels"][0]["fill"]["kind"],
-        "none",
-        "на cover-окне провала нет: {plain}"
-    );
-
-    let got: serde_json::Value =
-        serde_json::from_str(&fit(&["--focus", "0,0", "--mm-per-px", "0.48"])).expect("json");
-    // Кадр 1786x680 при 0.48 мм/px покрывает стол не целиком: справа не
-    // хватает 893 - 1786*0.48 = 35.72 мм, снизу 340 - 680*0.48 = 13.6 мм.
-    assert_eq!(got["canvas"]["w"], 2944, "канвас от масштаба не зависит");
-    assert_eq!(got["canvas"]["h"], 1280);
-    let (a0, a1) = (&got["panels"][0]["fill"], &got["panels"][1]["fill"]);
-    assert!((a0["gap_mm"].as_f64().unwrap() - 13.6).abs() < 1e-9, "{a0:?}");
-    assert!((a1["gap_mm"].as_f64().unwrap() - 35.72).abs() < 1e-9, "{a1:?}");
-    assert_eq!(a0["kind"], "crossfade", "оба провала под порогом 60 мм");
-    assert_eq!(a1["kind"], "crossfade");
+    // Ровно cover-число кадра (893/1786 = 0.5) обязано дать тот же отчёт, что
+    // и `None`: явный масштаб не должен двигать окно относительно кадра.
+    assert_eq!(fit(&[]), fit(&["--mm-per-px", "0.5"]), "Some(cover) разошёлся с None");
+    let crop = fit(&["--focus", "0,0", "--mm-per-px", "1.0", "--allow-upscale", "4"]);
+    // 1.0 мм/px: окно 893x340 px, то есть половина кадра в его левом верхнем
+    // углу. Потолок 4 поднят, потому что 1.0 мм/px растягивает источник
+    // сильнее штатных 2.0.
+    assert_eq!(crop["canvas"]["w"], 2944, "канвас от масштаба не зависит");
+    assert_eq!(crop["canvas"]["h"], 1280);
+    for (panel, want) in [(0, [0.0, 0.0, 270.0, 340.0]), (1, [295.0, 4.0, 598.0, 336.0])] {
+        for (key, w) in ["x", "y", "w", "h"].iter().zip(want) {
+            assert_eq!(crop["panels"][panel]["src"][key], w, "панель {panel}, src.{key}");
+        }
+    }
 }
 
 #[rstest]
@@ -661,22 +614,24 @@ fn explicit_mm_per_px_refuses_a_dead_scale(#[case] value: &str) {
 }
 
 #[test]
-fn table_lists_both_monitors_and_the_zone() {
+fn table_lists_both_monitors_and_their_source_rects() {
     let s = Sandbox::new("table");
     let (src, out, layout) = (white(&s, "src.png"), s.path("table.png"), fixture("layout.json"));
     let got = run(&s)
-        .args([
-            "fit", "-i", a(&src), "--monitors", a(&layout), "--scrim", "auto", "--out", a(&out),
-        ])
+        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&out)])
         .assert()
         .code(0);
     let text = stdout(&got);
-    for want in ["HDMI-0", "DP-2", "2944x1280", "icon_zone"] {
-        assert!(text.contains(want), "в таблице нет {want:?}: {text}");
+    // Кадр ровно по cover-правилу (0.5 мм/px): строки панели обязаны совпасть
+    // с `--json` побитово, потому что печатаются из одного `Report`.
+    for want in [
+        "canvas   2944x1280   desk 893.0x340.0 mm",
+        "HDMI-0   canvas 1024x1280 at 0,0   src 0.0,0.0 540.0x680.0",
+        "DP-2     canvas 1920x1080 at 1024,200   src 590.0,8.0 1196.0x672.0",
+    ] {
+        assert!(text.contains(want), "в таблице нет строки {want:?}: {text}");
     }
-    // Имена стратегии достройки печатаются через тот же `Display`, что и
-    // `--json`: расойтись физически не могут (вход без провала -> none).
-    assert!(text.contains("fill none"), "без сдвига достройки нет: {text}");
+    assert!(text.contains("out      "), "путь записи последней строкой: {text}");
 }
 
 #[test]
@@ -686,8 +641,7 @@ fn preview_flag_writes_the_desk_frame() {
     let sheet = s.path("p-preview.png");
     run(&s)
         .args([
-            "fit", "-i", a(&src), "--monitors", a(&layout), "--scrim", "auto", "--out", a(&out),
-            "--preview", a(&sheet),
+            "fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&out), "--preview", a(&sheet),
         ])
         .assert()
         .code(0);
@@ -724,7 +678,7 @@ fn probe_with_stub_xrandr_prints_the_layout_and_writes_monitors() {
     // Round-trip: записанное читается тем же инструментом без ручных правок.
     let round = run(&s)
         .args([
-            "fit", "-i", a(&src), "--monitors", a(&file), "--scrim", "auto", "--out", a(&out),
+            "fit", "-i", a(&src), "--monitors", a(&file), "--out", a(&out),
         ])
         .assert()
         .code(0);
@@ -806,21 +760,6 @@ fn probe_json_reports_panel_mm_rects_in_desk_space() {
     assert_eq!(p[1]["mm_rect"][0].as_f64().unwrap() - left, 25.0, "щель между экранами");
 }
 
-/// Детерминированный узор 1786x680. Нужен именно узор, а не однотонный
-/// кадр: на однотонном входе `mirror`, `edge` и `crossfade` достраивают
-/// побайтно одинаковое поле, и проверка «отчёт называет применённую руку»
-/// прошла бы даже на врущем отчёте. Размер тот же, что у [`solid`], чтобы
-/// cover-окно совпадало с источником и `--shift -60,0` дал `gap_mm` ровно 60.
-fn textured(s: &Sandbox, name: &str) -> PathBuf {
-    let p = s.path(name);
-    let im = RgbaImage::from_fn(1786, 680, |x, y| {
-        let v = (((x / 3) + (y / 5)) % 256) as u8;
-        Rgba([v, 255 - v, v / 2, 255])
-    });
-    im.save(&p).expect("save");
-    p
-}
-
 /// Рамка вне 0..=40 мм обязана отвергаться и на живом `xrandr`, а не только
 /// на пути `--monitors` (решение 101). До фикса `layout::detect` применял
 /// значение из карты без проверки, поэтому `probe` возвращал rc 0 и по `-o`
@@ -899,7 +838,7 @@ fn bezel_above_forty_is_out_of_range_on_the_live_xrandr_path() {
 #[test]
 fn bad_flag_values_are_config_code_3_not_usage() {
     let s = Sandbox::new("bad-values");
-    let (src, layout) = (grey(&s, "src.png"), fixture("layout.json"));
+    let (src, layout) = (white(&s, "src.png"), fixture("layout.json"));
     for flag in ["--focus", "--shift"] {
         for junk in ["a,b", "0.5", "1,2,3", "nan,0", "inf,0"] {
             let got = run(&s)
@@ -920,18 +859,20 @@ fn bad_flag_values_are_config_code_3_not_usage() {
 #[test]
 fn negative_focus_is_a_value_not_a_flag() {
     let s = Sandbox::new("neg-focus");
-    let (src, layout) = (grey(&s, "src.png"), fixture("layout.json"));
+    let (src, layout) = (white(&s, "src.png"), fixture("layout.json"));
     let got = run(&s)
         .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--focus", "-0.5,0.5"])
         .assert()
         .code(3);
     assert!(stderr(&got).contains("must be inside 0..=1"), "stderr: {}", stderr(&got));
     // Законный `--shift -60,0` обязан остаться rc 0: фикс не должен был
-    // превратить разбор в отказ от отрицательных величин вообще.
+    // превратить разбор в отказ от отрицательных величин вообще. Масштаб
+    // 0.6 мм/px оставляет кадру запас 178 мм по ширине, поэтому сдвиг на 60 мм
+    // стол всё ещё накрывает; на cover-числе тот же сдвиг — уже rc 8.
     run(&s)
         .args([
             "fit", "-i", a(&src), "--monitors", a(&layout), "--shift", "-60,0",
-            "--out", a(&s.path("shift.png")),
+            "--mm-per-px", "0.6", "--allow-upscale", "4", "--out", a(&s.path("shift.png")),
         ])
         .assert()
         .code(0);
@@ -944,7 +885,7 @@ fn negative_focus_is_a_value_not_a_flag() {
 #[test]
 fn error_messages_name_the_flag_they_complain_about() {
     let s = Sandbox::new("flag-name");
-    let (src, layout) = (grey(&s, "src.png"), fixture("layout.json"));
+    let (src, layout) = (white(&s, "src.png"), fixture("layout.json"));
     let got = run(&s)
         .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--bezels", "HDMI-0=wide"])
         .assert()
@@ -956,60 +897,13 @@ fn error_messages_name_the_flag_they_complain_about() {
         .code(2);
 }
 
-/// Отчёт обязан называть ту руку достройки, которая реально красила пиксель
-/// (решение 103). Растр от `--fill` зависит (проверено: четыре руки дают
-/// четыре разных файла), а `Report.fits` до фикса приходил из вердикта
-/// `panel_fits` и в таблице, и в `--json` всегда печатал `crossfade`.
-#[test]
-fn reported_fill_kind_is_the_painted_one() {
-    let s = Sandbox::new("fill-kind");
-    let (src, layout) = (textured(&s, "src.png"), fixture("layout.json"));
-    let base = ["fit", "-i", a(&src), "--monitors", a(&layout), "--shift", "-60,0"];
-    let mut bytes = vec![];
-    for flag in ["crossfade", "mirror"] {
-        let out = s.path(&format!("fill-{flag}.png"));
-        let mut args: Vec<String> = base.iter().map(|x| (*x).to_string()).collect();
-        args.extend([
-            "--fill".to_string(),
-            flag.to_string(),
-            "--out".to_string(),
-            a(&out).to_string(),
-            "--json".to_string(),
-        ]);
-        let got = run(&s).args(&args).assert().code(0);
-        let v: serde_json::Value = serde_json::from_str(&stdout(&got)).expect("json");
-        assert_eq!(v["panels"][0]["fill"]["kind"], flag, "JSON врёт о применённой руке");
-        assert_eq!(v["panels"][0]["fill"]["gap_mm"], 60.0, "проверка стоит только при реальном провале");
-        bytes.push(std::fs::read(&out).expect("растр записан"));
-    }
-    assert_ne!(bytes[0], bytes[1], "на этом входе руки дают один пиксель: тест пустой");
-    // Таблица обязана согласиться с JSON: слово то же, из того же `Display`.
-    let out = s.path("table.png");
-    let got = run(&s)
-        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--shift", "-60,0",
-            "--fill", "mirror", "--out", a(&out)])
-        .assert()
-        .code(0);
-    assert!(stdout(&got).contains("fill mirror left 60.0 mm"), "таблица: {}", stdout(&got));
-    // Без флага остаётся вердикт порога, а не заглушка: дефолт `auto`
-    // обязан и дальше печатать то, что решила геометрия.
-    let plain = s.path("plain.png");
-    let got = run(&s)
-        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--shift", "-60,0",
-            "--out", a(&plain), "--json"])
-        .assert()
-        .code(0);
-    let v: serde_json::Value = serde_json::from_str(&stdout(&got)).expect("json");
-    assert_eq!(v["panels"][0]["fill"]["kind"], "crossfade", "auto отдает вердикт порога");
-}
-
 /// rc 5 из §8 (`ImageEncode`) до фикса не был закреплён ни одним тестом:
 /// §8 различает «нет файла» (rc 6) и «не смог записать» (rc 5), а проверка
 /// делалась только на декодировании входа.
 #[test]
 fn encode_failure_is_image_code_5() {
     let s = Sandbox::new("encode-5");
-    let src = grey(&s, "src.png");
+    let src = white(&s, "src.png");
     let out = s.path("no-such-dir/out.png");
     let got = run(&s)
         .args(["fit", "-i", a(&src), "--monitors", a(&fixture("layout.json")), "--out", a(&out)])
@@ -1029,7 +923,7 @@ fn encode_failure_is_image_code_5() {
 fn explicit_missing_config_is_io_code_6() {
     let s = Sandbox::new("config-6");
     let (src, layout, missing) =
-        (grey(&s, "src.png"), fixture("layout.json"), s.path("no-such-config.json"));
+        (white(&s, "src.png"), fixture("layout.json"), s.path("no-such-config.json"));
     let got = run(&s)
         .args(["probe", "--config", a(&missing)])
         .env("PATH", stub_bin())
@@ -1051,33 +945,6 @@ fn explicit_missing_config_is_io_code_6() {
         .env("XRANDR_STUB", "list")
         .assert()
         .code(0);
-}
-
-/// Порог читаемости обязан жить в одном месте (решение 106): `3:1`
-/// интерполируется из `quality::MIN_CONTRAST`. После снятия отказа источник
-/// числа остался ровно один — предупреждение в stderr.
-#[test]
-fn conflict_warning_quotes_the_shared_contrast_threshold() {
-    let s = Sandbox::new("threshold");
-    let want = format!("below {:.0}:1", wallfit::quality::MIN_CONTRAST);
-    let (src, layout) = (white(&s, "src.png"), fixture("layout.json"));
-    let warned = run(&s)
-        .args([
-            "fit",
-            "-i",
-            a(&src),
-            "--monitors",
-            a(&layout),
-            "--out",
-            a(&s.path("warn.png")),
-        ])
-        .assert()
-        .code(0);
-    assert!(
-        stderr(&warned).contains(&want),
-        "в предупреждении нет {want:?}: {}",
-        stderr(&warned)
-    );
 }
 
 /// rc 4 из §8: `xrandr` без физических размеров (0x0 мм). Перевод в

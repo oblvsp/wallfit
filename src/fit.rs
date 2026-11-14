@@ -1,10 +1,14 @@
 //! Cover-окно источника в мм-столе (спека §5): масштаб cover, якорь и
-//! сдвиг в миллиметрах. Окно НЕ зажимается в границы источника: выход
-//! наружу легален и означает `FillPlan`.
+//! сдвиг в миллиметрах. Окно не зажимается в границы источника арифметикой,
+//! но и не выходит за них легально: кадрирование, при котором стол целиком
+//! не накрывается фото, — отказ `FrameNotCovered` (rc 8), а не полоса
+//! достройки.
 //!
 //! Вторая половина §5 (шаг 2) — `panel_fits`: окно разворачивается в одну
-//! запись `(src, dst, fill)` на панель, а иерархия достройки из §6 выбирается
-//! порогом в миллиметрах.
+//! запись `(src, dst)` на панель. Иерархия достройки поля из §6 снята 15.11:
+//! замер стенда V показал, что синтезированное поле выглядит хуже, чем
+//! бесплатное кадрирование руками, поэтому в продукте остались только крой,
+//! масштаб и кадрирование.
 
 use crate::desk::{px_per_mm, Desk};
 use crate::error::Error;
@@ -35,8 +39,8 @@ impl Anchor {
 }
 
 /// Cover-окно источника: какие пиксели фотографии накрывают весь стол.
-/// Не зажимается в границы источника — выход наружу легален и означает
-/// `FillPlan` (спека §5, Task 8).
+/// Окно, которое выглянуло бы за кадр, здесь недопустимо: `desk_fit`
+/// отказывает с `FrameNotCovered` (rc 8) и называет минимальный масштаб.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Window {
     pub src_w: u32,
@@ -113,11 +117,11 @@ fn worst_panel_px_per_mm(desk: &Desk) -> Result<f64, Error> {
 ///
 /// `mm_per_px = Some(s)` заменяет собой cover-масштаб: окно остаётся
 /// `desk.width_mm/s x desk.height_mm/s`, но перестаёт гарантированно влезать
-/// в источник. Без этого разрыва достройка недостижима из argv: cover-окно
-/// по построению целиком внутри кадра, поэтому `missing` рождается только
-/// плотностью панелей, а не выбранным кадрированием. HTML-редактор знает и
-/// масштаб, и положение окна — `--mm-per-px` вместе с `--shift` переносят их
-/// в CLI, и рецепт перестаёт дублировать достройку внутри оболочки.
+/// в источник. Здесь же и заканчивается разница с прежней иерархией §6:
+/// такой вход больше не достраивается, а отвергается как `FrameNotCovered`
+/// (rc 8). HTML-редактор знает и масштаб, и положение окна — `--mm-per-px`
+/// вместе с `--shift` переносят их в CLI, и отказ называет ровно тот
+/// масштаб, при котором выбранное кадрирование ещё накрывает стол.
 ///
 /// Проверка `need` стоит до якорей и сдвига, чтобы `SourceTooSmall`
 /// возвращал честное число даже при якорях 0/1. `need` здесь —
@@ -126,6 +130,17 @@ fn worst_panel_px_per_mm(desk: &Desk) -> Result<f64, Error> {
 ///
 /// `allow_upscale` обязан быть конечным (`ConfigInvalid`, rc 3); пороги
 /// `<= 1.0`, включая 0 и отрицательные, остаются допустимы (R24).
+///
+/// Последний шаг — проверка покрытия: окно обязано целиком лежать в
+/// источнике. Сторона считается protruding только когда провал больше
+/// половины пикселя окна (`0.5 * mm_per_px` мм): при cover-масштабе `w_px`
+/// равен `src_w` с ulp-хвостом, и без допуска ровный кадр отвергался бы как
+/// неполный (тот же допуск, что держал фантомную дыру в `panel_fits`).
+/// Отказ называется худшей стороной, а рычаг — наименьшим `--mm-per-px`,
+/// который накрывает стол при тех же якоре и сдвиге (см.
+/// [`min_cover_scale`]); `INFINITY` в этом поле означает, что рычага нет
+/// вовсе: при `--focus 0,0` отрицательный `--shift` уводит стол за левый
+/// край фото при любом масштабе.
 pub fn desk_fit(
     src: (u32, u32),
     desk: &Desk,
@@ -234,6 +249,16 @@ pub fn desk_fit(
         });
     }
 
+    let mut gap_mm = 0.0f64;
+    for over_px in [-x_px, x_px + w_px - fw, -y_px, y_px + h_px - fh] {
+        gap_mm = gap_mm.max(over_px * mm_per_px);
+    }
+    if gap_mm > 0.5 * mm_per_px {
+        let min = min_cover_scale(desk.width_mm, fw, u, dx)
+            .max(min_cover_scale(desk.height_mm, fh, v, dy));
+        return Err(Error::FrameNotCovered { gap_mm, min_mm_per_px: ceil_advertised(min) });
+    }
+
     Ok(Window {
         src_w: sw,
         src_h: sh,
@@ -246,88 +271,70 @@ pub fn desk_fit(
     })
 }
 
-/// Сторона, по которой окно вышло за источник (спека §6). `Left`/`Right` —
-/// горизонталь, `Top`/`Bottom` — вертикаль.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Side {
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
-
-/// Имя стороны в отчёте. Один источник слов для таблицы
-/// и `--json` (Task 15): вывод не может назвать сторону иначе, чем
-/// её печатает другой форматтер.
-impl std::fmt::Display for Side {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Side::Left => "left",
-            Side::Right => "right",
-            Side::Top => "top",
-            Side::Bottom => "bottom",
-        })
+/// Наименьший масштаб `mm_per_px`, при котором ось окна целиком влезает в
+/// ось источника при данном якоре `u` и сдвиге `d` в миллиметрах.
+///
+/// Позиция и правый край оси линейны по `1/s`
+/// (`x = u*f + (d - u*a)/s`, `x + w = u*f + (d + a*(1-u))/s`), поэтому оба
+/// ограничения решаются одной операцией деления и берутся максимумом. Когда
+/// числитель неотрицательен, ограничение снимается самим знаком и масштаб
+/// на него не влияет; когда нулевой знаменатель при положительном
+/// числителе — провал не убирается ничем, и ответ `INFINITY`.
+///
+/// Формула годится и для `u` вне `[0,1]` (R25: библиотека принимает любые
+/// конечные доли), потому что опирается только на знаки.
+fn min_cover_scale(a_mm: f64, src_px: f64, u: f64, d_mm: f64) -> f64 {
+    let mut min = 0.0f64;
+    let dl = d_mm - u * a_mm;
+    if dl < 0.0 {
+        let left = u * src_px;
+        if left <= 0.0 {
+            return f64::INFINITY;
+        }
+        min = min.max(-dl / left);
     }
-}
-
-/// Стратегия достройки поля. `panel_fits` конструирует только
-/// `None | Crossfade | Patches`. `Mirror | Edge | Stretch` здесь не создаёт
-/// никто: спека §6 отвергла их замерами (edge и stretch — мёртвые зоны с
-/// 8-10 % детализации против 1.236 у патч-синтеза), но интерфейс задал их
-/// списком, поэтому варианты остаются, пока у каждого не найдётся
-/// производитель (R27).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FillKind {
-    None,
-    Crossfade,
-    Mirror,
-    Edge,
-    Stretch,
-    Patches,
-}
-
-/// Строка вердикта достройки для отчёта (Task 15). Совпадает с
-/// именами `--fill`, поэтому `fill: "patches"` в таблице и в `--json`
-/// означает тот же variant, что пришёл из флага.
-impl std::fmt::Display for FillKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            FillKind::None => "none",
-            FillKind::Crossfade => "crossfade",
-            FillKind::Mirror => "mirror",
-            FillKind::Edge => "edge",
-            FillKind::Stretch => "stretch",
-            FillKind::Patches => "patches",
-        })
+    let dr = d_mm + a_mm * (1.0 - u);
+    if dr > 0.0 {
+        let right = (1.0 - u) * src_px;
+        if right <= 0.0 {
+            return f64::INFINITY;
+        }
+        min = min.max(dr / right);
     }
+    min
 }
 
-/// Что достраивать на одной панели: реальная часть окна, стороны провала и
-/// вердикт иерархии §6.
-#[derive(Debug, Clone, PartialEq)]
-pub struct FillSpec {
-    /// часть `src`, которая реально есть в источнике (px окна)
-    pub present: RectF64,
-    /// сторона -> насколько мм окно вышло за источник
-    pub missing: Vec<(Side, f64)>,
-    /// худший провал по всем сторонам, мм
-    pub gap_mm: f64,
-    pub kind: FillKind,
+/// Масштаб, который отказ ОБЕЩАЕТ пользователю, — потолок истинного минимума
+/// на шесть печатных знаков. `Error` форматирует его как `{:.6}`, а это
+/// округление к ближнему: подсказка, оказавшаяся чуть меньше настоящего
+/// минимума, при возврате в `desk_fit` повторяла бы ровно тот отказ, который
+/// сама же и обещала закрыть (ловит
+/// `the_reported_minimum_scale_actually_covers_the_desk`).
+///
+/// Бесконечность остаётся бесконечностью: она и есть ветка «никакой
+/// `--mm-per-px` не покрывает стол при этом `--focus`/`--shift`».
+fn ceil_advertised(min: f64) -> f64 {
+    if min.is_finite() {
+        (min * 1e6).ceil() / 1e6
+    } else {
+        min
+    }
 }
 
 /// Одна запись конвейера (спека §5, шаг 2): что взять из источника и куда
-/// это клеить на холсте.
+/// это клеить на холсте. `src` по построению целиком лежит внутри источника:
+/// рамка, которая бы выглянула за фото, отвергнута ещё `desk_fit`
+/// (`FrameNotCovered`, rc 8), поэтому усечение кроя осталось страховкой
+/// округления, а не рабочим путём.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PanelFit {
     pub name: String,
-    /// окно в пикселях источника (может выходить за `[0, sw] x [0, sh]`)
+    /// окно в пикселях источника
     pub src: RectF64,
     /// панель в пикселях холста
     pub dst: RectPx,
-    /// физические размеры панели в мм: их читает отчёт (`cli::density`), а
-    /// пиксели достройки считает контентный путь `render::content_rect`
+    /// физические размеры панели в мм: их читает отчёт (`cli::density`)
     pub panel_mm: (f64, f64),
-    pub fill: FillSpec,
 }
 
 /// Шаг 2 конвейера: по одной записи на панель, в порядке `desk.panels`.
@@ -341,86 +348,26 @@ pub struct PanelFit {
 /// Предусловие (R32): окно обязано приходить из `desk_fit` — с конечным
 /// положительным `mm_per_px`, у которого и обратный множитель конечен, и с
 /// конечными `x_px`/`y_px`. Здесь оно не проверяется: при вырожденном
-/// масштабе карта даёт NaN, все сравнения ложны, и функция отдаёт
-/// `None`/`Crossfade` вместо ошибки; проверку вручную собранного `Window`
-/// держат Task 15 и проперти Task 16, а `desk_fit` такой экран уже
-/// отвергает как `GeometryUnavailable` (rc 4).
-///
-/// Порог `threshold_mm` сравнивается с `gap_mm` в миллиметрах, а не в
-/// пикселях: при 3.793 px/мм на HDMI-0 против 3.211 px/мм на DP-2 один и тот
-/// же физический сдвиг получил бы разную стратегию на двух экранах (спека
-/// §6). Знак включительный: ровно 60 мм — ещё crossfade.
-///
-/// Сторона имеет поле только когда провал строго больше половины пикселя
-/// окна: в миллиметрах это `mm > 0.5 * win.mm_per_px`, по всем четырём
-/// сторонам одинаково (R30). Без допуска панель, легшая физически впритык,
-/// давала бы фантомную дыру в единицах ulp: на источнике 3739 x 1737 правый
-/// край DP-2 выходит 3739.0000000000005, то есть 1.086e-13 мм при допуске
-/// 0.1194 мм.
-///
-/// Цена допуска измеряется пикселем ОКНА, а не холста, поэтому обещание
-/// «ничего рисуемого не теряется» держит ровно пока пиксель окна не мельче
-/// пикселя холста (нужный апскейл не больше 1). Прощаемое поле — половина
-/// пикселя окна, а на холсте это до `0.5 * allow_upscale` пикселя: на
-/// дефолтном пороге двери 2.0 ещё не больше 1 пикселя холста, при потолке 4.0
-/// — почти 2. При апскейле больше 1 прощённая дыра — уже видимая полоса
-/// холста, и снаружи она отличается только пустым `missing` (следом
-/// `content_rect` отдаёт содержимое от нулевой колонки), поэтому ветвить
-/// достройку надо по `kind` и `missing`.
-///
-/// Пустой `present` в кроссфейд не попадает (R31): перекрывать с источником
-/// нечем, поэтому вердикт `Patches` независимо от порога.
-pub fn panel_fits(win: &Window, desk: &Desk, threshold_mm: f64) -> Vec<PanelFit> {
+/// масштабе карта даёт NaN, и панель уехала бы за границы растров без
+/// сообщения; проверку вручную собранного `Window` держат проперти Task 16,
+/// а `desk_fit` такой экран уже отвергает как `GeometryUnavailable` (rc 4).
+pub fn panel_fits(win: &Window, desk: &Desk) -> Vec<PanelFit> {
     let inv = 1.0 / win.mm_per_px;
-    let tol_mm = 0.5 * win.mm_per_px;
     desk.panels
         .iter()
         .map(|p| {
             let rel_x = p.left_mm - desk.left_mm;
             let rel_y = p.top_mm - desk.top_mm;
-            let src = RectF64::new(
-                win.x_px + rel_x * inv,
-                win.y_px + rel_y * inv,
-                p.width_mm * inv,
-                p.height_mm * inv,
-            );
-            let bounds = RectF64::new(0.0, 0.0, f64::from(win.src_w), f64::from(win.src_h));
-            let present = src.intersection(&bounds);
-            let mut missing: Vec<(Side, f64)> = Vec::new();
-            let left_mm = -src.x * win.mm_per_px;
-            if left_mm > tol_mm {
-                missing.push((Side::Left, left_mm));
-            }
-            let right_mm = (src.right() - bounds.right()) * win.mm_per_px;
-            if right_mm > tol_mm {
-                missing.push((Side::Right, right_mm));
-            }
-            let top_mm = -src.y * win.mm_per_px;
-            if top_mm > tol_mm {
-                missing.push((Side::Top, top_mm));
-            }
-            let bottom_mm = (src.bottom() - bounds.bottom()) * win.mm_per_px;
-            if bottom_mm > tol_mm {
-                missing.push((Side::Bottom, bottom_mm));
-            }
-            let gap_mm = missing.iter().map(|(_, v)| *v).fold(0.0f64, f64::max);
-            let kind = if missing.is_empty() {
-                FillKind::None
-            } else if present.is_empty() {
-                // R31: дыра может влезать в порог, но перекрывать её с
-                // источником нечем — crossfade над нулём пикселей
-                FillKind::Patches
-            } else if gap_mm <= threshold_mm {
-                FillKind::Crossfade
-            } else {
-                FillKind::Patches
-            };
             PanelFit {
                 name: p.name.clone(),
-                src,
+                src: RectF64::new(
+                    win.x_px + rel_x * inv,
+                    win.y_px + rel_y * inv,
+                    p.width_mm * inv,
+                    p.height_mm * inv,
+                ),
                 dst: p.dst,
                 panel_mm: (p.width_mm, p.height_mm),
-                fill: FillSpec { present, missing, gap_mm, kind },
             }
         })
         .collect()
@@ -431,7 +378,6 @@ mod tests {
     use super::*;
     use crate::desk::{desk_geometry, Desk, DeskPanel};
     use crate::layout::{Layout, Monitor};
-    use crate::render::content_rect;
     use rstest::rstest;
     use std::collections::BTreeMap;
 
@@ -477,77 +423,51 @@ mod tests {
         assert!((mid.y_px - (8000.0 - mid.h_px) / 2.0).abs() < 1e-9);
     }
 
+    /// Сдвиг, при котором окно вылезает за фото, — отказ rc 8, а не выдуманное
+    /// содержимое: до R156 здесь строилась полоса достройки.
     #[test]
-    fn shift_moves_window_out_of_source_without_clamping() {
+    fn a_shift_that_leaves_the_desk_outside_the_photo_is_refused() {
         let d = authors_desk();
-        let w = desk_fit((8930, 3400), &d, Anchor::TopLeft, (150.0, 0.0), 4.0, None).expect("fit");
-        // 150 мм / 0.1 мм/px = 1500 px: окно сдвинуто вправо, и его правый
-        // край торчит за источник на те же 1500 px выдуманного содержимого
-        assert!((w.x_px - 1500.0).abs() < 1e-9, "{}", w.x_px);
-        assert!((w.x_px + w.w_px - 8930.0 - 1500.0).abs() < 1e-9, "{}", w.x_px + w.w_px);
+        // 150 мм / 0.1 мм/px = 1500 px: правый край окна торчит за источник
+        // ровно на столько же, сколько сам сдвиг
+        let e = desk_fit((8930, 3400), &d, Anchor::TopLeft, (150.0, 0.0), 4.0, None)
+            .expect_err("окно за правым краем фото");
+        assert_eq!(e.rc(), 8, "{e}");
+        assert!(e.to_string().contains("150.0 mm"), "провал = сдвиг: {e}");
 
-        let left = desk_fit((8930, 3400), &d, Anchor::TopLeft, (-150.0, 0.0), 4.0, None).expect("fit");
-        assert!((left.x_px + 1500.0).abs() < 1e-9, "{}", left.x_px);
+        let e = desk_fit((8930, 3400), &d, Anchor::TopLeft, (-150.0, 0.0), 4.0, None)
+            .expect_err("окно за левым краем фото");
+        assert_eq!(e.rc(), 8, "{e}");
+        assert!(e.to_string().contains("150.0 mm"), "провал = сдвиг: {e}");
     }
 
+    /// Якорь и сдвиг складываются, а не перекрывают друг друга. Кадр взят
+    /// заведомо шире cover-окна (17860x3400 px при 0.1 мм/px даёт окно 8930 px
+    /// и 8930 px запаса по горизонтали): кадр ровно в стол сдвигать некуда, и
+    /// такой вход теперь отказывает, а не проверяет сложение.
     #[test]
     fn shift_and_anchor_compose_additively() {
         let d = authors_desk();
-        let a = desk_fit((8930, 3400), &d, Anchor::Center, (0.0, 0.0), 4.0, None).expect("a");
-        let b = desk_fit((8930, 3400), &d, Anchor::Center, (50.0, 0.0), 4.0, None).expect("b");
+        let a = desk_fit((17860, 3400), &d, Anchor::Center, (0.0, 0.0), 4.0, None).expect("a");
+        let b = desk_fit((17860, 3400), &d, Anchor::Center, (50.0, 0.0), 4.0, None).expect("b");
         assert!((b.x_px - a.x_px - 500.0).abs() < 1e-9, "a={} b={}", a.x_px, b.x_px);
     }
 
     #[test]
     fn explicit_mm_per_px_replaces_the_cover_scale() {
         let d = authors_desk();
-        // Кадр 4096x1802 при 893/4731 мм/px: стол шире кадра на 635 px, то
-        // есть cover-масштаб кадра (893/4096) тут заведомо крупнее нужного.
-        let m = 893.0 / 4731.0;
+        // Кадр 4096x1802: cover-масштаб 893/4096 = 0.218 мм/px берёт из кадра
+        // всё. Явный 0.25 мм/px крупнее, то есть окно 3572x1360 px вырезано из
+        // кадра, и стол он накрывает целиком — отказывать здесь права нет.
+        let m = 0.25;
         let w = desk_fit((4096, 1802), &d, Anchor::TopLeft, (0.0, 0.0), 4.0, Some(m)).expect("fit");
         assert!((w.mm_per_px - m).abs() < 1e-12, "{}", w.mm_per_px);
-        assert!((w.w_px - 4731.0).abs() < 1e-6, "окно шире кадра: {}", w.w_px);
-        assert!((w.h_px - 340.0 / m).abs() < 1e-9, "h_px={}", w.h_px);
-        assert!(w.h_px < 1802.0, "по высоте кадр стол накрывает: {}", w.h_px);
+        assert!((w.w_px - 3572.0).abs() < 1e-6, "w_px={}", w.w_px);
+        assert!((w.h_px - 1360.0).abs() < 1e-6, "h_px={}", w.h_px);
         // Без флага — прежнее cover-окно, целиком внутри кадра.
         let cover = desk_fit((4096, 1802), &d, Anchor::TopLeft, (0.0, 0.0), 4.0, None).expect("fit");
         assert!((cover.mm_per_px - 893.0 / 4096.0).abs() < 1e-12, "{}", cover.mm_per_px);
         assert!((cover.w_px - 4096.0).abs() < 1e-6, "{}", cover.w_px);
-    }
-
-    #[test]
-    fn explicit_mm_per_px_reproduces_the_bands_the_editor_promises() {
-        let d = authors_desk();
-        let m = 893.0 / 4731.0;
-        // Позицию окна редактор печатает в пикселях кадра: штамп начинается
-        // на 101 px левее кадра -> `--shift` в миллиметрах стола.
-        let win = desk_fit((4096, 1802), &d, Anchor::TopLeft, (-101.0 * m, 0.0), 4.0, Some(m))
-            .expect("fit");
-        let fits = panel_fits(&win, &d, 25.0);
-        let (left, right) = (&fits[0], &fits[1]);
-        assert_eq!(left.name, "HDMI-0");
-        assert_eq!(
-            left.fill.missing.iter().map(|(s, _)| format!("{s:?}")).collect::<Vec<_>>(),
-            ["Left"],
-            "левая полоса: {:?}",
-            left.fill.missing
-        );
-        assert!(
-            (left.fill.missing[0].1 - 19.064).abs() < 0.01,
-            "101 px при {} мм/px = {} мм",
-            win.mm_per_px,
-            left.fill.missing[0].1
-        );
-        assert!(matches!(left.fill.kind, FillKind::Crossfade), "{:?}", left.fill.kind);
-        assert!(matches!(right.fill.kind, FillKind::Patches), "{:?}", right.fill.kind);
-        assert!(
-            (right.fill.missing.iter().find(|(s, _)| format!("{s:?}") == "Right").unwrap().1
-                - 100.796)
-                .abs()
-                < 0.01,
-            "правая полоса: {:?}",
-            right.fill.missing
-        );
     }
 
     #[rstest]
@@ -593,6 +513,80 @@ mod tests {
             .expect_err("must fail");
         assert_eq!(e.rc(), 8);
         assert!(matches!(e, Error::SourceTooSmall { need, allow } if (allow - 2.0).abs() < 1e-9 && need > 2.0), "{e}");
+    }
+
+    /// Кадрирование, при котором стол целиком не влезает в фото, — отказ, а
+    /// не полоса. Сообщение обязано назвать и провал в мм, и минимальный
+    /// `--mm-per-px`, при котором фото ещё накрывает стол.
+    #[test]
+    fn framing_smaller_than_the_desk_is_a_refusal_not_a_band() {
+        let e = desk_fit(
+            (1786, 680),
+            &authors_desk(),
+            Anchor::Focus(0.0, 0.0),
+            (0.0, 0.0),
+            2.0,
+            Some(0.48),
+        )
+        .expect_err("окно шире кадра");
+        assert_eq!(e.rc(), 8, "{e}");
+        // 893 - 1786*0.48 = 35.72 мм справа, 340 - 680*0.48 = 13.6 мм снизу.
+        let text = e.to_string();
+        assert!(text.contains("35.7"), "провал в мм в тексте: {text}");
+        assert!(text.contains("--mm-per-px >= 0.500"), "минимум масштаба в тексте: {text}");
+    }
+
+    /// Отрицательный контроль: тот же кадр при cover-масштабе накрывает стол
+    /// ровно, и отказывать права нет.
+    #[test]
+    fn the_cover_scale_itself_is_never_a_refusal() {
+        let w = desk_fit((1786, 680), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0, Some(0.5))
+            .expect("cover-окно целиком в кадре");
+        assert!((w.w_px - 1786.0).abs() < 1e-9, "{}", w.w_px);
+        assert!((w.h_px - 680.0).abs() < 1e-9, "{}", w.h_px);
+    }
+
+    /// Сдвиг за край фото — тот же отказ, и минимум масштаба здесь крупнее
+    /// cover-числа: окно обязано уместить и сдвиг.
+    #[test]
+    fn a_shift_beyond_the_photo_is_a_refusal() {
+        let e = desk_fit((8930, 3400), &authors_desk(), Anchor::TopLeft, (150.0, 0.0), 4.0, None)
+            .expect_err("окно выехало за правый край кадра");
+        assert_eq!(e.rc(), 8, "{e}");
+        let text = e.to_string();
+        assert!(text.contains("150.0 mm"), "провал = сам сдвиг: {text}");
+        // (150 + 893) / 8930 = 0.11679 мм/px
+        assert!(text.contains("--mm-per-px >= 0.1167"), "минимум масштаба в тексте: {text}");
+    }
+
+    /// Минимальный масштаб из сообщения обязан быть рабочим: подставленный
+    /// обратно в `desk_fit`, он уже не отказывает.
+    #[test]
+    fn the_reported_minimum_scale_actually_covers_the_desk() {
+        let d = authors_desk();
+        for (src, anchor, shift) in [
+            ((1786_u32, 680_u32), Anchor::Focus(0.0, 0.0), (0.0, 0.0)),
+            ((8930, 3400), Anchor::TopLeft, (150.0, 0.0)),
+            ((2000, 8000), Anchor::BottomRight, (-100.0, -200.0)),
+        ] {
+            let e = desk_fit(src, &d, anchor, shift, 9.0, Some(0.01))
+                .expect_err("0.01 мм/px просит кадр больше самого себя");
+            let text = e.to_string();
+            let min: f64 = text
+                .split("--mm-per-px >= ")
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let w = desk_fit(src, &d, anchor, shift, 9.0, Some(min))
+                .unwrap_or_else(|e| panic!("{min} из «{text}» не покрывает стол: {e}"));
+            assert!(w.x_px >= -1e-9 && w.y_px >= -1e-9, "{:?} {:?}", w.x_px, w.y_px);
+            assert!(w.x_px + w.w_px <= f64::from(src.0) + 1e-6, "{:?}", w.w_px);
+            assert!(w.y_px + w.h_px <= f64::from(src.1) + 1e-6, "{:?}", w.h_px);
+        }
     }
 
     #[test]
@@ -760,7 +754,11 @@ mod tests {
         // панелей), а якорь и --shift на него не влияют
         let d = authors_desk();
         let plain = desk_fit((2944, 1280), &d, Anchor::Center, (0.0, 0.0), 4.0, None).expect("fit");
-        let shifted = desk_fit((2944, 1280), &d, Anchor::BottomRight, (120.0, 0.0), 4.0, None).expect("fit");
+        // Сдвиг по вертикали: по горизонтали cover-окно кадра 2944x1280 равно
+        // ширине стола, то есть запаса нет и любой `--shift X` теперь отказ.
+        let shifted =
+            desk_fit((2944, 1280), &d, Anchor::BottomRight, (0.0, -40.0), 4.0, None)
+                .expect("fit");
         assert_eq!(plain.upscale, plain.upscale());
         assert_eq!(plain.upscale, shifted.upscale);
         assert!((plain.upscale - 1.1504033).abs() < 5e-4, "{}", plain.upscale);
@@ -929,12 +927,14 @@ mod tests {
     #[test]
     fn window_rect_maps_its_fields_in_the_documented_order() {
         // rect() — вход Task 8 в геометрию окна: он обязан нести ровно
-        // (x, y, w, h), а не любую перестановку четырёх чисел
+        // (x, y, w, h), а не любую перестановку четырёх чисел. Сдвиг стоит
+        // по вертикали: у портрета горизонталь впритык, и вынос по ней —
+        // уже отказ rc 8, а не окно
         let w = desk_fit(
             (4592, 6888),
             &authors_desk(),
             Anchor::Focus(0.25, 0.75),
-            (120.0, 70.0),
+            (0.0, 70.0),
             2.0,
             None,
         )
@@ -955,21 +955,20 @@ mod tests {
     }
 
     #[test]
-    fn portrait_source_turns_horizontal_shift_into_overflow() {
+    fn a_portrait_photo_has_no_horizontal_slack_to_shift_into() {
         // Спека §5 «ключевое следствие»: у портрета отношение сторон уже
-        // стола, поэтому w_px == fw и горизонтального запаса нет — весь
-        // --shift dx уходит за правый край источника, а якорь BottomRight
-        // не даёт в x_px ничего
-        let w = desk_fit((4592, 6888), &authors_desk(), Anchor::BottomRight, (120.0, 0.0), 2.0, None)
-            .expect("fit");
-        let fw = 4592.0;
-        assert!((fw - w.w_px).abs() < 1e-6, "горизонтальный запас {} px", fw - w.w_px);
-        assert!((w.x_px - 120.0 / w.mm_per_px).abs() < 1e-9, "x_px={}", w.x_px);
-        // и ровно столько же торчит за границей источника
+        // стола, поэтому w_px == fw и горизонтального запаса нет совсем.
+        // Значит любой --shift dx уходит за правый край фото, и при якоре
+        // BottomRight (u = 1) не помогает даже укрупнение масштаба: правый
+        // край окна торчит на dx/s при любом конечном s.
+        let e = desk_fit((4592, 6888), &authors_desk(), Anchor::BottomRight, (120.0, 0.0), 2.0, None)
+            .expect_err("вынос за правый край");
+        assert_eq!(e.rc(), 8, "{e}");
+        let text = e.to_string();
+        assert!(text.contains("120.0 mm"), "провал = сам сдвиг: {text}");
         assert!(
-            (w.x_px + w.w_px - fw - 120.0 / w.mm_per_px).abs() < 1e-6,
-            "вынос за край {}",
-            w.x_px + w.w_px - fw
+            text.contains("no --mm-per-px covers"),
+            "по этой оси запаса нет ни при каком масштабе: {text}"
         );
     }
 
@@ -996,266 +995,128 @@ mod tests {
     #[test]
     fn focus_outside_the_unit_interval_is_a_further_shift() {
         // R25 (спека §7): диапазон [0,1] проверяет CLI на `--focus`,
-        // библиотека принимает любую конечную пару; вне отрезка фокус
-        // ведёт себя ровно как дальнейший вынос окна за источник
-        let w = desk_fit((9000, 2000), &authors_desk(), Anchor::Focus(2.0, 0.0), (0.0, 0.0), 2.0, None)
-            .expect("любой конечный фокус легален");
-        assert!((w.x_px - 2.0 * (9000.0 - w.w_px)).abs() < 1e-9, "x_px={}", w.x_px);
-        assert_eq!(w.y_px, 0.0);
-        assert!(w.x_px + w.w_px > 9000.0, "окно обязано торчать за правым краем");
+        // библиотека принимает любую конечную пару; вне отрезка фокус ведёт
+        // себя ровно как дальнейший вынос окна за фото, то есть отказ rc 8,
+        // а не паника, не NaN-окно и не код 3
+        let e = desk_fit((9000, 2000), &authors_desk(), Anchor::Focus(2.0, 0.0), (0.0, 0.0), 2.0, None)
+            .expect_err("фокус вне отрезка уводит окно за кадр");
+        assert_eq!(e.rc(), 8, "{e}");
     }
 
-    /// Окно при заданном `--shift` и его разбивка на панели. Порог —
-    /// аргумент: он обязан быть флагом, а не константой.
-    fn fits(shift_mm: (f64, f64), threshold: f64, src: (u32, u32)) -> Vec<PanelFit> {
+    /// План панелей при заданном кадрировании. Порога больше нет (R156):
+    /// вместе с достройкой поля ушёл и вердикт руки, поэтому `panel_fits`
+    /// принимает только окно и стол.
+    fn fits(src: (u32, u32), mm_per_px: Option<f64>, shift_mm: (f64, f64)) -> Vec<PanelFit> {
         let d = authors_desk();
-        let w = desk_fit(src, &d, Anchor::TopLeft, shift_mm, 4.0, None).expect("window");
-        panel_fits(&w, &d, threshold)
+        let w = desk_fit(src, &d, Anchor::TopLeft, shift_mm, 4.0, mm_per_px).expect("window");
+        panel_fits(&w, &d)
     }
 
     #[test]
-    fn no_shift_gives_two_panels_with_no_fill() {
-        let f = fits((0.0, 0.0), 60.0, (8930, 3400));
+    fn no_shift_splits_the_desk_at_the_panel_border() {
+        // cover-масштаб кадра 8930x3400 ровно 0.1 мм/px: 270 мм HDMI-0 это
+        // 2700 px, а DP-2 начинается на 295 мм от левого края стола
+        let f = fits((8930, 3400), None, (0.0, 0.0));
         assert_eq!(f.len(), 2);
         assert_eq!((f[0].name.as_str(), f[1].name.as_str()), ("HDMI-0", "DP-2"));
-        assert_eq!((f[0].src.x, f[0].src.w), (0.0, 2700.0));
-        assert_eq!((f[0].src.y, f[0].src.h), (0.0, 3400.0));
-        // DP-2 начинается на 295 мм от левого края стола: 295 / 0.1 = 2950 px
-        assert_eq!((f[1].src.x, f[1].src.w), (2950.0, 5980.0));
-        for p in &f {
-            assert!(matches!(p.fill.kind, FillKind::None), "{:?}", p.fill);
-            assert!(p.fill.missing.is_empty());
-        }
-    }
-
-    #[test]
-    fn shift_right_exhausts_the_right_panel_by_exactly_the_shift_in_mm() {
-        let f = fits((150.0, 0.0), 60.0, (8930, 3400));
-        assert!(matches!(f[0].fill.kind, FillKind::None), "левая панель в безопасности: {:?}", f[0].fill);
-        assert_eq!(f[1].src.x, 1500.0 + 2950.0);
-        assert_eq!(f[1].src.right(), 4450.0 + 5980.0); // 10430 > 8930
-        assert_eq!(f[1].fill.missing.as_slice(), &[(Side::Right, 150.0)]);
-        assert!(matches!(f[1].fill.kind, FillKind::Patches));
-        // present = то, что реально есть в источнике
-        assert_eq!((f[1].fill.present.x, f[1].fill.present.right()), (4450.0, 8930.0));
-        assert_eq!(f[1].fill.present.w, 8930.0 - 4450.0);
-    }
-
-    #[test]
-    fn shift_left_puts_the_field_under_the_icons() {
-        let f = fits((-150.0, 0.0), 60.0, (8930, 3400));
-        assert_eq!(f[0].src.x, -1500.0);
-        assert_eq!(f[0].fill.missing.as_slice(), &[(Side::Left, 150.0)]);
-        assert!(matches!(f[0].fill.kind, FillKind::Patches));
-        assert_eq!(f[0].fill.present.x, 0.0);
-        assert_eq!(f[0].fill.present.w, 2700.0 - 1500.0);
-    }
-
-    #[test]
-    fn small_field_takes_crossfade_not_patches() {
-        // 40 мм < 60 мм
-        let f = fits((-40.0, 0.0), 60.0, (8930, 3400));
-        assert_eq!(f[0].fill.gap_mm, 40.0);
-        assert!(matches!(f[0].fill.kind, FillKind::Crossfade), "{:?}", f[0].fill.kind);
-    }
-
-    #[test]
-    fn threshold_is_a_flag_not_a_constant() {
-        let a = fits((-40.0, 0.0), 30.0, (8930, 3400));
-        assert!(matches!(a[0].fill.kind, FillKind::Patches));
-        let b = fits((-40.0, 0.0), 150.0, (8930, 3400));
-        assert!(matches!(b[0].fill.kind, FillKind::Crossfade));
-    }
-
-    #[test]
-    fn exactly_the_threshold_is_still_crossfade() {
-        // спека §6: «поле <= 60 мм» — знак сравнения включительный, поэтому
-        // ровно 60 мм остаётся crossfade, а 61 мм уже уходит в патчи. Сам
-        // знак `<=` различает и контраст 150 мм при пороге 150 в
-        // unusable_threshold_falls_to_patches_not_a_silent_crossfade; этот
-        // тест держит ту же границу на shipped значении порога — 60 мм по
-        // спеке §7, тогда как 150 там подобрано под геометрию фикстуры
-        let at = fits((-60.0, 0.0), 60.0, (8930, 3400));
-        assert_eq!(at[0].fill.gap_mm, 60.0);
-        assert!(matches!(at[0].fill.kind, FillKind::Crossfade), "{:?}", at[0].fill);
-        let over = fits((-61.0, 0.0), 60.0, (8930, 3400));
-        assert_eq!(over[0].fill.gap_mm, 61.0);
-        assert!(matches!(over[0].fill.kind, FillKind::Patches), "{:?}", over[0].fill);
-    }
-
-    #[test]
-    fn vertical_shift_reports_top_and_bottom() {
-        let f = fits((0.0, -50.0), 60.0, (8930, 3400));
-        assert_eq!(f[0].fill.missing.as_slice(), &[(Side::Top, 50.0)]);
-        let g = fits((0.0, 50.0), 60.0, (8930, 3400));
-        assert_eq!(g[0].fill.missing.as_slice(), &[(Side::Bottom, 50.0)]);
-    }
-
-    #[test]
-    fn corner_shift_reports_two_sides_and_max_gap() {
-        let f = fits((-150.0, -50.0), 60.0, (8930, 3400));
-        assert_eq!(f[0].fill.missing.len(), 2);
-        assert!(f[0].fill.missing.contains(&(Side::Left, 150.0)));
-        assert!(f[0].fill.missing.contains(&(Side::Top, 50.0)));
-        assert_eq!(f[0].fill.gap_mm, 150.0);
-    }
-
-    #[test]
-    fn dst_rects_are_the_canvas_rects_untouched() {
-        let f = fits((150.0, 0.0), 60.0, (8930, 3400));
+        assert!(f[0].src.x.abs() < 1e-9, "{:?}", f[0].src);
+        assert!((f[0].src.w - 2700.0).abs() < 1e-6, "{:?}", f[0].src);
+        assert!((f[0].src.h - 3400.0).abs() < 1e-6, "{:?}", f[0].src);
+        assert!((f[1].src.x - 2950.0).abs() < 1e-6, "{:?}", f[1].src);
+        assert!((f[1].src.w - 5980.0).abs() < 1e-6, "{:?}", f[1].src);
+        // dst — прямоугольники канваса без изменений: план не двигает экраны
         assert_eq!(f[0].dst, RectPx { x: 0, y: 0, w: 1024, h: 1280 });
         assert_eq!(f[1].dst, RectPx { x: 1024, y: 200, w: 1920, h: 1080 });
-    }
-
-    #[test]
-    fn panorama_wider_than_desk_runs_out_vertically_instead() {
-        // 8930 x 1200 => окно по высоте = весь источник, и дыра обязана
-        // появляться по вертикали, а не по горизонтали
-        let d = authors_desk();
-        let w = desk_fit((8930, 1200), &d, Anchor::TopLeft, (0.0, 0.0), 4.0, None).expect("w");
-        assert!((w.h_px - 1200.0).abs() < 1e-6, "h_px={}", w.h_px);
-        let f = panel_fits(&w, &d, 60.0);
-        assert!(f.iter().all(|p| p.fill.missing.is_empty()), "при нулевом сдвиге дыр нет");
-        // по вертикали запас ровно ноль, поэтому -80 мм дают ровно 80 мм
-        // провала; сравнение с допуском, а не точное: здесь как раз то
-        // место, где край окна сходится с границей источника через ulp
-        let g = fits((0.0, -80.0), 60.0, (8930, 1200));
-        assert!((g[0].fill.gap_mm - 80.0).abs() < 1e-6, "gap_mm={}", g[0].fill.gap_mm);
-    }
-
-    #[test]
-    fn field_px_comes_from_panel_mm_not_from_source_px() {
-        // 60 мм поля на HDMI-0: 1024 px / 270 мм = 3.7926 px/мм -> 228 px холста.
-        // Считается на контентном пути (`content_rect`), которым рисует
-        // `tiles`: плотность источника сюда домножать нельзя — это перевело
-        // бы мм в пиксели дважды.
-        let f = fits((-60.0, 0.0), 60.0, (8930, 3400));
-        assert_eq!(f[0].fill.missing.as_slice(), &[(Side::Left, 60.0)]);
-        assert_eq!(
-            content_rect(&f[0]).expect("content").x,
-            228,
-            "60 мм на HDMI-0 = 228 px поля"
-        );
-        // у DP-2 при том же сдвиге левой дыры нет вообще: src.x = 2350 > 0,
-        // значит и содержимое начинается с нулевой колонки панели
-        assert!(f[1].fill.missing.is_empty(), "{:?}", f[1].fill.missing);
-        assert_eq!(
-            content_rect(&f[1]).expect("content").x,
-            0,
-            "у DP-2 левого поля нет"
-        );
-        // те же 60 мм поля на DP-2 даёт другой сдвиг: rel_x 295 мм съедается
-        // первым, значит нужно -355 мм. Плотность здесь 1920 px / 598 мм =
-        // 3.2107 px/мм -> 193 px холста, а не 228
-        let g = fits((-355.0, 0.0), 60.0, (8930, 3400));
-        assert_eq!(g[1].fill.missing.as_slice(), &[(Side::Left, 60.0)]);
-        assert_eq!(
-            content_rect(&g[1]).expect("content").x,
-            193,
-            "те же 60 мм на DP-2 = 193 px, а не 228"
-        );
-        // обе оси panel_mm читаются отчётом (`cli::density`), поэтому
-        // закреплены напрямую: анаморфность экрана (3.793x3.765 и 3.211x3.214)
-        // иначе потерялась бы молча
+        // плотности читает отчёт (`cli::density`): анаморфность экрана
+        // (3.793x3.765 и 3.211x3.214 px/мм) иначе потерялась бы молча
         assert_eq!(f[0].panel_mm, (270.0, 340.0));
         assert_eq!(f[1].panel_mm, (598.0, 336.0));
     }
 
     #[test]
-    fn panel_wholly_past_the_source_has_an_empty_present_and_overflow_gap() {
-        // dx = +2000 мм: HDMI-0 целиком за правым краем (src 20000..22700 при
-        // ширине источника 8930), пересечение обязано схлопнуться в нуль
-        let f = fits((2000.0, 0.0), 60.0, (8930, 3400));
-        assert!(f[0].fill.present.is_empty(), "{:?}", f[0].fill.present);
-        assert_eq!(f[0].fill.present.w, 0.0);
-        assert!(f[1].fill.present.is_empty(), "{:?}", f[1].fill.present);
-        // дыра — вынос за границу источника (22700 - 8930) * 0.1 = 1377 мм, а
-        // не весь сдвиг 2000 мм: левый край панели за источником не торчал
-        assert_eq!(f[0].fill.missing.as_slice(), &[(Side::Right, 1377.0)]);
-        assert_eq!(f[0].fill.gap_mm, 1377.0);
-        assert!(matches!(f[0].fill.kind, FillKind::Patches), "{:?}", f[0].fill);
-        // провал (1377 мм) шире панели, и в плане он не зажимается: вся
-        // панель уходит под достройку. На контентном пути это видно как
-        // отсутствие содержимого — `content_rect` обязан отдать None, а не
-        // урезанный прямоугольник (обрезка по экрану — Task 11)
-        assert!(content_rect(&f[0]).is_none(), "{:?}", content_rect(&f[0]));
+    fn a_legal_shift_moves_the_whole_window_in_the_source() {
+        // 0.15 мм/px вместо cover-0.1: окно 5953 px при кадре 8930, поэтому
+        // запас 2977 px = 446 мм и сдвиг 150 мм легален
+        let f = fits((8930, 3400), Some(0.15), (150.0, 0.0));
+        // 150 мм / 0.15 = 1000 px — настолько сдвинут левый край HDMI-0
+        assert!((f[0].src.x - 1000.0).abs() < 1e-6, "{:?}", f[0].src);
+        assert!((f[0].src.w - 1800.0).abs() < 1e-3, "{:?}", f[0].src);
+        // DP-2 начинается на 295 мм от края стола, то есть 1000 + 295/0.15:
+        // между панелями в источнике остаётся 25 мм мёртвого зазора
+        assert!((f[1].src.x - 2966.6667).abs() < 1e-3, "{:?}", f[1].src);
+        assert!((f[1].src.right() - 6953.3333).abs() < 1e-3, "{:?}", f[1].src);
     }
 
+    /// Инвариант, ради которого и сделан отказ rc 8: у принятого кадрирования
+    /// каждая панель берёт содержимое целиком из фото. Как только это
+    /// перестанет выполняться, `crop_src` начнёт молча усекать тайл, и шов
+    /// разъедется в миллиметрах.
     #[test]
-    fn unusable_threshold_falls_to_patches_not_a_silent_crossfade() {
-        let f = fits((-150.0, 0.0), f64::NAN, (8930, 3400));
-        // gap_mm <= NaN ложно, поэтому при битом пороге ветка Crossfade
-        // недостижима: молчаливого crossfade не бывает, вердикт — самый
-        // строгий из двух возможных
-        assert_eq!(f[0].fill.gap_mm, 150.0);
-        assert!(matches!(f[0].fill.kind, FillKind::Patches), "{:?}", f[0].fill);
-        // тот же сдвиг при конечном пороге даёт crossfade: отвергнут именно
-        // порог, а не геометрия
-        let ok = fits((-150.0, 0.0), 150.0, (8930, 3400));
-        assert!(matches!(ok[0].fill.kind, FillKind::Crossfade), "{:?}", ok[0].fill);
-    }
-
-    #[test]
-    fn physically_flush_edge_is_not_a_field() {
-        // R30: источник 3739 x 1737, стол 893 x 340 мм. Правый край DP-2 —
-        // (295 * inv + 598 * inv) с двумя округлениями, то есть
-        // 3739.0000000000005 при границе источника 3739: фантомная дыра
-        // 1.086e-13 мм. Половина пикселя окна здесь 0.1194 мм, и панель,
-        // которая легла впритык, обязана остаться без поля, а не уходить в
-        // Crossfade из-за единиц ulp
-        let f = fits((0.0, 0.0), 60.0, (3739, 1737));
-        assert_eq!(f.len(), 2);
-        for p in &f {
-            assert!(p.fill.missing.is_empty(), "{}: {:?}", p.name, p.fill.missing);
-            assert!(matches!(p.fill.kind, FillKind::None), "{}: {:?}", p.name, p.fill);
+    fn every_planned_panel_lies_inside_the_photo() {
+        for (src, mm, shift) in [
+            ((8930u32, 3400u32), None, (0.0, 0.0)),
+            ((4592, 6888), None, (0.0, 0.0)),
+            ((2000, 8000), None, (0.0, 0.0)),
+            ((8930, 3400), Some(0.15), (150.0, 0.0)),
+            ((2000, 8000), Some(0.5), (0.0, 400.0)),
+        ] {
+            let f = fits(src, mm, shift);
+            assert_eq!(f.len(), 2, "{src:?} {mm:?} {shift:?}");
+            for p in &f {
+                assert!(p.src.x >= -1e-9 && p.src.y >= -1e-9, "{src:?} {mm:?} {shift:?} {:?}", p.src);
+                assert!(
+                    p.src.right() <= f64::from(src.0) + 1e-6,
+                    "{src:?} {mm:?} {shift:?} {:?}",
+                    p.src
+                );
+                assert!(
+                    p.src.bottom() <= f64::from(src.1) + 1e-6,
+                    "{src:?} {mm:?} {shift:?} {:?}",
+                    p.src
+                );
+            }
         }
     }
 
     #[test]
-    fn field_over_half_a_window_pixel_survives_the_tolerance() {
-        // Верхний край пары, закрепляющей множитель 0.5 в допуске (R30).
-        // Фикстура даёт mm_per_px ровно 0.1, значит допуск — 0.05 мм. Провал
-        // окна на -0.08 мм это -0.7999999999999999 px: дыра меньше пикселя
-        // окна, но больше половины, поэтому обязана остаться в missing ровно
-        // со своим размером — обратный ход (-0.08 / 0.1) * 0.1 в f64 даёт
-        // бит-в-бит 0.08, и ассерт ниже точный. На холсте такое поле
-        // округляется до нуля пикселей, то есть содержимое занимает панель
-        // целиком, а вердикт обязан быть Crossfade
-        let f = fits((-0.08, 0.0), 60.0, (8930, 3400));
-        assert_eq!(f[0].fill.missing.as_slice(), &[(Side::Left, 0.08)]);
-        assert_eq!(f[0].fill.gap_mm, 0.08);
-        assert!(matches!(f[0].fill.kind, FillKind::Crossfade), "{:?}", f[0].fill);
-        let c = content_rect(&f[0]).expect("content");
-        assert_eq!((c.x, c.w), (0, f[0].dst.w), "0.08 мм поля = 0.3 px -> 0 px");
+    fn overhang_over_half_a_window_pixel_is_refused() {
+        // mm_per_px ровно 0.1, значит допуск 0.05 мм. Провал 0.08 мм это
+        // 0.8 px окна: меньше пикселя, но больше половины, поэтому отказ
+        let e = desk_fit((8930, 3400), &authors_desk(), Anchor::TopLeft, (-0.08, 0.0), 4.0, None)
+            .expect_err("0.08 мм = 0.8 px окна за край");
+        assert_eq!(e.rc(), 8, "{e}");
     }
 
     #[test]
-    fn field_under_half_a_window_pixel_is_forgiven() {
-        // Нижний край той же пары: -0.045 мм дают дыру 0.045 мм, что ниже
-        // допуска 0.05 мм, поэтому сторона не считается имеющей поле —
-        // missing пустой, вердикт None, достройки нет вовсе. Границу ровно
-        // 0.05 мм не пиним: она лежит на самом допуске и держится на
-        // округлении, то есть была бы нестабильным пином
-        let f = fits((-0.045, 0.0), 60.0, (8930, 3400));
-        assert!(f[0].fill.missing.is_empty(), "{:?}", f[0].fill.missing);
-        assert!(matches!(f[0].fill.kind, FillKind::None), "{:?}", f[0].fill);
+    fn overhang_under_half_a_window_pixel_is_forgiven() {
+        // Нижний край той же пары: -0.045 мм дают 0.45 px, что ниже допуска,
+        // поэтому кадр принят. Границу ровно 0.05 мм не пиним: она лежит на
+        // самом допуске и держится на округлении
+        let w = desk_fit((8930, 3400), &authors_desk(), Anchor::TopLeft, (-0.045, 0.0), 4.0, None)
+            .expect("0.045 мм меньше половины пикселя окна");
+        assert!(w.x_px < 0.0, "окно всё равно выехало за левый край: {}", w.x_px);
     }
 
     #[test]
-    fn panel_without_a_single_source_pixel_is_never_a_crossfade() {
-        // R31: -355 мм при пороге 400 мм. У HDMI-0 src = -3550..-850 px,
-        // пересечение с источником пустое, а дыра 355 мм в порог влезает —
-        // прежний код давал Crossfade над нулём пикселей источника.
-        // Кроссфейдить нечем, поэтому вердикт обязан быть Patches
-        // независимо от порога
-        let f = fits((-355.0, 0.0), 400.0, (8930, 3400));
-        assert!(f[0].fill.present.is_empty(), "{:?}", f[0].fill.present);
-        assert_eq!(f[0].fill.gap_mm, 355.0);
-        assert!(matches!(f[0].fill.kind, FillKind::Patches), "{:?}", f[0].fill);
-        // правило попанельное: у DP-2 (src -600..5380) содержимое есть, и он
-        // при том же пороге остаётся crossfade
-        assert!(!f[1].fill.present.is_empty(), "{:?}", f[1].fill.present);
-        assert!(matches!(f[1].fill.kind, FillKind::Crossfade), "{:?}", f[1].fill);
+    fn a_flush_cover_window_is_not_a_refusal() {
+        // R30: источник 3739x1737 при столе 893x340 мм. Правый край окна
+        // сходится с границей кадра через ulp: 3739.0000000000005 при 3739,
+        // то есть фантомный провал 1.086e-13 мм. Половина пикселя окна здесь
+        // 0.119 мм, поэтому единицы ulp отказа не дают
+        let w = desk_fit((3739, 1737), &authors_desk(), Anchor::TopLeft, (0.0, 0.0), 4.0, None)
+            .expect("cover-окно впритык к краю кадра");
+        assert!((w.x_px + w.w_px - 3739.0).abs() < 1e-6, "{}", w.x_px + w.w_px);
+    }
+
+    #[test]
+    fn a_photo_short_in_the_other_axis_refuses_there_too() {
+        // 8930x1200: по высоте окно равно всему источнику, поэтому -80 мм
+        // уходят за верхний край ровно на 80 мм, хотя по горизонтали запас
+        // огромный. Проверяется ось, а не «фото шире стола»
+        let e = desk_fit((8930, 1200), &authors_desk(), Anchor::TopLeft, (0.0, -80.0), 4.0, None)
+            .expect_err("кадра не хватает по высоте");
+        assert_eq!(e.rc(), 8, "{e}");
+        assert!(e.to_string().contains("80.0 mm"), "{e}");
     }
 
     #[test]

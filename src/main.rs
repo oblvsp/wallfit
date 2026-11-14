@@ -53,13 +53,10 @@ fn probe(p: cli::Probe) -> Result<(), Error> {
     Ok(())
 }
 
-/// Одно фото -> холст раскладки с приёмкой зоны иконок.
+/// Одно фото -> холст раскладки.
 fn fit(f: cli::Fit) -> Result<(), Error> {
     let layout =
         cli::resolve_layout(f.monitors.as_ref(), f.config.as_ref(), f.bezels.as_deref())?;
-    // Хост зоны проверяется сразу по раскладке: неизвестная панель — rc 3 до
-    // того, как мы вообще посмотрели на входной файл.
-    let icon_zone = cli::icon_zone_of(&layout, f.icon_zone.as_deref())?;
     // Значения `--focus`/`--shift` разбираем мы, а не clap (решение 102):
     // приставленный `value_parser` переписывал наш `ConfigInvalid` в
     // usage-ошибку, и битая форма флага уходила с rc 2 вместо rc 3.
@@ -74,7 +71,7 @@ fn fit(f: cli::Fit) -> Result<(), Error> {
         .map(|text| cli::parse_pair("--shift", text))
         .transpose()?;
     let anchor = cli::anchor_of(focus, f.gravity.as_deref())?;
-    cli::check_number("threshold-mm", f.threshold_mm, false)?;
+    cli::check_number("allow-upscale", f.allow_upscale, false)?;
     if f.preview.is_some() {
         // Масштаб листа проверяется только когда лист вообще рисуется:
         // `FitArgs.preview_px_per_mm` без `--preview` не читается.
@@ -93,15 +90,8 @@ fn fit(f: cli::Fit) -> Result<(), Error> {
             anchor,
             shift_mm: shift.unwrap_or((0.0, 0.0)),
             mm_per_px: f.mm_per_px,
-            threshold_mm: f.threshold_mm,
             allow_upscale: f.allow_upscale,
-            fill: f.fill,
-            synthesizer: f.synthesizer,
-            seed: f.seed,
-            threads: f.threads,
         },
-        scrim: f.scrim,
-        icon_zone,
     };
     let rep = wallfit::fit_file(&args, &layout)?;
     let out = std::io::stdout();
@@ -110,19 +100,6 @@ fn fit(f: cli::Fit) -> Result<(), Error> {
         cli::print_json(&rep, &mut handle)?;
     } else {
         cli::print_table(&rep, &mut handle)?;
-    }
-    // Замер уже сделан в `fit_file`, поэтому сюда попадает ровно тот вердикт,
-    // который раньше был основанием отказа. Порог печатается из
-    // `quality::MIN_CONTRAST` (решение 106): второй источник числа `3:1`
-    // разошёлся бы с отчётом молча.
-    if !rep.conflict.is_legible() {
-        eprintln!(
-            "wallfit: warning: icon zone unreadable: {:.2}% of pixels below {:.0}:1 \
-             (min contrast {:.2}:1); written anyway, readability is judged by eye",
-            rep.conflict.pct(),
-            wallfit::quality::MIN_CONTRAST,
-            rep.conflict.min_cr
-        );
     }
     Ok(())
 }
