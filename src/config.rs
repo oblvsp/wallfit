@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
-use crate::layout::{Layout, Monitor};
+use crate::layout::{bezel_for, Layout, Monitor};
 
 /// Верхняя граница рамки: то же число, что клампит апстрим (`settings.py:141`).
 /// Апстрим обрезает молча, мы — `Error::BezelOutOfRange` (rc=3), как требует
@@ -211,6 +211,31 @@ pub fn bezels_from_config(path: &Path) -> Result<BTreeMap<String, f64>, Error> {
     Ok(out)
 }
 
+/// `--bezels` на пути `--monitors` (§7): явная карта перекрывает
+/// рамки, причитанные из файла. Пишет в ОБА места: поле
+/// `Monitor::bezel_mm` — из него считают стол (`desk_geometry`,
+/// `src/desk.rs:130`) и лист `--preview` (`preview::desk_preview`), а карта
+/// `layout.bezels` — общий ключ `"*"` и печать `probe`. Одно только
+/// поле бы молча игнорировалось там, где читается карта, и наоборот.
+///
+/// Каждое значение проходит ту же `check_bezel` (0..=40 мм, §4), что и
+/// раскладка из файла: без неё живой путь (`layout::detect`) отверг бы
+/// `HDMI-0=45` с rc 3, а тот же параметр по `--monitors` прошёл бы с rc 0.
+/// Порядок проверки — сначала вся карта, потом запись: половина
+/// применённых рамок при ошибке была бы хуже отказа.
+pub fn apply_bezels(layout: &mut Layout, bezels: &BTreeMap<String, f64>) -> Result<(), Error> {
+    for (name, value) in bezels {
+        check_bezel(name, *value)?;
+    }
+    for m in &mut layout.monitors {
+        if let Some(value) = bezel_for(bezels, &m.name) {
+            m.bezel_mm = value;
+        }
+    }
+    layout.bezels = bezels.clone();
+    Ok(())
+}
+
 /// `$XDG_CONFIG_HOME/wallgen-app/config.json`, иначе `$HOME/.config/...`.
 /// Хардкода `~/.wallgen` нет: путь собирается из переменных окружения.
 pub fn default_config_path() -> Option<PathBuf> {
@@ -277,6 +302,32 @@ mod tests {
         bezels.insert("HDMI-0".to_string(), 20.0);
         assert_eq!(l.bezels, bezels);
         assert_eq!(l.bezels.get("*"), None);
+    }
+
+    /// `apply_bezels` (решение 3 к Task 15): флаг пишет в поле
+    /// `Monitor::bezel_mm` — оттуда рамку читают стол и лист
+    /// `--preview`; ключ `"*"` достигает монитора без именной
+    /// записи, именная перекрывает её, а значение вне 0..=40
+    /// отвергается ДО записи: половина применённых рамок
+    /// была бы хуже отказа, и это единственная проверка, которая
+    /// заметит порядок «сначала пиши, потом проверяй».
+    #[test]
+    fn apply_bezels_writes_monitor_field_and_validates_first() {
+        let mut l = read_monitors(&fixture("layout.json")).expect("reads");
+        let mut b = BTreeMap::new();
+        b.insert("*".to_string(), 3.0);
+        b.insert("DP-2".to_string(), 9.0);
+        apply_bezels(&mut l, &b).expect("применяется");
+        assert_eq!(l.monitors[0].bezel_mm, 3.0, "wildcard для HDMI-0");
+        assert_eq!(l.monitors[1].bezel_mm, 9.0, "именная запись перекрывает wildcard");
+        assert_eq!(l.bezels, b, "карта перезаписана целиком");
+
+        let mut over = BTreeMap::new();
+        over.insert("HDMI-0".to_string(), 45.0);
+        let e = apply_bezels(&mut l, &over).expect_err("вне 0..=40");
+        assert_eq!(e.rc(), 3);
+        assert_eq!(l.monitors[0].bezel_mm, 3.0, "при ошибке рамка не изменена");
+        assert_eq!(l.bezels, b, "и карта тоже");
     }
 
     #[test]

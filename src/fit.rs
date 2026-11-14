@@ -19,7 +19,7 @@ pub enum Anchor {
     /// пару (R25): вне отрезка фокус ведёт себя ровно как дальнейший
     /// сдвиг окна, а окно не зажимается в границы источника (спека §5).
     /// Сам отрезок проверяет CLI на `--focus` (Task 15 `cli::anchor_of`,
-    /// спека §7, rc 2), а не `desk_fit`.
+    /// спека §7, rc 3), а не `desk_fit`.
     Focus(f64, f64),
 }
 
@@ -234,6 +234,20 @@ pub enum Side {
     Bottom,
 }
 
+/// Имя стороны в отчёте. Один источник слов для таблицы
+/// и `--json` (Task 15): вывод не может назвать сторону иначе, чем
+/// её печатает другой форматтер.
+impl std::fmt::Display for Side {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Side::Left => "left",
+            Side::Right => "right",
+            Side::Top => "top",
+            Side::Bottom => "bottom",
+        })
+    }
+}
+
 /// Стратегия достройки поля. `panel_fits` конструирует только
 /// `None | Crossfade | Patches`. `Mirror | Edge | Stretch` здесь не создаёт
 /// никто: спека §6 отвергла их замерами (edge и stretch — мёртвые зоны с
@@ -248,6 +262,22 @@ pub enum FillKind {
     Edge,
     Stretch,
     Patches,
+}
+
+/// Строка вердикта достройки для отчёта (Task 15). Совпадает с
+/// именами `--fill`, поэтому `fill: "patches"` в таблице и в `--json`
+/// означает тот же variant, что пришёл из флага.
+impl std::fmt::Display for FillKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            FillKind::None => "none",
+            FillKind::Crossfade => "crossfade",
+            FillKind::Mirror => "mirror",
+            FillKind::Edge => "edge",
+            FillKind::Stretch => "stretch",
+            FillKind::Patches => "patches",
+        })
+    }
 }
 
 /// Что достраивать на одной панели: реальная часть окна, стороны провала и

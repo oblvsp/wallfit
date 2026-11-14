@@ -1,5 +1,6 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod cli;
 pub mod config;
 pub mod desk;
 pub mod error;
@@ -32,7 +33,18 @@ use crate::synth::SynthConfig;
 /// типа нет — их задаёт CLI (Task 15) из флагов.
 #[derive(Debug, Clone)]
 pub struct Render {
-    /// Файл `--monitors`, из которого берётся раскладка.
+    /// Путь тестовой фикстуры, и только.
+    ///
+    /// Боевой путь раскладку из этого поля НЕ читает: CLI (Task 15)
+    /// разрешает её по приоритетам §7 (`--monitors` > живой `xrandr`,
+    /// `--bezels` > `config.json` апстрима) и инжектит готовую `Layout`
+    /// в [`fit_file`] и [`plan_with_layout`]. Так `--monitors`, `--config`
+    /// и `xrandr` не могут разойтись с тем, что видит рендер.
+    ///
+    /// Поле осталось, потому что [`Render::authors_default`] и [`plan`]
+    /// читают фикстуру авторов, и равенство двух путей закреплено тестом
+    /// `plan_agrees_with_plan_with_layout`: если бы `monitors` превратился
+    /// во второй никем не проверяемый источник геометрии, тест упал бы.
     pub monitors: PathBuf,
     /// Куда ставить окно внутри источника (`--anchor`, `--focus`).
     pub anchor: Anchor,
@@ -58,7 +70,10 @@ pub struct Render {
 /// Стратегия достройки поля, запрошенная вызывающим (спека, раздел 6).
 /// `Auto` оставляет вердикт `panel_fits` (он считает `gap_mm` и порог),
 /// остальные руки переопределяют его через [`Fill::kind_override`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// `ValueEnum` прямо на рабочем типе (решение 1): `--fill` принимает те же
+// варианты, что и библиотека, поэтому строка флага, строка отчёта и
+// переопределение `kind_override` расходятся только вместе.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Fill {
     Auto,
     Mirror,
@@ -339,6 +354,23 @@ mod tests {
     use super::*;
     use crate::quality::Scrim;
     use image::RgbaImage;
+
+    /// Боевой путь CLI — `plan_with_layout`: `main` разрешает
+    /// раскладку ОДИН раз (`cli::resolve_layout`, с учётом `--bezels`)
+    /// и передаёт готовую в `fit_file`. `plan` читает путь из
+    /// `Render.monitors`, и если бы это поле жило отдельной логикой,
+    /// расхождение было бы невидно тестам. Равенство побитовое:
+    /// планы считают одни и те же функции, а не похожие.
+    #[test]
+    fn plan_agrees_with_plan_with_layout() {
+        let opts = Render::authors_default();
+        let layout = config::read_monitors(&opts.monitors).expect("фикстура авторов читается");
+        let src = (1786_u32, 680_u32);
+        let by_path = plan(src, &opts).expect("план по пути");
+        let by_layout = plan_with_layout(src, &layout, &opts).expect("план по раскладке");
+        assert_eq!(by_path, by_layout);
+        assert_eq!(by_path.len(), layout.monitors.len(), "по одной записи на панель");
+    }
 
     /// Вход под всю зону иконок: сплошной белый кадр 2000x870. Белой подписи
     /// такой фон даёт контраст ровно 1.0000, то есть 100 % конфликтных пикселей

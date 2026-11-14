@@ -1,0 +1,15 @@
+#!/bin/sh
+# Заглушка xrandr --listmonitors для тестов кодов возврата.
+# Формат строк — ровно тот, что разбирает layout::parse_monitor_line (Task 4):
+# ИМЯ/ШИРИНА/ммШ x ВЫСОТА/ммВ+смX+смY, то есть мм стоят в порядке сторон,
+# а не «340x270» перемешанно (решение 5).
+case "${XRANDR_STUB:-list}" in
+  nomm)
+    printf 'Monitors: 1\n 0: +*HDMI-0 1024/0x1280/0+0+0  HDMI-0\n'
+    ;;
+  *)
+    printf 'Monitors: 2\n'
+    printf ' 0: +*HDMI-0 1024/270x1280/340+0+0  HDMI-0\n'
+    printf ' 1: +DP-2 1920/598x1080/336+1024+200  DP-2\n'
+    ;;
+esac

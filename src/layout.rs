@@ -7,7 +7,7 @@ use std::process::Command;
 /// Порт значения из апстрима (`engine.py:panel_mm`), не выдуманное число.
 const ROTATION_TOLERANCE: f64 = 0.03;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Monitor {
     pub name: String,
     pub x: i32,
@@ -171,7 +171,7 @@ pub fn parse_monitor_line(line: &str) -> Option<MonitorRaw> {
     })
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Layout {
     pub width: u32,
     pub height: u32,

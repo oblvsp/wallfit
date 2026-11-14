@@ -69,13 +69,28 @@ impl Conflict {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Тот же мотив, что у `crate::Fill` (решение 1): `--scrim auto` и
+// `quality.scrim == "auto"` обязаны быть одним variant'ом.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Scrim {
     Never,
     /// попиксельно: легальные по контрасту пиксели остаются как есть
     Auto,
     /// одна плёнка на всю зону, размер без замера зоны
     Force,
+}
+
+/// Строка режима плёнки в отчёте: те же слова, что и у `--scrim`
+/// (`ValueEnum` без явных имён), поэтому конфиг `scrim: "auto"` и
+/// `scrim` в `--json` не могут разойтись (решение 1).
+impl std::fmt::Display for Scrim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Scrim::Never => "never",
+            Scrim::Auto => "auto",
+            Scrim::Force => "force",
+        })
+    }
 }
 
 fn clamp_zone(zone: RectPx, img: &RgbaImage) -> RectPx {
