@@ -101,7 +101,6 @@ fn fit(f: cli::Fit) -> Result<(), Error> {
         },
         scrim: f.scrim,
         icon_zone,
-        allow_icon_conflict: f.allow_icon_conflict,
     };
     let rep = wallfit::fit_file(&args, &layout)?;
     let out = std::io::stdout();
@@ -111,15 +110,14 @@ fn fit(f: cli::Fit) -> Result<(), Error> {
     } else {
         cli::print_table(&rep, &mut handle)?;
     }
-    // Спецификация §7: `--allow-icon-conflict` не отменяет замер, а понижает
-    // rc 9 до предупреждения в stderr при rc 0. Замер уже сделан в
-    // `fit_file`, поэтому сюда попадает ровно тот же вердикт, что дал бы
-    // отказ. Порог печатается из `quality::MIN_CONTRAST` (решение 106):
-    // второй источник числа `3:1` разошёлся бы с отказом молча.
-    if f.allow_icon_conflict && !rep.conflict.is_legible() {
+    // Замер уже сделан в `fit_file`, поэтому сюда попадает ровно тот вердикт,
+    // который раньше был основанием отказа. Порог печатается из
+    // `quality::MIN_CONTRAST` (решение 106): второй источник числа `3:1`
+    // разошёлся бы с отчётом молча.
+    if !rep.conflict.is_legible() {
         eprintln!(
             "wallfit: warning: icon zone unreadable: {:.2}% of pixels below {:.0}:1 \
-             (min contrast {:.2}:1); written anyway because of --allow-icon-conflict",
+             (min contrast {:.2}:1); written anyway, readability is judged by eye",
             rep.conflict.pct(),
             wallfit::quality::MIN_CONTRAST,
             rep.conflict.min_cr

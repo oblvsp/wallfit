@@ -131,8 +131,6 @@ pub struct Fit {
     #[arg(long)]
     pub icon_zone: Option<String>,
     #[arg(long)]
-    pub allow_icon_conflict: bool,
-    #[arg(long)]
     pub preview: Option<PathBuf>,
     #[arg(long, default_value_t = DEFAULT_PREVIEW_PX_PER_MM)]
     pub preview_px_per_mm: f64,

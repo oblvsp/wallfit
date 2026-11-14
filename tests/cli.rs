@@ -97,7 +97,8 @@ fn solid(s: &Sandbox, name: &str, px: [u8; 4]) -> PathBuf {
     p
 }
 
-/// Белый: контраст белой подписи к белому 1.00 => нелегальная зона => rc 9.
+/// Белый: контраст белой подписи к белому 1.00 => нелегальная зона (вердикт,
+/// с 14.11 не отказ).
 fn white(s: &Sandbox, name: &str) -> PathBuf {
     solid(s, name, [255, 255, 255, 255])
 }
@@ -203,8 +204,8 @@ fn bad_monitors_file_outranks_missing_input() {
 // `fit` вообще ничего не читает.
 //
 // Решение 6: с настоящим рендером прежний вход `1x1.png` дал бы rc 8
-// (`SourceTooSmall`), а белый кадр — rc 9 (`IconConflict`). Менять надо
-// источник, не ожидание: нейтральный средне-серый 96 проходит гейт §10.1 без
+// (`SourceTooSmall`), а белый кадр давал отказ по зоне иконок. Менять надо
+// источник, не ожидание: нейтральный средне-серый 96 проходил гейт §10.1 без
 // лечебных флагов, поэтому rc 0 остаётся нулём и без `--scrim`.
 #[test]
 fn valid_monitors_and_existing_input_exit_zero() {
@@ -429,21 +430,25 @@ fn one_pixel_source_is_too_small() {
     assert!(!s.path("wallfit.png").exists(), "при rc 8 файла на диске нет");
 }
 
-// ------------------------------------------------------------------ rc 9, зона
+// ------------------------------------------------------------------ зона иконок
 
+/// Решение от 14.11: читаемость оценивает человек, поэтому нелегальный
+/// контраст — больше не отказ. Растр обязан быть записан, а вердикт обязан
+/// остаться числом в stderr.
 #[test]
-fn unreadable_zone_writes_nothing_and_exits_9() {
-    let s = Sandbox::new("rc9");
-    let (src, out, layout) = (white(&s, "src.png"), s.path("rc9.png"), fixture("layout.json"));
+fn unreadable_zone_is_written_and_warned() {
+    let s = Sandbox::new("zone-warn");
+    let (src, out, layout) =
+        (white(&s, "src.png"), s.path("zone-warn.png"), fixture("layout.json"));
     std::fs::remove_file(&out).ok();
     let got = run(&s)
         .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&out)])
         .assert()
-        .code(9);
-    assert!(!out.exists(), "rc 9 обязан не оставить файла (§8)");
-    // Совет в сообщении — часть контракта §8: пользователь должен увидеть,
-    // каким флагом прогон становится легальным.
-    assert!(stderr(&got).contains("--scrim auto"), "stderr: {}", stderr(&got));
+        .code(0);
+    assert!(out.exists(), "отказа по читаемости нет: холст обязан быть записан");
+    let warn = stderr(&got);
+    assert!(warn.contains("warning"), "в stderr должно быть предупреждение: {warn}");
+    assert!(warn.contains("icon"), "и оно должно быть про зону иконок: {warn}");
 }
 
 #[test]
@@ -466,8 +471,8 @@ fn scrim_auto_legibilizes_and_writes_the_canvas() {
 }
 
 /// R140: хост зоны объявляется пользователем. Пока зона считалась только по
-/// левой панели, `--scrim auto` затемнял не тот экран, а вердикт rc 9 при этом
-/// оставался «всё легально».
+/// левой панели, `--scrim auto` затемнял не тот экран, а вердикт был
+/// «всё легально».
 #[test]
 fn icon_zone_flag_moves_the_scrim_to_the_declared_panel() {
     let s = Sandbox::new("icon-zone-dp2");
@@ -530,12 +535,14 @@ fn json_names_the_panel_that_measured_the_icon_zone() {
     assert_eq!((dp2["zone"]["w"].as_u64(), dp2["zone"]["h"].as_u64()), (Some(1920), Some(537)));
 }
 
-/// `--allow-icon-conflict` не отменяет замер, а понижает rc 9 до
-/// предупреждения в stderr при rc 0 (спека §7).
+/// Флаг снят вместе с отказом. Прежний `--allow-icon-conflict` теперь
+/// неизвестный аргумент, и usage-ошибка обязана назвать его самим флагом, а
+/// не промолчать и не написать растр.
 #[test]
-fn allow_icon_conflict_keeps_rc_zero_but_warns_in_the_exit_message() {
-    let s = Sandbox::new("allow-conflict");
-    let (src, out, layout) = (white(&s, "src.png"), s.path("allow.png"), fixture("layout.json"));
+fn allow_icon_conflict_is_no_longer_an_option() {
+    let s = Sandbox::new("no-allow-flag");
+    let (src, out, layout) =
+        (white(&s, "src.png"), s.path("noallow.png"), fixture("layout.json"));
     let got = run(&s)
         .args([
             "fit",
@@ -548,11 +555,10 @@ fn allow_icon_conflict_keeps_rc_zero_but_warns_in_the_exit_message() {
             a(&out),
         ])
         .assert()
-        .code(0);
-    assert!(out.exists(), "конфликт разрешён явным флагом: файл записан");
-    let warn = stderr(&got);
-    assert!(warn.contains("warning"), "в stderr должно быть предупреждение: {warn}");
-    assert!(warn.contains("icon"), "и оно должно быть про зону иконок: {warn}");
+        .code(2);
+    let msg = stderr(&got);
+    assert!(msg.contains("--allow-icon-conflict"), "usage-ошибка обязана назвать флаг: {msg}");
+    assert!(!out.exists(), "на usage-ошибке растр не пишется");
 }
 
 // ------------------------------------------------------------------ вывод
@@ -906,7 +912,6 @@ fn reported_fill_kind_is_the_painted_one() {
         args.extend([
             "--fill".to_string(),
             flag.to_string(),
-            "--allow-icon-conflict".to_string(),
             "--out".to_string(),
             a(&out).to_string(),
             "--json".to_string(),
@@ -922,7 +927,7 @@ fn reported_fill_kind_is_the_painted_one() {
     let out = s.path("table.png");
     let got = run(&s)
         .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--shift", "-60,0",
-            "--fill", "mirror", "--allow-icon-conflict", "--out", a(&out)])
+            "--fill", "mirror", "--out", a(&out)])
         .assert()
         .code(0);
     assert!(stdout(&got).contains("fill mirror left 60.0 mm"), "таблица: {}", stdout(&got));
@@ -931,7 +936,7 @@ fn reported_fill_kind_is_the_painted_one() {
     let plain = s.path("plain.png");
     let got = run(&s)
         .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--shift", "-60,0",
-            "--allow-icon-conflict", "--out", a(&plain), "--json"])
+            "--out", a(&plain), "--json"])
         .assert()
         .code(0);
     let v: serde_json::Value = serde_json::from_str(&stdout(&got)).expect("json");
@@ -989,30 +994,29 @@ fn explicit_missing_config_is_io_code_6() {
 }
 
 /// Порог читаемости обязан жить в одном месте (решение 106): `3:1`
-/// интерполируется из `quality::MIN_CONTRAST` и в отказе (rc 9), и в
-/// предупреждении при `--allow-icon-conflict`. Тест берёт ожидаемую строку
-/// из той же константы, поэтому при её изменении ожидаемая строка падает, а не молчит.
+/// интерполируется из `quality::MIN_CONTRAST`. После снятия отказа источник
+/// числа остался ровно один — предупреждение в stderr.
 #[test]
-fn conflict_messages_quote_the_shared_contrast_threshold() {
+fn conflict_warning_quotes_the_shared_contrast_threshold() {
     let s = Sandbox::new("threshold");
     let want = format!("below {:.0}:1", wallfit::quality::MIN_CONTRAST);
     let (src, layout) = (white(&s, "src.png"), fixture("layout.json"));
-    let denied = run(&s)
-        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&s.path("no.png"))])
-        .assert()
-        .code(9);
-    assert!(stderr(&denied).contains(&want), "в rc 9 нет {want:?}: {}", stderr(&denied));
-    let allowed = run(&s)
+    let warned = run(&s)
         .args([
-            "fit", "-i", a(&src), "--monitors", a(&layout), "--allow-icon-conflict",
-            "--out", a(&s.path("yes.png")),
+            "fit",
+            "-i",
+            a(&src),
+            "--monitors",
+            a(&layout),
+            "--out",
+            a(&s.path("warn.png")),
         ])
         .assert()
         .code(0);
     assert!(
-        stderr(&allowed).contains(&want),
+        stderr(&warned).contains(&want),
         "в предупреждении нет {want:?}: {}",
-        stderr(&allowed)
+        stderr(&warned)
     );
 }
 

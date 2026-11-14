@@ -209,12 +209,11 @@ fn render_core(
     }
 }
 
-/// Аргументы сквозного прогона «файл -> файл» с проверкой читаемости.
+/// Аргументы сквозного прогона «файл -> файл» с замером читаемости.
 ///
-/// Отдельный тип, а не новые параметры `render_one`: `--scrim` и
-/// `--allow-icon-conflict` меняют не геометрию растра, а вердикт приёмки
-/// (спека §10.1), и тащить их в `Render` означало бы совать флаги приёмки в
-/// настройки пиксельного прохода.
+/// Отдельный тип, а не новые параметры `render_one`: `--scrim` меняет не
+/// геометрию растра, а вердикт приёмки (спека §10.1), и тащить его в `Render`
+/// означало бы совать флаги приёмки в настройки пиксельного прохода.
 #[derive(Debug, Clone)]
 pub struct FitArgs {
     /// Входное фото (`-i`).
@@ -229,8 +228,6 @@ pub struct FitArgs {
     /// `auto`, то есть левая по канвасу панель (§6). Проверяется на cli, до
     /// всякой работы с растром: неизвестное имя — rc 3, а не тихий `auto`.
     pub icon_zone: Option<String>,
-    /// `--allow-icon-conflict`: писать файл даже при нелегальном контрасте.
-    pub allow_icon_conflict: bool,
     /// Куда положить лист предпросмотра (`--preview`). `None` — лист не
     /// рисуется вовсе, и второго файла на диске не появляется.
     pub preview: Option<PathBuf>,
@@ -262,21 +259,18 @@ pub struct Report {
     pub out: PathBuf,
 }
 
-/// Прогон «фото -> файл» с проверкой читаемости ДО записи.
+/// Прогон «фото -> файл» с замером читаемости.
 ///
-/// Порядок здесь — часть контракта (спека §8, строка rc 9): растр собирается,
-/// зона иконок затемняется согласно `--scrim`, и только если контраст белой
-/// подписи легален — либо вызывающий явно разрешил конфликт — файл появляется
-/// на диске. При rc 9 выходной файл не создаётся и не перезаписывается: если
-/// по пути `out` уже лежал чужой кадр, он остаётся байт в байт, потому что
-/// удалять пользовательский файл из-за собственной ошибки хуже, чем не
-/// написать свой. Совет «попробуйте --scrim auto» из сообщения об ошибке при
-/// этом остаётся честным: испорченного вывода за спиной пользователя нет.
+/// Порядок здесь — часть контракта: растр собирается, зона иконок затемняется
+/// согласно `--scrim`, замер попадает в [`Report`], и файл пишется при любом
+/// вердикте. С 14.11 нелегальный контраст — не отказ (решение о читаемости
+/// принимает человек, смотревший кадр), поэтому у прогона осталось ровно три
+/// отказа: геометрия, декодирование и запись.
 ///
 /// Стол приходит из [`Built`], то есть посчитан до записи, и единственный
 /// `Err` после того, как кадр лёг на диск, — файловая ошибка записи листа
-/// (rc 5). Лист `--preview` пишется ПОСЛЕДНИМ: кадр, отвергнутый rc 9, не
-/// должен оставлять двух файлов вместо нуля.
+/// (rc 5). Лист `--preview` пишется ПОСЛЕДНИМ: при отказе на записи холста
+/// второго файла на диске не появляется.
 ///
 /// Растр приходит из [`render_core`], то есть из того же прохода, что и
 /// [`render_with_layout`], вместе с настоящим синтезатором, если он найден:
@@ -302,10 +296,8 @@ pub fn fit_file(args: &FitArgs, layout: &Layout) -> Result<Report, Error> {
     };
     let zone_host = host.name.clone();
     let conflict = quality::scrim(&mut built.canvas, zone, args.scrim, quality::MIN_CONTRAST);
-    if !conflict.is_legible() && !args.allow_icon_conflict {
-        // rc 9 ОБЯЗАН случиться до записи: спека §8, пункт rc 9
-        return Err(Error::IconConflict { pct: conflict.pct(), min_cr: conflict.min_cr });
-    }
+    // С 14.11 вердикт зоны ничего не блокирует: читаемость оценивает человек,
+    // а число остаётся в отчёте и в stderr-предупреждении (`main.rs`).
     // Порядок важен: стол посчитан ещё в `render_core`, поэтому после `save`
     // остаётся только запись листа, и `Report` не собирается на полуразобранном
     // выводе (F6).
@@ -426,7 +418,7 @@ mod tests {
     /// оставляет `None`, а это поиск по `PATH`, то есть машинно-зависимый
     /// прогон (R76). Для белых обоев он и не нужен: вердикт зоны иконок от
     /// достройки поля не зависит.
-    fn args(out: &str, scrim: Scrim, allow: bool) -> FitArgs {
+    fn args(out: &str, scrim: Scrim) -> FitArgs {
         let mut opts = Render::authors_default();
         opts.synthesizer = Some(PathBuf::from("/nonexistent/texture-synthesis"));
         FitArgs {
@@ -435,7 +427,6 @@ mod tests {
             opts,
             scrim,
             icon_zone: None,
-            allow_icon_conflict: allow,
             preview: None,
             preview_px_per_mm: 4.0,
         }
@@ -444,7 +435,7 @@ mod tests {
     /// Тот же конструктор с листом предпросмотра: имя листа уникально на
     /// процесс (R46), потому что `--preview` пишет ВТОРОЙ файл рядом с холстом.
     fn args_with_preview(out: &str, sheet: &str) -> FitArgs {
-        let mut a = args(out, Scrim::Never, false);
+        let mut a = args(out, Scrim::Never);
         a.preview = Some(std::env::temp_dir().join(format!(
             "wallfit-preview-{}-{}",
             std::process::id(),
@@ -453,8 +444,9 @@ mod tests {
         a
     }
 
-    /// Убирает вход и выход теста (R46). Выход — всегда, включая rc 9: при
-    /// отказе там ничего не лежит, и `.ok()` на отсутствующем файле молчит.
+    /// Убирает вход и выход теста (R46). Выход — всегда, включая случай
+    /// отказа до записи: там ничего не лежит, и `.ok()` на отсутствующем
+    /// файле молчит.
     /// Лист убирается тем же вызовом: при отказе его нет, `.ok()` молчит.
     fn cleanup(a: &FitArgs) {
         std::fs::remove_file(&a.input).ok();
@@ -464,73 +456,61 @@ mod tests {
         }
     }
 
-    /// Превью пишется ПОСЛЕ проверки rc 9: кадр, отвергнутый приёмкой, не
-    /// имеет права оставить на диске два файла вместо нуля. Позитивная ветка
-    /// того же теста закрепляет, что лист — это мм-полотно стола 3732x1520, а
-    /// не холст 2944x1280.
+    /// Превью пишется тем же прогоном, что и холст: раз читаемость больше не
+    /// отказ, двух файлов нужно добиваться одним вызовом. Позитивная ветка
+    /// закрепляет, что лист — это мм-полотно стола 3732x1520, а не холст
+    /// 2944x1280.
     #[test]
-    fn preview_is_written_only_after_acceptance_passes() {
+    fn preview_and_canvas_are_written_by_one_run() {
         // M10: и `out`, и лист получают pid в имени — тест пишет два файла,
         // и оба обязаны быть уникальны на процесс (R46).
-        let out = format!("wallfit-preview-{}-rc9.png", std::process::id());
+        let out = format!("wallfit-preview-{}-zone.png", std::process::id());
         let a = args_with_preview(&out, "sheet.png");
         let sheet = a.preview.clone().expect("preview path");
         std::fs::remove_file(&a.out).ok();
         std::fs::remove_file(&sheet).ok();
         let layout = config::read_monitors(&a.opts.monitors).expect("layout");
-        let err = fit_file(&a, &layout).expect_err("белые обои обязаны дать rc 9");
-        assert_eq!(err.rc(), 9, "{err}");
-        assert!(!a.out.exists(), "при rc 9 холста на диске нет");
-        assert!(
-            !sheet.exists(),
-            "при rc 9 листа предпросмотра тоже нет: отказ не оставляет двух файлов"
-        );
-        // Тот же кадр, но конфликт разрешён явным флагом: обязаны появиться
-        // и холст, и лист. `a` не чистим посреди теста: `cleanup` снимает и
-        // входной файл, а второй прогон обязан читать ровно тот же вход.
-        let allowed = FitArgs { allow_icon_conflict: true, ..a.clone() };
-        fit_file(&allowed, &layout).expect("ok");
-        assert!(allowed.out.exists(), "после приёмки холст записан");
-        let sheet = allowed.preview.clone().expect("preview path");
-        assert!(sheet.exists(), "после приёмки записан и лист");
+        let rep = fit_file(&a, &layout).expect("белая зона больше не отказ");
+        assert_eq!(rep.conflict.pct(), 100.0, "замер обязан остаться числом");
+        assert!(a.out.exists(), "холст записан");
+        assert!(sheet.exists(), "лист записан тем же прогоном");
         let im = image::open(&sheet).expect("лист открылся").to_rgba8();
         assert_eq!((im.width(), im.height()), (3732, 1520), "лист = стол плюс корпуса при 4 px/мм");
-        cleanup(&allowed);
-    }
-
-    #[test]
-    fn unreadable_zone_fails_before_the_file_exists() {
-        let a = args("wallfit-rc9.png", Scrim::Never, false);
-        std::fs::remove_file(&a.out).ok();
-        let layout = config::read_monitors(&a.opts.monitors).expect("layout");
-        let err = fit_file(&a, &layout).expect_err("must fail");
-        assert_eq!(err.rc(), 9, "{err}");
-        assert!(!a.out.exists(), "при rc 9 выходного файла быть не должно");
         cleanup(&a);
     }
 
-    /// Вторая ветка того же rc 9 (F5): отказ обязан не трогать то, что уже
-    /// лежит по пути `out`. Код файл не создаёт и не перезаписывает, а удалять
-    /// чужой кадр из-за собственной ошибки было бы хуже, чем не написать свой.
+    /// Решение от 14.11: нелегальная зона — вердикт числом, а не отказ.
     #[test]
-    fn rc9_leaves_a_foreign_file_at_out_untouched() {
-        let a = args("wallfit-rc9-keep.png", Scrim::Never, false);
+    fn unreadable_zone_is_measured_and_still_written() {
+        let a = args("wallfit-written.png", Scrim::Never);
+        std::fs::remove_file(&a.out).ok();
+        let layout = config::read_monitors(&a.opts.monitors).expect("layout");
+        let rep = fit_file(&a, &layout).expect("отказа по читаемости больше нет");
+        assert_eq!(rep.conflict.pct(), 100.0, "белый фон под всей зоной");
+        assert!(!rep.conflict.is_legible(), "вердикт обязан остаться нелегальным");
+        assert!(a.out.exists(), "файл записан при нелегальном контрасте");
+        cleanup(&a);
+    }
+
+    /// Прежняя ветка «отказ не трогает чужой файл» снята вместе с отказом,
+    /// но по пути `out` всё равно не должно оставаться чужого содержимого:
+    /// прогон пишет ровно наш кадр целиком.
+    #[test]
+    fn written_canvas_replaces_a_foreign_file_at_out() {
+        let a = args("wallfit-overwrite.png", Scrim::Never);
         let mark = RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 255, 255]));
         mark.save(&a.out).expect("метка записана");
-        let before = std::fs::read(&a.out).expect("метка прочитана");
         let layout = config::read_monitors(&a.opts.monitors).expect("layout");
-        let err = fit_file(&a, &layout).expect_err("must fail");
-        assert_eq!(err.rc(), 9, "{err}");
-        let after = std::fs::read(&a.out).expect("чужой файл не пропал");
-        assert_eq!(after, before, "при rc 9 чужой кадр по пути out не перезаписан");
+        fit_file(&a, &layout).expect("ok");
         let got = image::open(&a.out).expect("открылась").to_rgba8();
-        assert_eq!(got.get_pixel(0, 0).0, [255, 0, 255, 255], "содержимое метки цело");
+        assert_eq!((got.width(), got.height()), (2944, 1280), "чужой кадр заменён нашим");
+        assert_ne!(got.get_pixel(0, 0).0, [255, 0, 255, 255], "метки на холсте нет");
         cleanup(&a);
     }
 
     #[test]
     fn scrim_auto_makes_the_same_run_legal_and_writes() {
-        let a = args("wallfit-auto.png", Scrim::Auto, false);
+        let a = args("wallfit-auto.png", Scrim::Auto);
         std::fs::remove_file(&a.out).ok();
         let layout = config::read_monitors(&a.opts.monitors).expect("layout");
         let rep = fit_file(&a, &layout).expect("ok");
@@ -540,14 +520,4 @@ mod tests {
         cleanup(&a);
     }
 
-    #[test]
-    fn allow_icon_conflict_downgrades_to_a_written_file() {
-        let a = args("wallfit-allow.png", Scrim::Never, true);
-        std::fs::remove_file(&a.out).ok();
-        let layout = config::read_monitors(&a.opts.monitors).expect("layout");
-        let rep = fit_file(&a, &layout).expect("ok");
-        assert_eq!(rep.conflict.pct(), 100.0, "белый фон под всей зоной");
-        assert!(a.out.exists());
-        cleanup(&a);
-    }
 }
