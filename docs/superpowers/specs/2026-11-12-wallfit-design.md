@@ -323,13 +323,18 @@ px/мм панели равен `canvas_px / panel_mm` по каждой оси 
 «пинить 1.85.0 + `image = "=0.25.9"`» отброшена, потому что она блокирует и
 патч-слой, и любые свежие зависимости.
 
-Оговорка, проверенная 13.11: `rustup component list --installed --toolchain
-stable` даёт только `cargo`, `rust-std`, `rustc` — **`clippy` и `rustfmt` для
-`stable` не установлены** (`cargo +stable clippy --version` падает с подсказкой,
-у 1.85.0 оба есть). Значит шлюзы §8 без `rustup component add --toolchain
-stable-x86_64-unknown-linux-gnu clippy rustfmt` не запускаются, а это сеть и
-отдельное слово пользователя. До такого слова приёмка = сборка + `cargo nextest
-run` (nextest — отдельный бинарь, не компонент тулчейна, на `stable` работает).
+Оговорка 13.11 опровергнута замером 14.11: `rustup component list --installed
+--toolchain stable` даёт `cargo`, `rust-std`, `rustc`, **а также
+`clippy-x86_64-unknown-linux-gnu` и `rustfmt-x86_64-unknown-linux-gnu`**;
+`cargo +stable clippy --version` = `clippy 0.1.99` (rc 0), `cargo +stable fmt
+--version` = `rustfmt 1.10.0-stable`. То есть шлюзы §8 запускаются без
+`rustup component add` и без отдельного слова пользователя: ни одна установка в
+реализации не выполнялась, состояние машины уже было годным (почему именно —
+не проверялось, и это единственная незакрытая причина в этом разделе). Все
+clippy-приёмки задач поэтому — измеренные `rc 0`, а не «не измерено».
+
+`cargo fmt` как действие по-прежнему не запускается: переформатирование
+источников не входит в гейты и остаётся отдельным решением пользователя.
 
 Зависимости ядра: `clap` 4.6.7, `image` 0.25.10, `thiserror` 2.0.21,
 `serde` + `serde_json`. Dev: `rstest` 0.28.0, `assert_cmd` 2.2.2, `proptest`.
