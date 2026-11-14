@@ -318,7 +318,11 @@ mod tests {
     /// потоками, поэтому общий путь дал бы чтение наполовину записанного PNG
     /// (R76).
     fn white_desk_source(out: &str) -> PathBuf {
-        let stem = out.strip_prefix("wallfit-").unwrap_or(out);
+        let stem = out
+            .strip_prefix("wallfit-")
+            .unwrap_or(out)
+            .strip_suffix(".png")
+            .unwrap_or(out);
         let p = std::env::temp_dir().join(format!("wallfit-white-{stem}.png"));
         let im = RgbaImage::from_pixel(8930, 3400, image::Rgba([255, 255, 255, 255]));
         im.save(&p).expect("save");
