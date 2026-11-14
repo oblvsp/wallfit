@@ -3,8 +3,9 @@
 //! Порт `desk_geometry` (`engine.py:325-360`) формула в формулу: порядок
 //! обхода, пороги совпадения краёв и три ветки вертикали — апстримные.
 //! Отличия только мандатные (спека §4): некорректные мм — нулевые,
-//! отрицательные или неконечные — и пустая раскладка дают
-//! `Error::GeometryUnavailable` (rc=4) вместо молчаливого пиксельного фолбэка,
+//! отрицательные или неконечные — пустая раскладка и стол, схлопнутый точностью
+//! f64 в нулевой габарит, дают `Error::GeometryUnavailable` (rc=4) вместо
+//! молчаливого пиксельного фолбэка,
 //! а панель хранит `RectPx` целиком вместо четырёх полей канваса — поэтому её
 //! смещение обязано влезать в `u32`, иначе оно читалось бы как заворот.
 
@@ -181,13 +182,28 @@ pub fn desk_geometry(layout: &Layout) -> Result<Desk, Error> {
         .iter()
         .map(|p| p.top_mm + p.height_mm)
         .fold(f64::NEG_INFINITY, f64::max);
+    let (width_mm, height_mm) = (right - left, bottom - top);
+    // Годные мм ещё не означают годный габарит: если сторона панели тоньше
+    // рамки настолько, что `left_mm + width_mm == left_mm` в f64 (10.0 +
+    // 1e-300), стол схлопывается в ноль. Молча вернуть такой ноль — значит
+    // показать в `probe --json` нулевую ширину стола как измеренное число,
+    // поэтому отказ здесь, где ноль и появился (спека §4, свойство 1 Task 16).
+    if !(width_mm.is_finite() && width_mm > 0.0 && height_mm.is_finite() && height_mm > 0.0) {
+        return Err(Error::GeometryUnavailable {
+            reason: format!(
+                "desk extent collapsed to {width_mm} x {height_mm} mm: a panel is \
+                 too thin next to the bezels to survive the addition; pass real mm \
+                 sizes in --monitors or zero the bezels with --bezels"
+            ),
+        });
+    }
 
     Ok(Desk {
         panels,
         left_mm: left,
         top_mm: top,
-        width_mm: right - left,
-        height_mm: bottom - top,
+        width_mm,
+        height_mm,
     })
 }
 
@@ -464,5 +480,24 @@ mod tests {
         assert_eq!(px_per_mm(&p), None);
         let q = DeskPanel { dst: RectPx { x: 0, y: 0, w: 0, h: 1280 }, ..p };
         assert_eq!(px_per_mm(&q), None);
+    }
+
+    /// Минимизированный вход свойства 1 (Task 16): мм конечны и положительны,
+    /// но настолько малы на фоне рамки, что `left_mm + width_mm` в f64 равна
+    /// `left_mm` (10.0 + 1e-300 == 10.0). Стол схлопывался в нулевую ширину,
+    /// `probe --json` печатал бы её как измеренное число, а rc 4 приходил лишь
+    /// позже — из `desk_fit`. Спецификация §4 требует отказа там, где ноль
+    /// появляется.
+    #[test]
+    fn desk_collapsed_by_bezel_precision_is_geometry_unavailable() {
+        let l = Layout {
+            width: 3001,
+            height: 3001,
+            monitors: vec![mon("M0", 3000, 3000, 1, 1, (1e-300, 220.0), 10.0)],
+            bezels: BTreeMap::new(),
+        };
+        let e = desk_geometry(&l).expect_err("нулевой габарит стола — отказ, а не число");
+        assert_eq!(e.rc(), 4);
+        assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
     }
 }
