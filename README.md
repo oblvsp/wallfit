@@ -15,7 +15,7 @@
 
 ```bash
 ~/.cargo/bin/cargo build --release        # бинарь target/release/wallfit
-~/.cargo/bin/cargo nextest run            # 298 тестов, 127.197 с (разброс прогонов 14.11 — 118.8–127.2 с)
+~/.cargo/bin/cargo nextest run            # 298 тестов, 118.8–144.8 с (шесть прогонов 14.11.2026)
 ~/.cargo/bin/cargo clippy --all-targets -- -D clippy::unwrap_used -D clippy::expect_used -D warnings
 ```
 
