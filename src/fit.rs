@@ -111,6 +111,14 @@ fn worst_panel_px_per_mm(desk: &Desk) -> Result<f64, Error> {
 /// px. Якорь задаёт положение окна внутри источника; `--shift` (миллиметры)
 /// прибавляется к позиции после якоря (спека §5.1).
 ///
+/// `mm_per_px = Some(s)` заменяет собой cover-масштаб: окно остаётся
+/// `desk.width_mm/s x desk.height_mm/s`, но перестаёт гарантированно влезать
+/// в источник. Без этого разрыва достройка недостижима из argv: cover-окно
+/// по построению целиком внутри кадра, поэтому `missing` рождается только
+/// плотностью панелей, а не выбранным кадрированием. HTML-редактор знает и
+/// масштаб, и положение окна — `--mm-per-px` вместе с `--shift` переносят их
+/// в CLI, и рецепт перестаёт дублировать достройку внутри оболочки.
+///
 /// Проверка `need` стоит до якорей и сдвига, чтобы `SourceTooSmall`
 /// возвращал честное число даже при якорях 0/1. `need` здесь —
 /// физический апскейл `mm_per_px * худшая плотность панели`, а не
@@ -124,6 +132,7 @@ pub fn desk_fit(
     anchor: Anchor,
     shift_mm: (f64, f64),
     allow_upscale: f64,
+    explicit_mm_per_px: Option<f64>,
 ) -> Result<Window, Error> {
     // R24: allow_upscale — единственный внешний вход самой двери, и
     // `need > NaN`, `need > +-inf` ложны: неконечный порог молча снимал
@@ -153,10 +162,23 @@ pub fn desk_fit(
         });
     }
     let (fw, fh) = (f64::from(sw), f64::from(sh));
-    let mm_per_px = (desk.width_mm / fw).max(desk.height_mm / fh);
+    // Явный масштаб (`--mm-per-px`) заменяет cover-правило. Проверяется здесь,
+    // а не в разборе argv: библиотека обязана отказать на битом масштабе,
+    // каким бы путём он в неё ни пришёл (`--mm-per-px inf` clap читает как
+    // число, и до rc 3 он должен дойти нашим текстом).
+    if let Some(m) = explicit_mm_per_px {
+        if !m.is_finite() || m <= 0.0 {
+            return Err(Error::ConfigInvalid {
+                path: std::path::PathBuf::from("--mm-per-px"),
+                reason: format!("--mm-per-px must be a finite positive mm/px, got {m}"),
+            });
+        }
+    }
+    let mm_per_px =
+        explicit_mm_per_px.unwrap_or_else(|| (desk.width_mm / fw).max(desk.height_mm / fh));
     if !mm_per_px.is_finite() || mm_per_px <= 0.0 {
         return Err(Error::GeometryUnavailable {
-            reason: format!("cover scale {mm_per_px} mm/px is not usable for this source and desk"),
+            reason: format!("scale {mm_per_px} mm/px is not usable for this source and desk"),
         });
     }
     // R32: конечный положительный mm_per_px ещё не значит, что годен
@@ -167,7 +189,7 @@ pub fn desk_fit(
     let inv = 1.0 / mm_per_px;
     if !inv.is_finite() {
         return Err(Error::GeometryUnavailable {
-            reason: format!("cover scale {mm_per_px} mm/px has no finite reciprocal px/mm"),
+            reason: format!("scale {mm_per_px} mm/px has no finite reciprocal px/mm"),
         });
     }
     let w_px = desk.width_mm / mm_per_px;
@@ -429,7 +451,7 @@ mod tests {
     #[test]
     fn cover_window_for_portrait_photo_spans_full_source_width() {
         // 4592 x 6888, стол 893 x 340 мм
-        let w = desk_fit((4592, 6888), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0).expect("fit");
+        let w = desk_fit((4592, 6888), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0, None).expect("fit");
         assert!((w.mm_per_px - 893.0 / 4592.0).abs() < 1e-9, "{}", w.mm_per_px);
         assert!((w.w_px - 4592.0).abs() < 1e-6, "ширина окна = весь источник: {}", w.w_px);
         let want_h = 340.0 / w.mm_per_px;
@@ -442,15 +464,15 @@ mod tests {
     fn anchor_positions_window_within_source() {
         let d = authors_desk();
         // панорама ровно под стол: окно = источник, любые якоря дают 0
-        let pano = desk_fit((8930, 3400), &d, Anchor::TopLeft, (0.0, 0.0), 2.0).expect("fit");
+        let pano = desk_fit((8930, 3400), &d, Anchor::TopLeft, (0.0, 0.0), 2.0, None).expect("fit");
         assert_eq!((pano.x_px, pano.y_px), (0.0, 0.0));
         assert!((pano.mm_per_px - 0.1).abs() < 1e-12, "{}", pano.mm_per_px);
 
-        let tall = desk_fit((2000, 8000), &d, Anchor::TopLeft, (0.0, 0.0), 2.0).expect("fit");
+        let tall = desk_fit((2000, 8000), &d, Anchor::TopLeft, (0.0, 0.0), 2.0, None).expect("fit");
         assert_eq!((tall.x_px, tall.y_px), (0.0, 0.0));
-        let bot = desk_fit((2000, 8000), &d, Anchor::BottomRight, (0.0, 0.0), 2.0).expect("fit");
+        let bot = desk_fit((2000, 8000), &d, Anchor::BottomRight, (0.0, 0.0), 2.0, None).expect("fit");
         assert_eq!((bot.x_px, (bot.y_px - (8000.0 - bot.h_px)).abs() < 1e-9), (0.0, true));
-        let mid = desk_fit((2000, 8000), &d, Anchor::Center, (0.0, 0.0), 2.0).expect("fit");
+        let mid = desk_fit((2000, 8000), &d, Anchor::Center, (0.0, 0.0), 2.0, None).expect("fit");
         assert!((mid.x_px - (2000.0 - mid.w_px) / 2.0).abs() < 1e-9);
         assert!((mid.y_px - (8000.0 - mid.h_px) / 2.0).abs() < 1e-9);
     }
@@ -458,22 +480,85 @@ mod tests {
     #[test]
     fn shift_moves_window_out_of_source_without_clamping() {
         let d = authors_desk();
-        let w = desk_fit((8930, 3400), &d, Anchor::TopLeft, (150.0, 0.0), 4.0).expect("fit");
+        let w = desk_fit((8930, 3400), &d, Anchor::TopLeft, (150.0, 0.0), 4.0, None).expect("fit");
         // 150 мм / 0.1 мм/px = 1500 px: окно сдвинуто вправо, и его правый
         // край торчит за источник на те же 1500 px выдуманного содержимого
         assert!((w.x_px - 1500.0).abs() < 1e-9, "{}", w.x_px);
         assert!((w.x_px + w.w_px - 8930.0 - 1500.0).abs() < 1e-9, "{}", w.x_px + w.w_px);
 
-        let left = desk_fit((8930, 3400), &d, Anchor::TopLeft, (-150.0, 0.0), 4.0).expect("fit");
+        let left = desk_fit((8930, 3400), &d, Anchor::TopLeft, (-150.0, 0.0), 4.0, None).expect("fit");
         assert!((left.x_px + 1500.0).abs() < 1e-9, "{}", left.x_px);
     }
 
     #[test]
     fn shift_and_anchor_compose_additively() {
         let d = authors_desk();
-        let a = desk_fit((8930, 3400), &d, Anchor::Center, (0.0, 0.0), 4.0).expect("a");
-        let b = desk_fit((8930, 3400), &d, Anchor::Center, (50.0, 0.0), 4.0).expect("b");
+        let a = desk_fit((8930, 3400), &d, Anchor::Center, (0.0, 0.0), 4.0, None).expect("a");
+        let b = desk_fit((8930, 3400), &d, Anchor::Center, (50.0, 0.0), 4.0, None).expect("b");
         assert!((b.x_px - a.x_px - 500.0).abs() < 1e-9, "a={} b={}", a.x_px, b.x_px);
+    }
+
+    #[test]
+    fn explicit_mm_per_px_replaces_the_cover_scale() {
+        let d = authors_desk();
+        // Кадр 4096x1802 при 893/4731 мм/px: стол шире кадра на 635 px, то
+        // есть cover-масштаб кадра (893/4096) тут заведомо крупнее нужного.
+        let m = 893.0 / 4731.0;
+        let w = desk_fit((4096, 1802), &d, Anchor::TopLeft, (0.0, 0.0), 4.0, Some(m)).expect("fit");
+        assert!((w.mm_per_px - m).abs() < 1e-12, "{}", w.mm_per_px);
+        assert!((w.w_px - 4731.0).abs() < 1e-6, "окно шире кадра: {}", w.w_px);
+        assert!((w.h_px - 340.0 / m).abs() < 1e-9, "h_px={}", w.h_px);
+        assert!(w.h_px < 1802.0, "по высоте кадр стол накрывает: {}", w.h_px);
+        // Без флага — прежнее cover-окно, целиком внутри кадра.
+        let cover = desk_fit((4096, 1802), &d, Anchor::TopLeft, (0.0, 0.0), 4.0, None).expect("fit");
+        assert!((cover.mm_per_px - 893.0 / 4096.0).abs() < 1e-12, "{}", cover.mm_per_px);
+        assert!((cover.w_px - 4096.0).abs() < 1e-6, "{}", cover.w_px);
+    }
+
+    #[test]
+    fn explicit_mm_per_px_reproduces_the_bands_the_editor_promises() {
+        let d = authors_desk();
+        let m = 893.0 / 4731.0;
+        // Позицию окна редактор печатает в пикселях кадра: штамп начинается
+        // на 101 px левее кадра -> `--shift` в миллиметрах стола.
+        let win = desk_fit((4096, 1802), &d, Anchor::TopLeft, (-101.0 * m, 0.0), 4.0, Some(m))
+            .expect("fit");
+        let fits = panel_fits(&win, &d, 25.0);
+        let (left, right) = (&fits[0], &fits[1]);
+        assert_eq!(left.name, "HDMI-0");
+        assert_eq!(
+            left.fill.missing.iter().map(|(s, _)| format!("{s:?}")).collect::<Vec<_>>(),
+            ["Left"],
+            "левая полоса: {:?}",
+            left.fill.missing
+        );
+        assert!(
+            (left.fill.missing[0].1 - 19.064).abs() < 0.01,
+            "101 px при {} мм/px = {} мм",
+            win.mm_per_px,
+            left.fill.missing[0].1
+        );
+        assert!(matches!(left.fill.kind, FillKind::Crossfade), "{:?}", left.fill.kind);
+        assert!(matches!(right.fill.kind, FillKind::Patches), "{:?}", right.fill.kind);
+        assert!(
+            (right.fill.missing.iter().find(|(s, _)| format!("{s:?}") == "Right").unwrap().1
+                - 100.796)
+                .abs()
+                < 0.01,
+            "правая полоса: {:?}",
+            right.fill.missing
+        );
+    }
+
+    #[rstest]
+    #[case(0.0)]
+    #[case(-1.0)]
+    #[case(f64::NAN)]
+    #[case(f64::INFINITY)]
+    fn explicit_mm_per_px_must_be_finite_and_positive(#[case] m: f64) {
+        let e = desk_fit((4096, 1802), &authors_desk(), Anchor::TopLeft, (0.0, 0.0), 4.0, Some(m))
+            .expect_err("битый масштаб обязан отказать");
+        assert!(matches!(e, Error::ConfigInvalid { .. }), "{e:?}");
     }
 
     #[rstest]
@@ -494,7 +579,7 @@ mod tests {
         #[case] fits_allow: bool,
     ) {
         let d = authors_desk();
-        let r = desk_fit((sw, sh), &d, Anchor::Center, (0.0, 0.0), allow);
+        let r = desk_fit((sw, sh), &d, Anchor::Center, (0.0, 0.0), allow, None);
         match r {
             Ok(w) => assert!(fits_allow, "need {} прошёл дверь allow {allow}", w.upscale()),
             Err(Error::SourceTooSmall { need, .. }) => assert!(!fits_allow, "need {need} не должен был отказать при allow {allow}"),
@@ -504,7 +589,7 @@ mod tests {
 
     #[test]
     fn tiny_source_is_source_too_small_rc_8() {
-        let e = desk_fit((100, 40), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0)
+        let e = desk_fit((100, 40), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0, None)
             .expect_err("must fail");
         assert_eq!(e.rc(), 8);
         assert!(matches!(e, Error::SourceTooSmall { need, allow } if (allow - 2.0).abs() < 1e-9 && need > 2.0), "{e}");
@@ -512,13 +597,13 @@ mod tests {
 
     #[test]
     fn one_pixel_source_is_error_not_panic() {
-        let e = desk_fit((1, 1), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0).expect_err("must fail");
+        let e = desk_fit((1, 1), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0, None).expect_err("must fail");
         assert_eq!(e.rc(), 8);
     }
 
     #[test]
     fn zero_sized_source_is_geometry_unavailable() {
-        let e = desk_fit((0, 0), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0).expect_err("must fail");
+        let e = desk_fit((0, 0), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0, None).expect_err("must fail");
         assert_eq!(e.rc(), 4, "{e}");
     }
 
@@ -534,18 +619,18 @@ mod tests {
             width_mm: f64::INFINITY,
             ..d.clone()
         };
-        let e = desk_fit((8930, 3400), &bad_desk, Anchor::Center, (0.0, 0.0), 2.0)
+        let e = desk_fit((8930, 3400), &bad_desk, Anchor::Center, (0.0, 0.0), 2.0, None)
             .expect_err("inf стол обязан быть ошибкой");
         assert_eq!(e.rc(), 4, "{e}");
 
         // неконечный фокус -> rc 3 (значения конфигурации пользователя)
-        let e = desk_fit((8930, 3400), &d, Anchor::Focus(f64::NAN, 0.5), (0.0, 0.0), 2.0)
+        let e = desk_fit((8930, 3400), &d, Anchor::Focus(f64::NAN, 0.5), (0.0, 0.0), 2.0, None)
             .expect_err("NaN focus обязан быть ошибкой");
         assert_eq!(e.rc(), 3, "{e}");
 
         // конечный, но гигантский сдвиг: dx/mm_per_px уходит в inf -> rc 3,
         // NaN-координаты окна наружу не выпускаются
-        let e = desk_fit((8930, 3400), &d, Anchor::TopLeft, (1e308, 0.0), 4.0)
+        let e = desk_fit((8930, 3400), &d, Anchor::TopLeft, (1e308, 0.0), 4.0, None)
             .expect_err("inf позиция окна обязана быть ошибкой");
         assert_eq!(e.rc(), 3, "{e}");
     }
@@ -565,7 +650,7 @@ mod tests {
         #[case] sh: u32,
         #[case] want: f64,
     ) {
-        let w = desk_fit((sw, sh), &authors_desk(), Anchor::Center, (0.0, 0.0), 4.0)
+        let w = desk_fit((sw, sh), &authors_desk(), Anchor::Center, (0.0, 0.0), 4.0, None)
             .expect("порог 4.0 пропускает эти источники");
         assert!((w.upscale() - want).abs() < 5e-4, "{} vs {want}", w.upscale());
     }
@@ -581,7 +666,7 @@ mod tests {
         #[case] sh: u32,
         #[case] want: f64,
     ) {
-        let e = desk_fit((sw, sh), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0)
+        let e = desk_fit((sw, sh), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0, None)
             .expect_err("дверь обязана отказать");
         assert_eq!(e.rc(), 8);
         let Error::SourceTooSmall { need, allow } = e else {
@@ -606,13 +691,13 @@ mod tests {
         ];
         for a in anchors {
             for shift in [(0.0, 0.0), (150.0, -150.0), (0.0, 400.0)] {
-                let e = desk_fit((100, 40), &d, a, shift, 2.0).expect_err("малый источник");
+                let e = desk_fit((100, 40), &d, a, shift, 2.0, None).expect_err("малый источник");
                 let Error::SourceTooSmall { need, .. } = e else {
                     panic!("unexpected {e} at {a:?} {shift:?}");
                 };
                 assert!((need - 33.8678519).abs() < 5e-4, "{a:?} {shift:?} need {need}");
             }
-            let w = desk_fit((4592, 6888), &d, a, (0.0, 0.0), 2.0).expect("fit");
+            let w = desk_fit((4592, 6888), &d, a, (0.0, 0.0), 2.0, None).expect("fit");
             assert!((w.upscale() - 0.7375400).abs() < 5e-4, "{a:?} {}", w.upscale());
         }
     }
@@ -653,7 +738,7 @@ mod tests {
             ],
             (893.0, 340.0),
         );
-        let w = desk_fit((2944, 1280), &d, Anchor::Center, (0.0, 0.0), 4.0).expect("fit");
+        let w = desk_fit((2944, 1280), &d, Anchor::Center, (0.0, 0.0), 4.0, None).expect("fit");
         assert!((w.upscale() - 1.1504033).abs() < 5e-4, "{}", w.upscale());
         // первая панель здесь дала бы 0.9749615
         assert!((w.upscale() - 0.9749615).abs() > 0.05, "{}", w.upscale());
@@ -664,7 +749,7 @@ mod tests {
         // DP-2 анаморфен: 3.21070 x 3.21429 px/мм; худшая ось — вертикаль,
         // порог по одной только горизонтали был бы занижен
         let d = desk_of(vec![panel("DP-2", (598.0, 336.0), (1920, 1080))], (598.0, 336.0));
-        let w = desk_fit((5980, 3360), &d, Anchor::Center, (0.0, 0.0), 4.0).expect("fit");
+        let w = desk_fit((5980, 3360), &d, Anchor::Center, (0.0, 0.0), 4.0, None).expect("fit");
         assert!((w.upscale() - 0.3214286).abs() < 1e-5, "{}", w.upscale());
     }
 
@@ -674,8 +759,8 @@ mod tests {
         // пересчитать из геометрии окна (`Window` не знает плотностей
         // панелей), а якорь и --shift на него не влияют
         let d = authors_desk();
-        let plain = desk_fit((2944, 1280), &d, Anchor::Center, (0.0, 0.0), 4.0).expect("fit");
-        let shifted = desk_fit((2944, 1280), &d, Anchor::BottomRight, (120.0, 0.0), 4.0).expect("fit");
+        let plain = desk_fit((2944, 1280), &d, Anchor::Center, (0.0, 0.0), 4.0, None).expect("fit");
+        let shifted = desk_fit((2944, 1280), &d, Anchor::BottomRight, (120.0, 0.0), 4.0, None).expect("fit");
         assert_eq!(plain.upscale, plain.upscale());
         assert_eq!(plain.upscale, shifted.upscale);
         assert!((plain.upscale - 1.1504033).abs() < 5e-4, "{}", plain.upscale);
@@ -691,10 +776,10 @@ mod tests {
         // чтобы попасть в разрядность точного совпадения
         let d = authors_desk();
         for src in [(2944u32, 1280u32), (8930, 3400), (2000, 1000), (4592, 6888)] {
-            let exact = desk_fit(src, &d, Anchor::Center, (0.0, 0.0), 1e9)
+            let exact = desk_fit(src, &d, Anchor::Center, (0.0, 0.0), 1e9, None)
                 .expect("порог 1e9 пропускает все эти источники")
                 .upscale();
-            desk_fit(src, &d, Anchor::Center, (0.0, 0.0), exact)
+            desk_fit(src, &d, Anchor::Center, (0.0, 0.0), exact, None)
                 .expect("allow == need не отказывает: дверь строгая");
         }
     }
@@ -709,7 +794,7 @@ mod tests {
             (Anchor::Center, (f64::INFINITY, 0.0)),
             (Anchor::Focus(0.5, f64::NEG_INFINITY), (0.0, 1.0)),
         ] {
-            let e = desk_fit((100, 40), &d, anchor, shift, 2.0).expect_err("малый источник");
+            let e = desk_fit((100, 40), &d, anchor, shift, 2.0, None).expect_err("малый источник");
             assert_eq!(e.rc(), 8, "{e}");
             let Error::SourceTooSmall { need, allow } = e else { panic!("{e}") };
             assert!((need - 33.8678519).abs() < 5e-4, "need {need}");
@@ -723,7 +808,7 @@ mod tests {
         // `Desk` по ссылке и может увидеть пустые панели: пользоваться
         // `panels[0]` без проверки здесь нельзя
         let d = desk_of(vec![], (893.0, 340.0));
-        let e = desk_fit((2944, 1280), &d, Anchor::Center, (0.0, 0.0), 2.0)
+        let e = desk_fit((2944, 1280), &d, Anchor::Center, (0.0, 0.0), 2.0, None)
             .expect_err("пустой стол");
         assert_eq!(e.rc(), 4, "{e}");
         assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
@@ -747,7 +832,7 @@ mod tests {
         let mut p = panel("HDMI-0", (mm_w, mm_h), (dst_w, dst_h));
         p.left_mm = 20.0;
         let d = desk_of(vec![p], (893.0, 340.0));
-        let e = desk_fit((2944, 1280), &d, Anchor::Center, (0.0, 0.0), 2.0)
+        let e = desk_fit((2944, 1280), &d, Anchor::Center, (0.0, 0.0), 2.0, None)
             .expect_err("плотности панели нет");
         assert_eq!(e.rc(), 4, "{e}");
         assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
@@ -759,7 +844,7 @@ mod tests {
         // ось окна равна соответствующему размеру источника
         let d = authors_desk();
         for src in [(4592u32, 6888u32), (8930, 3400), (2000, 8000), (9000, 2000)] {
-            let w = desk_fit(src, &d, Anchor::Center, (0.0, 0.0), 4.0).expect("fit");
+            let w = desk_fit(src, &d, Anchor::Center, (0.0, 0.0), 4.0, None).expect("fit");
             let fw = f64::from(src.0);
             let fh = f64::from(src.1);
             assert!(
@@ -779,7 +864,7 @@ mod tests {
     #[case(f64::INFINITY)]
     #[case(f64::NEG_INFINITY)]
     fn non_finite_allow_upscale_is_config_invalid(#[case] allow: f64) {
-        let e = desk_fit((2944, 1280), &authors_desk(), Anchor::Center, (0.0, 0.0), allow)
+        let e = desk_fit((2944, 1280), &authors_desk(), Anchor::Center, (0.0, 0.0), allow, None)
             .expect_err("неконечный --allow-upscale обязан быть ошибкой");
         assert_eq!(e.rc(), 3, "{allow}");
         assert!(matches!(e, Error::ConfigInvalid { .. }), "{e}");
@@ -801,7 +886,7 @@ mod tests {
         #[case] passes: bool,
     ) {
         let d = authors_desk();
-        match desk_fit((sw, sh), &d, Anchor::Center, (0.0, 0.0), allow) {
+        match desk_fit((sw, sh), &d, Anchor::Center, (0.0, 0.0), allow, None) {
             Ok(w) => {
                 assert!(passes, "need {} прошёл дверь allow {allow}", w.upscale());
                 assert!(w.upscale() <= allow, "{} не должен был пройти {allow}", w.upscale());
@@ -823,7 +908,7 @@ mod tests {
     #[case(4592, 6888)]
     #[case(9000, 2000)]
     fn focus_anchor_uses_its_own_fraction_per_axis(#[case] sw: u32, #[case] sh: u32) {
-        let w = desk_fit((sw, sh), &authors_desk(), Anchor::Focus(0.25, 0.75), (0.0, 0.0), 2.0)
+        let w = desk_fit((sw, sh), &authors_desk(), Anchor::Focus(0.25, 0.75), (0.0, 0.0), 2.0, None)
             .expect("fit");
         let fw = f64::from(sw);
         let fh = f64::from(sh);
@@ -851,6 +936,7 @@ mod tests {
             Anchor::Focus(0.25, 0.75),
             (120.0, 70.0),
             2.0,
+            None,
         )
         .expect("fit");
         let r = w.rect();
@@ -874,7 +960,7 @@ mod tests {
         // стола, поэтому w_px == fw и горизонтального запаса нет — весь
         // --shift dx уходит за правый край источника, а якорь BottomRight
         // не даёт в x_px ничего
-        let w = desk_fit((4592, 6888), &authors_desk(), Anchor::BottomRight, (120.0, 0.0), 2.0)
+        let w = desk_fit((4592, 6888), &authors_desk(), Anchor::BottomRight, (120.0, 0.0), 2.0, None)
             .expect("fit");
         let fw = 4592.0;
         assert!((fw - w.w_px).abs() < 1e-6, "горизонтальный запас {} px", fw - w.w_px);
@@ -894,13 +980,13 @@ mod tests {
         // «починить» дверь можно было бы мусорным источником
         let d = authors_desk();
         for allow in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let e = desk_fit((0, 0), &d, Anchor::Center, (0.0, 0.0), allow)
+            let e = desk_fit((0, 0), &d, Anchor::Center, (0.0, 0.0), allow, None)
                 .expect_err("нулевой источник с неконечным порогом");
             assert_eq!(e.rc(), 3, "allow {allow}");
             assert!(matches!(e, Error::ConfigInvalid { .. }), "{e}");
 
             let no_panels = desk_of(vec![], (893.0, 340.0));
-            let e = desk_fit((2944, 1280), &no_panels, Anchor::Center, (0.0, 0.0), allow)
+            let e = desk_fit((2944, 1280), &no_panels, Anchor::Center, (0.0, 0.0), allow, None)
                 .expect_err("пустые панели с неконечным порогом");
             assert_eq!(e.rc(), 3, "allow {allow}");
             assert!(matches!(e, Error::ConfigInvalid { .. }), "{e}");
@@ -912,7 +998,7 @@ mod tests {
         // R25 (спека §7): диапазон [0,1] проверяет CLI на `--focus`,
         // библиотека принимает любую конечную пару; вне отрезка фокус
         // ведёт себя ровно как дальнейший вынос окна за источник
-        let w = desk_fit((9000, 2000), &authors_desk(), Anchor::Focus(2.0, 0.0), (0.0, 0.0), 2.0)
+        let w = desk_fit((9000, 2000), &authors_desk(), Anchor::Focus(2.0, 0.0), (0.0, 0.0), 2.0, None)
             .expect("любой конечный фокус легален");
         assert!((w.x_px - 2.0 * (9000.0 - w.w_px)).abs() < 1e-9, "x_px={}", w.x_px);
         assert_eq!(w.y_px, 0.0);
@@ -923,7 +1009,7 @@ mod tests {
     /// аргумент: он обязан быть флагом, а не константой.
     fn fits(shift_mm: (f64, f64), threshold: f64, src: (u32, u32)) -> Vec<PanelFit> {
         let d = authors_desk();
-        let w = desk_fit(src, &d, Anchor::TopLeft, shift_mm, 4.0).expect("window");
+        let w = desk_fit(src, &d, Anchor::TopLeft, shift_mm, 4.0, None).expect("window");
         panel_fits(&w, &d, threshold)
     }
 
@@ -1026,7 +1112,7 @@ mod tests {
         // 8930 x 1200 => окно по высоте = весь источник, и дыра обязана
         // появляться по вертикали, а не по горизонтали
         let d = authors_desk();
-        let w = desk_fit((8930, 1200), &d, Anchor::TopLeft, (0.0, 0.0), 4.0).expect("w");
+        let w = desk_fit((8930, 1200), &d, Anchor::TopLeft, (0.0, 0.0), 4.0, None).expect("w");
         assert!((w.h_px - 1200.0).abs() < 1e-6, "h_px={}", w.h_px);
         let f = panel_fits(&w, &d, 60.0);
         assert!(f.iter().all(|p| p.fill.missing.is_empty()), "при нулевом сдвиге дыр нет");
@@ -1180,7 +1266,7 @@ mod tests {
         // Одного маленького габарита мало: в максимум плотностей обязаны
         // попасть обе оси (1e-320 / 4000 = 5e-324, наименьший субнормал)
         let d = Desk { width_mm: 1e-320, height_mm: 1e-320, ..authors_desk() };
-        let e = desk_fit((4000, 4000), &d, Anchor::TopLeft, (0.0, 0.0), 4.0)
+        let e = desk_fit((4000, 4000), &d, Anchor::TopLeft, (0.0, 0.0), 4.0, None)
             .expect_err("субнормальный масштаб наружу не выпускается");
         assert_eq!(e.rc(), 4, "{e}");
         assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");

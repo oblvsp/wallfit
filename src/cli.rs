@@ -109,6 +109,14 @@ pub struct Fit {
     pub shift: Option<String>,
     #[arg(long, value_enum, default_value_t = Fill::Auto)]
     pub fill: Fill,
+    /// Явный масштаб мм/px вместо cover-правила по входному кадру.
+    ///
+    /// Значение проверяет `desk_fit`, а не разбор argv: отказ обязан быть и на
+    /// библиотечном пути, а `clap` из `--mm-per-px inf` и `--mm-per-px -1`
+    /// делает законные числа — без `allow_hyphen_values` последнее ушло бы в
+    /// usage-ошибку rc 2 там, где `0` честно отдаёт rc 3 (решение 102).
+    #[arg(long, allow_hyphen_values = true)]
+    pub mm_per_px: Option<f64>,
     #[arg(long, default_value_t = DEFAULT_THRESHOLD_MM)]
     pub threshold_mm: f64,
     #[arg(long, default_value_t = DEFAULT_ALLOW_UPSCALE)]

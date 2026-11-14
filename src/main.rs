@@ -92,6 +92,7 @@ fn fit(f: cli::Fit) -> Result<(), Error> {
             monitors: f.monitors.clone().unwrap_or_default(),
             anchor,
             shift_mm: shift.unwrap_or((0.0, 0.0)),
+            mm_per_px: f.mm_per_px,
             threshold_mm: f.threshold_mm,
             allow_upscale: f.allow_upscale,
             fill: f.fill,

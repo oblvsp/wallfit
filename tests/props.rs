@@ -178,7 +178,7 @@ fn desk_of(layout: &Layout) -> Desk {
 /// Окно на годном столе обязано построиться: потолок апскейла заведомо
 /// недостижим, поэтому любой отказ — дефект.
 fn window_of(desk: &Desk, anchor: Anchor, shift_mm: (f64, f64)) -> wallfit::fit::Window {
-    desk_fit(SRC, desk, anchor, shift_mm, 1e12)
+    desk_fit(SRC, desk, anchor, shift_mm, 1e12, None)
         .unwrap_or_else(|e| panic!("desk_fit отказал на годном столе: {e}"))
 }
 
@@ -261,7 +261,7 @@ proptest! {
         }
         // `desk_fit` на годном столе либо даёт конечное окно, либо отказывает
         // по одной из трёх документированных причин; четвёртая — дефект.
-        let win = match desk_fit((2000, 2000), &desk, Anchor::Center, (shift, shift), 8.0) {
+        let win = match desk_fit((2000, 2000), &desk, Anchor::Center, (shift, shift), 8.0, None) {
             Ok(w) => w,
             Err(e) => {
                 prop_assert!(

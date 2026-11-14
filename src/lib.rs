@@ -50,6 +50,12 @@ pub struct Render {
     pub anchor: Anchor,
     /// `--shift` в миллиметрах стола, прибавляется к позиции окна после якоря.
     pub shift_mm: (f64, f64),
+    /// `--mm-per-px`: явный масштаб мм/px вместо cover-правила по входному
+    /// кадру. `None` — как всегда: `max(desk.width/src_w, desk.height/src_h)`.
+    /// Нужен ровно одному потребителю — рецепту HTML-редактора, который знает
+    /// и выбранный масштаб, и положение окна: без него cover-окно по построению
+    /// целиком влезает в кадр, и достройка из argv недостижима.
+    pub mm_per_px: Option<f64>,
     /// `--threshold-mm`: до сколько мм провала ещё crossfade.
     pub threshold_mm: f64,
     /// `--allow-upscale`: потолок физического растяжения источника.
@@ -120,6 +126,7 @@ impl Render {
             monitors: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/layout.json"),
             anchor: Anchor::TopLeft,
             shift_mm: (0.0, 0.0),
+            mm_per_px: None,
             threshold_mm: 60.0,
             allow_upscale: 2.0,
             fill: Fill::Auto,
@@ -350,7 +357,8 @@ pub fn plan_with_layout(
     opts: &Render,
 ) -> Result<Vec<PanelFit>, Error> {
     let desk = desk_geometry(layout)?;
-    let win = desk_fit(src, &desk, opts.anchor, opts.shift_mm, opts.allow_upscale)?;
+    let win =
+        desk_fit(src, &desk, opts.anchor, opts.shift_mm, opts.allow_upscale, opts.mm_per_px)?;
     Ok(panel_fits(&win, &desk, opts.threshold_mm))
 }
 

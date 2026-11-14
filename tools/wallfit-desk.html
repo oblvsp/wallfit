@@ -405,10 +405,11 @@ function renderRead(sum) {
   renderExport(sum);
 }
 
-/* Разбивка штампа на вырезку и полосы достройки. Одно округление на всё:
-   ширина = left + crop + right ровно, потому что правая и нижняя полосы —
-   остаток до штампа, а не независимый расчёт (иначе сборка `+append` дала бы
-   на пиксель больше или меньше и fit увидел бы фантомную недостатчу). */
+/* Оценка вырезки и полос достройки. Одно округление на всё: ширина =
+   left + crop + right ровно, потому что правая и нижняя полосы — остаток до
+   штампа, а не независимый расчёт. Это только комментарий к рецепту и поля
+   JSON: настоящие полосы считает fit по своему `--mm-per-px`, и вердикт
+   сверяют по его `--json`, а не по этим числам. */
 function splitPx(v, img) {
   const [sw, sh] = stampSize(v), R = Math.round;
   const crop = intersect({ x: 0, y: 0, w: img.w, h: img.h }, { x: v.xPx, y: v.yPx, w: sw, h: sh });
@@ -424,47 +425,36 @@ function renderExport(sum) {
   const { sw, sh, c, band } = p;
   const z = iconZoneMm();
   const thr = S.thresholdMm, sd = document.getElementById("seed").value, th = document.getElementById("threads").value;
-  const syn = (side, w, h) => [
-    `# ${side}: достроить ${w}x${h} px из фактуры вырезки`,
-    `texture-synthesis --out field_${side}.png --out-size ${w}x${h} --in-size ${c.w}x${c.h}` +
-      ` --seed ${sd} --threads ${th} --no-progress generate crop.png`];
-  // имя стороны из "field_left.png" — второе поле, но без расширения: `split("_")[1]`
-  // даёт "left.png", и полоса молча выпадает из сборки.
-  const side = x => x.split(/[_\.]/)[1];
-  const row = ["field_left.png", "crop.png", "field_right.png"].filter(x =>
-    x === "crop.png" || band[side(x)] > 0);
-  const col = ["field_top.png", "row.png", "field_bottom.png"].filter(x =>
-    x === "row.png" || band[side(x)] > 0);
+  // Числа печатаются округлённо, но все соотношения считаются уже по
+  // округлённым: иначе напечатанный `--shift` и окно, которое видит пользователь,
+  // разошлись бы на долю пикселя, и самопроверка меряла бы не тот текст.
+  const mpp = +v.mmPerPx.toFixed(6);
+  const mm = x => { const r = Math.round(x * 1000) / 1000; return (r === 0 ? 0 : r).toFixed(3); };
+  const shift = `${mm(v.xPx * mpp)},${mm(v.yPx * mpp)}`;
+  const zf = z ? ` --icon-zone ${z.host}` : "";
   const lines = [
-    `# кадр ${img.w}x${img.h} px, mm_per_px = ${v.mmPerPx.toFixed(4)}, апскейл ${sum.upscale.toFixed(3)}`,
-    `# штамп ${sw}x${sh} px = весь стол при этом масштабе`,
+    `# кадр ${img.w}x${img.h} px, mm_per_px = ${mpp}, апскейл ${sum.upscale.toFixed(3)}`,
+    `# штамп ${sw}x${sh} px = весь стол при этом масштабе; вырезка ${c.w}x${c.h}+${c.x}+${c.y},`,
+    `# полосы left ${band.left} right ${band.right} top ${band.top} bottom ${band.bottom} px`,
+    `# стол ${desk().width_mm}x${desk().height_mm} мм: если живая раскладка CLI другая,`,
+    `# напечатанный масштаб уже не означает тот же кадр`,
   ];
   if (c.w < 1 || c.h < 1) {
     lines.push("# кадра не хватает даже на один пиксель стола — сдвиньте кадр заново");
   } else {
     lines.push(
-      `# 1) вырезка: только то, что физически есть в фото`,
-      `convert "${img.name}" -crop ${c.w}x${c.h}+${c.x}+${c.y} +repage crop.png`);
-    for (const [s, w, h] of [["left", band.left, c.h], ["right", band.right, c.h],
-                             ["top", sw, band.top], ["bottom", sw, band.bottom]])
-      if (w > 0 && h > 0) lines.push(...syn(s, w, h));
-    lines.push(
-      `# 2) сборка: сначала строка слева направо, затем столбец сверху вниз`,
-      `convert ${row.join(" ")} +append row.png`,
-      `convert ${col.join(" ")} -append stamp.png`);
-    const zf = z ? ` --icon-zone ${z.host}` : "";
-    lines.push(
-      `# 3) финальный рендер: штамп покрывает стол целиком, поэтому внутри fit`,
-      `#    недостатчи нет и синтезатор не зовётся — работа сделана на шаге 2.`,
-      `#    fit сам пересчитает mm_per_px по штампу: из-за ceil это ${(desk().width_mm / sw).toFixed(6)}`,
-      `#    вместо ${v.mmPerPx.toFixed(6)}, расхождение меньше пикселя.`,
-      `wallfit fit -i stamp.png -o wallpaper.png --threshold-mm ${thr} --scrim auto${zf}`,
-      `wallfit fit -i stamp.png -o wallpaper.png --threshold-mm ${thr} --scrim auto${zf} --json`);
+      `# 1) рендер. Масштаб и положение окна уходят в CLI как есть (--mm-per-px,`,
+      `#    --focus 0,0 и --shift), поэтому полосы достраивает сам fit: слово,`,
+      `#    которое он напечатает в вердикте (crossfade или патчи), и есть сделанная`,
+      `#    работа. Отдельные кроп, синтез и сборка штампа из рецепта убраны — они`,
+      `#    обещали одно, а считали другое.`,
+      `wallfit fit -i "${img.name}" -o wallpaper.png --mm-per-px ${mpp} --focus 0,0` +
+      ` --shift ${shift} --threshold-mm ${thr} --scrim auto${zf} --seed ${sd} --threads ${th}`);
   }
   document.getElementById("cmd").value = lines.join("\n");
   document.getElementById("json").value = JSON.stringify({
     image: { w: img.w, h: img.h, name: img.name },
-    mm_per_px: +v.mmPerPx.toFixed(6), x_px: Math.round(v.xPx), y_px: Math.round(v.yPx),
+    mm_per_px: mpp, x_px: Math.round(v.xPx), y_px: Math.round(v.yPx),
     threshold_mm: thr, upscale: +sum.upscale.toFixed(4),
     synthesized_share: +sum.extShare.toFixed(4), cropped_share: +sum.cutShare.toFixed(4),
     icon_zone: z ? { host: z.host, mm: [+z.x.toFixed(2), +z.y.toFixed(2), +z.w.toFixed(2), +z.h.toFixed(2)],
@@ -608,8 +598,9 @@ function runSelftest() {
   t("contain для 3840x2160", +containMpp({ w: 3840, h: 2160 }).toFixed(4), 0.1574);
   t("1:1 => 3387x1290", stampSize({ mmPerPx: oneMpp() }), [3387, 1290]);
   /* Разбивка штампа на вырезку и полосы. right/bottom — остаток до ceil-штампа,
-     поэтому сумма равна sw/sh ровно при любом смещении: иначе `+append` дал бы
-     пиксель лишним и fit увидел бы фантомную недостатчу на пустом месте. */
+     поэтому сумма равна sw/sh ровно при любом смещении: эти числа идут в
+     комментарий рецепта и в JSON, и фантомная пиксельная разница в них
+     выглядела бы как расхождение с вердиктом fit. */
   const f = { w: 3840, h: 2160, name: "f" }, at = mpp =>
     ({ mmPerPx: mpp, xPx: (f.w - d.width_mm / mpp) / 2, yPx: (f.h - d.height_mm / mpp) / 2 });
   const gc = splitPx(at(coverMpp(f)), f), gt = splitPx(at(containMpp(f)), f);
@@ -639,8 +630,10 @@ function runSelftest() {
   if (innerHeight >= 600)
     t("окно ≥600 px: страница без прокрутки",
       [document.documentElement.scrollHeight <= innerHeight + 1, innerHeight], [true, innerHeight]);
-  /* Рецепт собирается на настоящем renderExport, а не грепом файла: зона
-     иконок в нём не фигурирует вовсе — ни шага синтеза, ни поля в JSON.
+  /* Рецепт собирается на настоящем renderExport, а не грепом файла. Проверяем
+     не текст шагов, а то, что физически уйдёт в CLI: масштаб и окно. Именно их
+     расхождение давало дефект — редактор подписывал полосе Crossfade, а рецепт
+     синтезировал её сам, и слово в вердикте ничего не значило.
      Состояние после проверки возвращается, иначе самопроверка оставила бы в
      панели экспорт чужой кадр 3840x2160. */
   const img0 = S.img, view0 = S.view;
@@ -648,13 +641,27 @@ function runSelftest() {
   renderExport(summary(S.view, S.img));
   const cmd = document.getElementById("cmd").value;
   const js = JSON.parse(document.getElementById("json").value);
-  t("рецепт: шага достройки зоны нет", cmd.includes("field_zone"), false);
-  t("рецепт: шага достройки зоны нет и в JSON",
-    js.icon_zone ? ("to_extend" in js.icon_zone) : false, false);
+  const mRec = +(cmd.match(/--mm-per-px ([\d.eE+-]+)/) || [])[1];
+  const rec = (cmd.match(/--shift (-?[\d.]+),(-?[\d.]+)/) || []).slice(1).map(Number);
+  const x0 = S.view.xPx, y0 = S.view.yPx;
+  t("рецепт: один шаг — рендер, сборки штампа в нём нет",
+    (cmd.match(/^# \d+\)/gm) || []).join(" "), "# 1)");
+  t("рецепт: convert и texture-synthesis из него убраны",
+    [/\bconvert\b/.test(cmd), /texture-synthesis/.test(cmd)], [false, false]);
+  t("рецепт: вход — само фото, а не вырезанный штамп",
+    new RegExp('-i "f"').test(cmd), true);
+  t("рецепт: окно задают focus+shift, кропа нет",
+    [/--focus 0,0/.test(cmd), /--crop/.test(cmd)], [true, false]);
+  t("рецепт: fit получает масштаб редактора", mRec, +containMpp(f).toFixed(6));
+  t("рецепт: shift восстанавливает окно редактора",
+    [Math.abs(x0 * mRec - rec[0]) < 1e-3, Math.abs(y0 * mRec - rec[1]) < 1e-3], [true, true]);
+  t("рецепт: seed и threads уходят в fit, а не в синтезатор",
+    [/--seed \d+/.test(cmd), /--threads \d+/.test(cmd)], [true, true]);
+  t("рецепт: достройка зоны не фигурирует и в команде, и в JSON",
+    [cmd.includes("field_zone"), js.icon_zone ? ("to_extend" in js.icon_zone) : false],
+    [false, false]);
   t("рецепт: хост зоны всё равно передаётся в fit",
     cmd.includes("--icon-zone HDMI-0"), true);
-  t("рецепт: шага ровно три, вставки про зону убраны",
-    (cmd.match(/^# \d+\)/gm) || []).join(" "), "# 1) # 2) # 3)");
   S.img = img0; S.view = view0;
   draw();
   document.getElementById("st").textContent = out.join("\n") + `\n${pass}/${pass + fail} PASS`;

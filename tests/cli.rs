@@ -19,6 +19,7 @@
 use assert_cmd::Command;
 use assert_cmd::assert::Assert;
 use image::{Rgba, RgbaImage};
+use rstest::rstest;
 use std::path::{Path, PathBuf};
 
 struct Sandbox(PathBuf);
@@ -598,6 +599,65 @@ fn json_reports_the_zone_and_the_two_source_rects() {
     assert!(v["panels"][0]["px_per_mm"][0].as_f64().unwrap() < 3.80);
     assert_eq!(v["out"], a(&out));
     assert!(!text.contains("icon_zone"), "при --json таблица в stdout не печатается");
+}
+
+/// `--mm-per-px`: масштаб из редактора, а не из cover-правила.
+///
+/// Без флага cover-окно по построению целиком влезает в кадр, поэтому
+/// `missing` рождается только плотностью панелей и достройка из argv
+/// недостижима — ровно та причина, по которой рецепт HTML-редактора строил
+/// полосы сам и подписывал их не тем словом, что CLI.
+#[test]
+fn explicit_mm_per_px_opens_bands_the_cover_rule_cannot() {
+    let s = Sandbox::new("mm-per-px");
+    let (src, out, layout) = (white(&s, "src.png"), s.path("mmpp.png"), fixture("layout.json"));
+    let fit = |extra: &[&str]| -> String {
+        let mut cmd = run(&s);
+        cmd.args(["fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&out), "--json"]);
+        cmd.args(extra);
+        stdout(&cmd.assert().code(0))
+    };
+    let plain = fit(&[]);
+    // Тот же кадр при cover-масштабе (0.5 мм/px) — вердикт не меняется.
+    let same = fit(&["--mm-per-px", "0.5"]);
+    assert_eq!(plain, same, "Some(cover) обязан совпасть с None побитово");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&plain).expect("json")["panels"][0]["fill"]["kind"],
+        "none",
+        "на cover-окне провала нет: {plain}"
+    );
+
+    let got: serde_json::Value =
+        serde_json::from_str(&fit(&["--focus", "0,0", "--mm-per-px", "0.48"])).expect("json");
+    // Кадр 1786x680 при 0.48 мм/px покрывает стол не целиком: справа не
+    // хватает 893 - 1786*0.48 = 35.72 мм, снизу 340 - 680*0.48 = 13.6 мм.
+    assert_eq!(got["canvas"]["w"], 2944, "канвас от масштаба не зависит");
+    assert_eq!(got["canvas"]["h"], 1280);
+    let (a0, a1) = (&got["panels"][0]["fill"], &got["panels"][1]["fill"]);
+    assert!((a0["gap_mm"].as_f64().unwrap() - 13.6).abs() < 1e-9, "{a0:?}");
+    assert!((a1["gap_mm"].as_f64().unwrap() - 35.72).abs() < 1e-9, "{a1:?}");
+    assert_eq!(a0["kind"], "crossfade", "оба провала под порогом 60 мм");
+    assert_eq!(a1["kind"], "crossfade");
+}
+
+#[rstest]
+#[case("0")]
+#[case("-1")]
+#[case("nan")]
+fn explicit_mm_per_px_refuses_a_dead_scale(#[case] value: &str) {
+    // Тег в имени каталога: rstest гоняет кейсы в параллель, а `Sandbox::new`
+    // сносит чужой каталог с тем же тегом — соседство давало rc 5/6 вместо
+    // проверяемого rc 3.
+    let s = Sandbox::new(&format!("mm-per-px-bad-{value}"));
+    let (src, out, layout) = (white(&s, "src.png"), s.path("bad.png"), fixture("layout.json"));
+    let got = run(&s)
+        .args([
+            "fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&out), "--mm-per-px", value,
+        ])
+        .assert()
+        .code(3);
+    assert!(stderr(&got).contains("--mm-per-px"), "отказ обязан назвать флаг: {}", stderr(&got));
+    assert!(!out.exists(), "на rc 3 растр не пишется");
 }
 
 #[test]
