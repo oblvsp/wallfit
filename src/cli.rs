@@ -20,7 +20,7 @@ use crate::error::Error;
 use crate::fit::{Anchor, PanelFit};
 use crate::geom::RectPx;
 use crate::layout::{bezel_for, Layout};
-use crate::quality::Scrim;
+use crate::quality::{Conflict, Scrim};
 use crate::{Fill, Report};
 
 /// `--threshold-mm`: до какого провала в мм ещё дотягивает crossfade (§6).
@@ -90,15 +90,23 @@ pub struct Fit {
     #[arg(long)]
     pub bezels: Option<String>,
     /// Доли [0,1] по каждой оси; несовместим с `--gravity` (§7, rc 2).
-    #[arg(long, value_parser = parse_pair, conflicts_with = "gravity")]
-    pub focus: Option<(f64, f64)>,
+    ///
+    /// `Option<String>`, а не `(f64, f64)` с `value_parser`: разбор делает
+    /// наша функция (решение 102). Приставленный `value_parser` clap
+    /// переписывал наш `ConfigInvalid` в usage-ошибку, и битая форма
+    /// `--focus a,b` давала rc 2 там, где `--bezels HDMI-0=wide` честно
+    /// отдавал rc 3. `allow_hyphen_values` — по той же причине, что у
+    /// `--shift`: отрицательная доля читалась бы неизвестным флагом.
+    #[arg(long, allow_hyphen_values = true, conflicts_with = "gravity")]
+    pub focus: Option<String>,
     #[arg(long, value_parser = ["center", "top", "golden"])]
     pub gravity: Option<String>,
     /// Миллиметры стола, прибавляются к позиции окна ПОСЛЕ якоря.
     /// `allow_hyphen_values`: отрицательное смещение — рабочий случай, а без
     /// флага clap прочитал бы `-60,0` как неизвестный флаг и отдал rc 2.
-    #[arg(long, value_parser = parse_pair, allow_hyphen_values = true)]
-    pub shift: Option<(f64, f64)>,
+    /// Разбор — ours, см. `focus`.
+    #[arg(long, allow_hyphen_values = true)]
+    pub shift: Option<String>,
     #[arg(long, value_enum, default_value_t = Fill::Auto)]
     pub fill: Fill,
     #[arg(long, default_value_t = DEFAULT_THRESHOLD_MM)]
@@ -126,22 +134,24 @@ pub struct Fit {
 
 /// `HDMI-0=20,DP-2=5`. Пустая строка — пустая карта (рамок нет).
 ///
-/// Граница 0..=40 мм проверяется НЕ здесь: за неё отвечает
-/// `config::apply_bezels` и `layout::detect`, потому что ровно та же
-/// валидация уже привязана к имени монитора в сообщении (§4).
-pub fn parse_bezels(text: &str) -> Result<BTreeMap<String, f64>, Error> {
+/// Здесь проверяется только ФОРМА записи. Граница 0..=40 мм живёт в
+/// `config::check_bezels`, которую `resolve_layout` зовёт для всей карты ДО
+/// развилки источников (решение 101): на живом `xrandr` значение из карты
+/// применяется без всякой проверки, и `--bezels HDMI-0=45` проходил бы с
+/// rc 0, а записанная им же раскладка читалась бы `--monitors` как rc 3.
+pub fn parse_bezels(flag: &str, text: &str) -> Result<BTreeMap<String, f64>, Error> {
     let mut out = BTreeMap::new();
     for item in text.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        let (name, value) = item.split_once('=').ok_or_else(|| bad(text, "expected NAME=MM"))?;
+        let (name, value) = item.split_once('=').ok_or_else(|| bad(flag, text, "expected NAME=MM"))?;
         if name.trim().is_empty() {
-            return Err(bad(text, "expected NAME=MM"));
+            return Err(bad(flag, text, "expected NAME=MM"));
         }
         let value = value
             .trim()
             .parse::<f64>()
-            .map_err(|_| bad(text, "bezel value is not a number"))?;
+            .map_err(|_| bad(flag, text, "bezel value is not a number"))?;
         if !value.is_finite() {
-            return Err(bad(text, "bezel value must be finite"));
+            return Err(bad(flag, text, "bezel value must be finite"));
         }
         out.insert(name.trim().to_string(), value);
     }
@@ -149,27 +159,30 @@ pub fn parse_bezels(text: &str) -> Result<BTreeMap<String, f64>, Error> {
 }
 
 /// `u,v` и `dx,dy`: одна и та же форма, поэтому один разбор.
-pub fn parse_pair(text: &str) -> Result<(f64, f64), Error> {
+pub fn parse_pair(flag: &str, text: &str) -> Result<(f64, f64), Error> {
     let (a, b) = text
         .split_once(',')
-        .ok_or_else(|| bad(text, "expected two comma-separated numbers"))?;
+        .ok_or_else(|| bad(flag, text, "expected two comma-separated numbers"))?;
     let a = a
         .trim()
         .parse::<f64>()
-        .map_err(|_| bad(text, "first number is invalid"))?;
+        .map_err(|_| bad(flag, text, "first number is invalid"))?;
     let b = b
         .trim()
         .parse::<f64>()
-        .map_err(|_| bad(text, "second number is invalid"))?;
+        .map_err(|_| bad(flag, text, "second number is invalid"))?;
     if !a.is_finite() || !b.is_finite() {
-        return Err(bad(text, "numbers must be finite"));
+        return Err(bad(flag, text, "numbers must be finite"));
     }
     Ok((a, b))
 }
 
-fn bad(text: &str, reason: &str) -> Error {
+/// Ошибка разбора argv. В `path` — ИМЯ ФЛАГА, а не пустота (решение 105):
+/// `invalid config : ...` не говорит, куда смотреть, а rc 3 по §8 обязан
+/// называть причину отказа.
+fn bad(flag: &str, text: &str, reason: &str) -> Error {
     Error::ConfigInvalid {
-        path: PathBuf::new(),
+        path: PathBuf::from(flag),
         reason: format!("`{text}`: {reason}"),
     }
 }
@@ -180,10 +193,7 @@ fn bad(text: &str, reason: &str) -> Error {
 pub fn anchor_of(focus: Option<(f64, f64)>, gravity: Option<&str>) -> Result<Anchor, Error> {
     if let Some((u, v)) = focus {
         if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
-            return Err(bad(
-                &format!("{u},{v}"),
-                "--focus must be inside 0..=1",
-            ));
+            return Err(bad("--focus", &format!("{u},{v}"), "must be inside 0..=1"));
         }
         return Ok(Anchor::Focus(u, v));
     }
@@ -191,7 +201,7 @@ pub fn anchor_of(focus: Option<(f64, f64)>, gravity: Option<&str>) -> Result<Anc
         None | Some("center") => Anchor::Center,
         Some("top") => Anchor::Focus(0.5, 0.0),
         Some("golden") => Anchor::Focus(GOLDEN, GOLDEN),
-        Some(other) => return Err(bad(other, "unknown --gravity")),
+        Some(other) => return Err(bad("--gravity", other, "unknown --gravity")),
     })
 }
 
@@ -201,9 +211,9 @@ pub fn anchor_of(focus: Option<(f64, f64)>, gravity: Option<&str>) -> Result<Anc
 pub fn check_number(flag: &str, value: f64, positive: bool) -> Result<(), Error> {
     if !value.is_finite() || (positive && value <= 0.0) {
         return Err(Error::ConfigInvalid {
-            path: PathBuf::new(),
+            path: PathBuf::from(format!("--{flag}")),
             reason: format!(
-                "--{flag} must be {}finite number, got {value}",
+                "must be {}finite number, got {value}",
                 if positive { "strictly positive " } else { "" }
             ),
         });
@@ -214,26 +224,46 @@ pub fn check_number(flag: &str, value: f64, positive: bool) -> Result<(), Error>
 /// Приоритет §7: `--monitors` > живой `xrandr`; `--bezels` > `config.json`
 /// апстрима > ничего.
 ///
-/// Два молчания здесь на виду, оба по брифу:
-/// при `--monitors` файл-раскладка уже несёт свои рамки,
-/// поэтому `--config` на этом пути не читается вообще (его
-/// перекрывает только `--bezels`); а отсутствующий файл конфига
-/// значит «рамок нет», а не ошибку: это чужой файл, и его
-/// нет у пользователя, который никогда не ставил приложение.
+/// Два молчания здесь на виду, оба по §7:
+/// при `--monitors` файл-раскладка уже несёт свои рамки, поэтому `--config`
+/// на этом пути не читается (его перекрывает только `--bezels`); отсутствие
+/// конфига по умолчанию значит «рамок нет», а не ошибку — это чужой файл, и
+/// его нет у пользователя, который никогда не ставил приложение.
+///
+/// Порядок проверок — тоже контракт, а не побочный эффект развилки:
+///
+/// - карта `--bezels` проходит `config::check_bezels` ДО выбора источника
+///   раскладки (решение 101). `layout::detect` значения из карты не
+///   проверяет, поэтому раньше `--bezels HDMI-0=45` на живом `xrandr`
+///   проходил с rc 0, а та же раскладка, записанная этим же прогоном по
+///   `-o`, читалась `--monitors` как rc 3;
+/// - явно названный `--config` обязан существовать на обоих путях
+///   (решение 109), хотя читаем мы его только когда рамки не пришли из
+///   `--monitors`/`--bezels`: принятый флаг не игнорируется. Путь из
+///   `default_config_path` отсутствовать вправе, и это rc 0.
 pub fn resolve_layout(
     monitors: Option<&PathBuf>,
     config: Option<&PathBuf>,
     bezels: Option<&str>,
 ) -> Result<Layout, Error> {
-    let explicit = parse_bezels(bezels.unwrap_or(""))?;
+    let explicit = parse_bezels("--bezels", bezels.unwrap_or(""))?;
+    crate::config::check_bezels(&explicit)?;
+    if let Some(path) = config {
+        if !path.exists() {
+            return Err(Error::Io(std::io::Error::other(format!(
+                "no config at {}: `--config` names a file that does not exist",
+                path.display()
+            ))));
+        }
+    }
     if let Some(path) = monitors {
         let mut layout = crate::config::read_monitors(path)?;
         if !explicit.is_empty() {
             // Решение 3: на этом пути источник истины — поле `Monitor`, а не
             // карта `layout.bezels`: и `desk_geometry`, и лист `--preview`
-            // (Task 14) читают `Monitor.bezel_mm`. Если бы флаг писался
-            // только в карту, `--bezels HDMI-0=45` дал бы rc 0 вместо rc 3, а
-            // `--bezels HDMI-0=0` молча игнорировался бы.
+            // (Task 14) читают `Monitor.bezel_mm`. Пиши флаг только в карту,
+            // `--bezels HDMI-0=0` молча игнорировался бы там, где стол
+            // считают из поля (диапазон к этому моменту уже проверен).
             crate::config::apply_bezels(&mut layout, &explicit)?;
         }
         return Ok(layout);
@@ -241,10 +271,9 @@ pub fn resolve_layout(
     let bezels_map = if !explicit.is_empty() {
         explicit
     } else {
-        let path = config.cloned().or_else(crate::config::default_config_path);
-        match path {
-            Some(p) if p.exists() => crate::config::bezels_from_config(&p)?,
-            _ => BTreeMap::new(),
+        match config.cloned().or_else(crate::config::default_config_path) {
+            Some(p) => crate::config::bezels_from_config(&p)?,
+            None => BTreeMap::new(),
         }
     };
     crate::layout::detect(&bezels_map)
@@ -287,17 +316,31 @@ pub fn print_table(rep: &Report, out: &mut impl std::io::Write) -> Result<(), Er
             fit.src.h
         ).map_err(io_err)?;
     }
+    // «not measured» и `null` в `--json` — один вердикт из одной функции
+    // (решение 107): у пустой зоны `min_cr` = +inf, и печатать его числом
+    // значит сделать вид, что замер был.
+    let min_cr = match measured_min_cr(&rep.conflict) {
+        Some(v) => format!("{v:.2}"),
+        None => "not measured".to_string(),
+    };
     writeln!(
         &mut line,
-        "quality  icon_zone {}x{}  conflict {:.2}%  min CR {:.2}  scrim {}",
+        "quality  icon_zone {}x{}  conflict {:.2}%  min CR {min_cr}  scrim {}",
         rep.zone.w,
         rep.zone.h,
         rep.conflict.pct(),
-        rep.conflict.min_cr,
         rep.scrim
     ).map_err(io_err)?;
     writeln!(&mut line, "out      {}", rep.out.display()).map_err(io_err)?;
     out.write_all(line.as_bytes()).map_err(Error::Io)
+}
+
+/// Худший контраст зоны иконок ИЛИ «замер не проводился». Пустая зона даёт в
+/// `Conflict::min_cr` нейтраль сравнения `+inf` — это артефакт свёртки min, а
+/// не результат измерения, и оба вывода (`--json` и таблица) обязаны
+/// сказать «не измерялось» одними словами (решение 107).
+fn measured_min_cr(conflict: &Conflict) -> Option<f64> {
+    (conflict.pixels > 0).then_some(conflict.min_cr)
 }
 
 #[derive(Serialize)]
@@ -343,9 +386,12 @@ struct JPanel {
     dst: JRect,
     src: JRectF,
     desk_mm: (f64, f64),
-    /// `null` вместо inf: serde_json отказывается писать NaN и inf, и один
-    /// нулевой `panel_mm` уронил бы весь позитивный прогон в `Error::Io`
-    /// (решение 10). Тот же мотив, что у `min_cr: Option` в Task 13.
+    /// `null`, а не число: панель без пикселя не даёт плотности, и `0/0`
+    /// дал бы `NaN`, который serde_json пишет как `null` сам (1.0.154,
+    /// src/ser.rs:169-175). Guard нужен не ради отказа сериализации, а ради
+    /// неразличимого иначе случая: `dst.w == 0` при ненулевом `panel_mm` без
+    /// него дал бы честное на вид `0.0` (решение 104). Тот же мотив, что у
+    /// `min_cr: Option` в Task 13.
     px_per_mm: (Option<f64>, Option<f64>),
     fill: JFill,
 }
@@ -376,7 +422,10 @@ fn rect(r: RectPx) -> JRect {
 }
 
 /// Плотность панели: ровно та же формула, что у `desk::px_per_mm`, и тот же
-/// отказ на нулевых или неконечных мм — только здесь он выражается в `null`.
+/// отказ на нулевых или неконечных мм. Без guard'а `dst.w == 0` дал бы `0.0`
+/// — правдоподобное число там, где измерения нет; в `null` это превращает
+/// уже сам serde_json только при `NaN`, поэтому проверка нужна здесь, а не
+/// «в сериализаторе» (решение 104).
 fn density(px: u32, mm: f64) -> Option<f64> {
     if px == 0 || !mm.is_finite() || mm <= 0.0 {
         return None;
@@ -414,8 +463,9 @@ pub fn print_json(rep: &Report, out: &mut impl std::io::Write) -> Result<(), Err
             pixels: rep.conflict.pixels,
             conflicts: rep.conflict.conflicts,
             pct: rep.conflict.pct(),
-            // Пустая зона — «не измерялось», а не число: min_cr там +inf.
-            min_cr: (rep.conflict.pixels > 0).then_some(rep.conflict.min_cr),
+            // Пустая зона — «не измерялось», а не число: тот же вердикт, что
+            // печатает таблица (решение 107).
+            min_cr: measured_min_cr(&rep.conflict),
             scrim: rep.scrim.to_string(),
         },
         panels: rep.fits.iter().map(panel).collect(),
@@ -475,7 +525,8 @@ struct JProbe {
 /// `main::probe` уже позвал `desk_geometry` ради порядка проверок
 /// §8, и второй вызов печатал бы геометрию, которую никто не
 /// проверял. Деление плотности тот же guard, что у `fit --json`
-/// (решение 10): нулевые мм → `null`, а не отказ сериализации.
+/// (решение 104): нулевые или неконечные мм → `null`, а не правдоподобное
+/// `0.0`.
 pub fn print_probe_json(
     layout: &Layout,
     desk: &Desk,
@@ -522,18 +573,28 @@ mod tests {
     use crate::quality::Conflict;
 
     fn rc(text: &str) -> i32 {
-        parse_bezels(text).err().map(|e| e.rc()).unwrap_or(0)
+        parse_bezels("--bezels", text).err().map(|e| e.rc()).unwrap_or(0)
+    }
+
+    /// `ConfigInvalid` обязан назвать флаг, а не молчать пустым путём
+    /// (решение 105): `invalid config : ...` пользователь читает как
+    /// «битый файл конфига», хотя сломано значение флага.
+    fn flagged(err: Error, want: &str) {
+        match err {
+            Error::ConfigInvalid { path, .. } => assert_eq!(path, PathBuf::from(want)),
+            other => panic!("ожидался ConfigInvalid, пришёл {other:?}"),
+        }
     }
 
     #[test]
     fn parse_bezels_reads_the_documented_form() {
-        let b = parse_bezels("HDMI-0=20,DP-2=5").expect("parses");
+        let b = parse_bezels("--bezels", "HDMI-0=20,DP-2=5").expect("parses");
         assert_eq!(b.get("HDMI-0"), Some(&20.0));
         assert_eq!(b.get("DP-2"), Some(&5.0));
         assert_eq!(b.len(), 2);
         // пустая строка и хвостовая запятая — пустая карта, а не ошибка
-        assert!(parse_bezels("").expect("parses").is_empty());
-        assert!(parse_bezels(" , ").expect("parses").is_empty());
+        assert!(parse_bezels("--bezels", "").expect("parses").is_empty());
+        assert!(parse_bezels("--bezels", " , ").expect("parses").is_empty());
     }
 
     #[rstest::rstest]
@@ -549,14 +610,12 @@ mod tests {
 
     #[test]
     fn parse_pair_accepts_negative_shift_and_rejects_junk() {
-        assert_eq!(parse_pair("-60,0").expect("parses"), (-60.0, 0.0));
-        assert_eq!(parse_pair("0.5, 0.5").expect("parses"), (0.5, 0.5));
+        assert_eq!(parse_pair("--shift", "-60,0").expect("parses"), (-60.0, 0.0));
+        assert_eq!(parse_pair("--focus", "0.5, 0.5").expect("parses"), (0.5, 0.5));
         for bad_text in ["0.5", "a,b", "1,2,3", "nan,0", "inf,0"] {
-            assert_eq!(
-                parse_pair(bad_text).err().map(|e| e.rc()).unwrap_or(0),
-                3,
-                "{bad_text}"
-            );
+            let err = parse_pair("--focus", bad_text).expect_err("rc 3");
+            assert_eq!(err.rc(), 3, "{bad_text}");
+            flagged(err, "--focus");
         }
     }
 
@@ -597,6 +656,11 @@ mod tests {
         assert_eq!(check_number("preview-px-per-mm", 0.0, true).err().unwrap().rc(), 3);
         assert_eq!(check_number("preview-px-per-mm", -1.0, true).err().unwrap().rc(), 3);
         check_number("preview-px-per-mm", 4.0, true).expect("дефолт легален");
+        // Имя флага в `path` — то же требование, что у разбора пар (решение 105).
+        flagged(
+            check_number("preview-px-per-mm", 0.0, true).expect_err("rc 3"),
+            "--preview-px-per-mm",
+        );
     }
 
     /// Имена в отчёте — один источник с флагом (решение 1): `--scrim auto`
@@ -612,16 +676,15 @@ mod tests {
         assert_eq!(clap::ValueEnum::to_possible_value(&Scrim::Auto).unwrap().get_name(), "auto");
     }
 
-    /// Решение 10: нулевой `panel_mm` и пустая зона не имеют права уронить
-    /// `--json` — `serde_json` отказывается писать inf и NaN, и без guard
-    /// позитивный прогон кончается `Error::Io` (rc 6).
-    #[test]
-    fn json_serializes_a_degenerate_panel_instead_of_failing() {
-        let rep = Report {
+    /// Отчёт, у которого панель не получила ни пикселя, а зона иконок —
+    /// ни измеряемого пикселя. Единственный экземпляр для двух проверок:
+    /// `--json` и таблица обязаны расходиться только вместе.
+    fn degenerate_report() -> Report {
+        Report {
             canvas: (0, 0),
             desk: Desk {
                 panels: vec![],
-                left_mm: f64::NAN,
+                left_mm: 0.0,
                 top_mm: 0.0,
                 width_mm: 0.0,
                 height_mm: 0.0,
@@ -630,7 +693,10 @@ mod tests {
                 name: "ZERO".to_string(),
                 src: crate::geom::RectF64::new(0.0, 0.0, 0.0, 0.0),
                 dst: RectPx { x: 0, y: 0, w: 0, h: 0 },
-                panel_mm: (0.0, 0.0),
+                // panel_mm ненулевой: иначе `0/0` дало бы NaN, serde пишет из
+                // NaN `null` и без guard'а, и assertion на `null` стал бы
+                // пустой проверкой.
+                panel_mm: (270.0, 340.0),
                 fill: FillSpec {
                     present: crate::geom::RectF64::new(0.0, 0.0, 0.0, 0.0),
                     missing: vec![],
@@ -642,7 +708,17 @@ mod tests {
             conflict: Conflict { pixels: 0, conflicts: 0, min_cr: f64::INFINITY },
             scrim: Scrim::Never,
             out: PathBuf::from("none.png"),
-        };
+        }
+    }
+
+    /// Мотив guard'а делений — проверенный, а не заимствованный из брифа:
+    /// `serde_json` 1.0.154 неконечный float пишет как `null` и не падает
+    /// (src/ser.rs:169-175), поэтому отказ тут не `Error::Io`, а молчаливое
+    /// `0.0` в поле плотности. Панель без пикселей — «не измерено», а не
+    /// «измерено в ноль».
+    #[test]
+    fn json_serializes_a_degenerate_panel_instead_of_failing() {
+        let rep = degenerate_report();
         let mut buf: Vec<u8> = Vec::new();
         print_json(&rep, &mut buf).expect("null вместо inf");
         let text = String::from_utf8(buf).expect("utf-8");
@@ -652,5 +728,24 @@ mod tests {
         assert_eq!(v["quality"]["min_cr"], serde_json::Value::Null);
         assert_eq!(v["quality"]["pct"], 0.0, "пустая зона даёт 0 %, а не NaN");
         assert_eq!(v["canvas"]["w"], 0, "канвас — объект (решение 4)");
+    }
+
+    /// Решение 107: «не измерено» в таблице и `null` в JSON — один вердикт,
+    /// а не два независимо отформатированных числа. До фикса таблица
+    /// печатала `min CR inf`, выдавая арифметический артефакт пустой зоны за
+    /// результат замера.
+    #[test]
+    fn table_and_json_agree_that_an_empty_zone_is_not_measured() {
+        let rep = degenerate_report();
+        let mut json: Vec<u8> = Vec::new();
+        print_json(&rep, &mut json).expect("json");
+        let text = String::from_utf8(json).expect("utf-8");
+        let v: serde_json::Value = serde_json::from_str(&text).expect("читается обратно");
+        assert!(v["quality"]["min_cr"].is_null(), "в JSON пустая зона — null");
+        let mut table: Vec<u8> = Vec::new();
+        print_table(&rep, &mut table).expect("таблица");
+        let got = String::from_utf8(table).expect("utf-8");
+        assert!(got.contains("min CR not measured"), "таблица обязана сказать то же: {got}");
+        assert!(!got.contains("inf"), "в таблице нет арифметического артефакта: {got}");
     }
 }

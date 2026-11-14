@@ -205,10 +205,23 @@ pub fn bezels_from_config(path: &Path) -> Result<BTreeMap<String, f64>, Error> {
         let legacy = value.get("bezel_mm").and_then(|v| v.as_f64());
         out.extend(legacy.map(|v| ("*".to_string(), v)));
     }
-    for (name, value) in &out {
+    check_bezels(&out)?;
+    Ok(out)
+}
+
+/// Вся карта рамок целиком через тот же `check_bezel` (0..=40 мм, §4).
+///
+/// Порядок — сначала вся карта, потом запись: половина применённых рамок при
+/// ошибке была бы хуже отказа. Вызывается ДО развилки источников раскладки
+/// (`cli::resolve_layout`), потому что `layout::detect` значения из карты не
+/// проверяет вовсе: без этого `--bezels HDMI-0=45` на живом `xrandr` прошёл
+/// бы с rc 0 и по `-o` записал раскладку, которую его же читатель
+/// `--monitors` отвергает как rc 3 (решение 101).
+pub fn check_bezels(bezels: &BTreeMap<String, f64>) -> Result<(), Error> {
+    for (name, value) in bezels {
         check_bezel(name, *value)?;
     }
-    Ok(out)
+    Ok(())
 }
 
 /// `--bezels` на пути `--monitors` (§7): явная карта перекрывает
@@ -218,15 +231,11 @@ pub fn bezels_from_config(path: &Path) -> Result<BTreeMap<String, f64>, Error> {
 /// `layout.bezels` — общий ключ `"*"` и печать `probe`. Одно только
 /// поле бы молча игнорировалось там, где читается карта, и наоборот.
 ///
-/// Каждое значение проходит ту же `check_bezel` (0..=40 мм, §4), что и
-/// раскладка из файла: без неё живой путь (`layout::detect`) отверг бы
-/// `HDMI-0=45` с rc 3, а тот же параметр по `--monitors` прошёл бы с rc 0.
-/// Порядок проверки — сначала вся карта, потом запись: половина
-/// применённых рамок при ошибке была бы хуже отказа.
+/// Проверка диапазона — [`check_bezels`], та же, что для раскладки из файла.
+/// Боевой путь зовёт её раньше, в `cli::resolve_layout`; вызов здесь держит
+/// контракт для тех, кто приходит напрямую (тесты, будущий библиотеко-пользователь).
 pub fn apply_bezels(layout: &mut Layout, bezels: &BTreeMap<String, f64>) -> Result<(), Error> {
-    for (name, value) in bezels {
-        check_bezel(name, *value)?;
-    }
+    check_bezels(bezels)?;
     for m in &mut layout.monitors {
         if let Some(value) = bezel_for(bezels, &m.name) {
             m.bezel_mm = value;

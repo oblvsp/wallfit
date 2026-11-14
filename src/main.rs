@@ -57,7 +57,20 @@ fn probe(p: cli::Probe) -> Result<(), Error> {
 fn fit(f: cli::Fit) -> Result<(), Error> {
     let layout =
         cli::resolve_layout(f.monitors.as_ref(), f.config.as_ref(), f.bezels.as_deref())?;
-    let anchor = cli::anchor_of(f.focus, f.gravity.as_deref())?;
+    // Значения `--focus`/`--shift` разбираем мы, а не clap (решение 102):
+    // приставленный `value_parser` переписывал наш `ConfigInvalid` в
+    // usage-ошибку, и битая форма флага уходила с rc 2 вместо rc 3.
+    let focus = f
+        .focus
+        .as_deref()
+        .map(|text| cli::parse_pair("--focus", text))
+        .transpose()?;
+    let shift = f
+        .shift
+        .as_deref()
+        .map(|text| cli::parse_pair("--shift", text))
+        .transpose()?;
+    let anchor = cli::anchor_of(focus, f.gravity.as_deref())?;
     cli::check_number("threshold-mm", f.threshold_mm, false)?;
     if f.preview.is_some() {
         // Масштаб листа проверяется только когда лист вообще рисуется:
@@ -75,7 +88,7 @@ fn fit(f: cli::Fit) -> Result<(), Error> {
             // поля в `src/lib.rs`).
             monitors: f.monitors.clone().unwrap_or_default(),
             anchor,
-            shift_mm: f.shift.unwrap_or((0.0, 0.0)),
+            shift_mm: shift.unwrap_or((0.0, 0.0)),
             threshold_mm: f.threshold_mm,
             allow_upscale: f.allow_upscale,
             fill: f.fill,
@@ -97,12 +110,14 @@ fn fit(f: cli::Fit) -> Result<(), Error> {
     // Спецификация §7: `--allow-icon-conflict` не отменяет замер, а понижает
     // rc 9 до предупреждения в stderr при rc 0. Замер уже сделан в
     // `fit_file`, поэтому сюда попадает ровно тот же вердикт, что дал бы
-    // отказ.
+    // отказ. Порог печатается из `quality::MIN_CONTRAST` (решение 106):
+    // второй источник числа `3:1` разошёлся бы с отказом молча.
     if f.allow_icon_conflict && !rep.conflict.is_legible() {
         eprintln!(
-            "wallfit: warning: icon zone unreadable: {:.2}% of pixels below 3:1 \
+            "wallfit: warning: icon zone unreadable: {:.2}% of pixels below {:.0}:1 \
              (min contrast {:.2}:1); written anyway because of --allow-icon-conflict",
             rep.conflict.pct(),
+            wallfit::quality::MIN_CONTRAST,
             rep.conflict.min_cr
         );
     }

@@ -354,7 +354,7 @@ fn tiles(
     let mut patches = Vec::with_capacity(fits.len());
     let mut content = Vec::with_capacity(fits.len());
     for fit in fits {
-        let kind = fill.unwrap_or(fit.fill.kind);
+        let kind = painted_kind(fill, fit.fill.kind);
         let patch = panel_patch(src, fit, kind, ctx)?;
         content.push(content_rect(fit));
         paste_panel(&mut canvas, &patch, fit.dst);
@@ -405,6 +405,16 @@ pub struct Built {
     pub content: Vec<Option<RectPx>>,
 }
 
+/// Рука, которой панель реально красится: ручной `--fill` перекрывает вердикт
+/// порога, без override остаётся вердикт (решение 103).
+///
+/// Одна формула на `tiles` и на штамп в `build`: отчёт и растр обязаны
+/// расходиться только вместе, иначе `--json` и таблица печатали бы вердикт
+/// геометрии там, где красил флаг (на `--fill mirror` — `crossfade`).
+fn painted_kind(override_kind: Option<FillKind>, verdict: FillKind) -> FillKind {
+    override_kind.unwrap_or(verdict)
+}
+
 /// Ровно один проход пиксельной части с результатом, из которого рисуют
 /// предпросмотр (R83, R84).
 ///
@@ -425,10 +435,18 @@ pub fn build(
     ctx: &SynthCtx<'_>,
 ) -> Result<Built, Error> {
     let t = tiles(src, fits, crate::renderer::canvas(layout), fill, ctx)?;
+    // `fits` в отчёте — те же панели, но с проставленной применённой рукой:
+    // `Report.fits` строится отсюда, и и таблица, и `--json` называют ровно
+    // то, что красило пиксель (решение 103). `FillPlan.missing` и `gap_mm`
+    // не трогаются: провал геометрии честен и при ручной руке.
+    let mut fits = fits.to_vec();
+    for f in &mut fits {
+        f.fill.kind = painted_kind(fill, f.fill.kind);
+    }
     Ok(Built {
         canvas: t.canvas,
         patches: t.patches,
-        fits: fits.to_vec(),
+        fits,
         desk: desk_geometry(layout)?,
         layout: layout.clone(),
         content: t.content,

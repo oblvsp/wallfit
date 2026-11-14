@@ -635,6 +635,282 @@ fn probe_json_prints_the_same_geometry_as_the_table() {
     assert!(!text.contains("bezel 0.0 mm"), "при --json таблица не печатается: {text}");
 }
 
+/// Детерминированный узор 1786x680. Нужен именно узор, а не однотонный
+/// кадр: на однотонном входе `mirror`, `edge` и `crossfade` достраивают
+/// побайтно одинаковое поле, и проверка «отчёт называет применённую руку»
+/// прошла бы даже на врущем отчёте. Размер тот же, что у [`solid`], чтобы
+/// cover-окно совпадало с источником и `--shift -60,0` дал `gap_mm` ровно 60.
+fn textured(s: &Sandbox, name: &str) -> PathBuf {
+    let p = s.path(name);
+    let im = RgbaImage::from_fn(1786, 680, |x, y| {
+        let v = (((x / 3) + (y / 5)) % 256) as u8;
+        Rgba([v, 255 - v, v / 2, 255])
+    });
+    im.save(&p).expect("save");
+    p
+}
+
+/// Рамка вне 0..=40 мм обязана отвергаться и на живом `xrandr`, а не только
+/// на пути `--monitors` (решение 101). До фикса `layout::detect` применял
+/// значение из карты без проверки, поэтому `probe` возвращал rc 0 и по `-o`
+/// писал файл, который его собственный читатель `--monitors` отвергает как
+/// rc 3 — инструмент порождал конфиг, который сам же не умеет читать.
+#[test]
+fn bezel_above_forty_is_out_of_range_on_the_live_xrandr_path() {
+    let s = Sandbox::new("bezel-live");
+    let src = white(&s, "src.png");
+    let probe = |args: &[&str], code: i32| {
+        run(&s)
+            .args(args)
+            .env("PATH", stub_bin())
+            .env("XRANDR_STUB", "list")
+            .assert()
+            .code(code);
+    };
+    probe(&["probe", "--bezels", "HDMI-0=45"], 3);
+    probe(&["probe", "--bezels", "HDMI-0=-5"], 3);
+    probe(&["fit", "-i", a(&src), "--bezels", "DP-2=45"], 3);
+    // rc 3 обязан наступить до записи: файла, который сам себе rc 3, нет.
+    let file = s.path("never.json");
+    probe(&["probe", "--bezels", "HDMI-0=45", "-o", a(&file)], 3);
+    assert!(!file.exists(), "при rc 3 раскладка не записана");
+    // Контроль для позитивного прохода: законная рамка тем же путём проходит
+    // и записанное читается обратно без ручных правок.
+    let ok = s.path("ok.json");
+    probe(&["probe", "--bezels", "HDMI-0=20", "-o", a(&ok)], 0);
+    let text = std::fs::read_to_string(&ok).expect("раскладка записана");
+    let v: serde_json::Value = serde_json::from_str(&text).expect("читается");
+    assert_eq!(
+        v["monitors"][0]["bezel_mm"], 20.0,
+        "`-o` обязан записать рамку из флага, а не ноль живого xrandr: {text}"
+    );
+    run(&s).args(["probe", "--monitors", a(&ok)]).assert().code(0);
+    // Тот же флаг на пути `--monitors` обязан дойти до поля `Monitor`, а не
+    // остаться в карте (решение 92): стол и `-o` считают рамку из поля, а
+    // `bezel_for` в печати читает карту — и на одной только печати фикс
+    // «поле не пишется» не ловится (проверено мутацией).
+    let (want_with, want_without) = (873.0, 893.0);
+    let base = ["probe", "--monitors"];
+    let desk = |extra: &[&str]| -> f64 {
+        let mut args: Vec<String> = base.iter().map(|x| (*x).to_string()).collect();
+        args.push(a(&fixture("layout.json")).to_string());
+        args.extend(extra.iter().map(|x| x.to_string()));
+        args.push("--json".to_string());
+        let got = run(&s).args(&args).assert().code(0);
+        serde_json::from_str::<serde_json::Value>(&stdout(&got)).expect("probe json")
+            ["desk"]["width_mm"]
+            .as_f64()
+            .expect("мм ширины")
+    };
+    assert_eq!(desk(&[]), want_without, "фикстура без флага");
+    assert_eq!(
+        desk(&["--bezels", "HDMI-0=0"]) ,
+        want_with,
+        "`--bezels HDMI-0=0` не пересчитал стол: поле Monitor не обновлено"
+    );
+    let overridden = s.path("overridden.json");
+    let layout = fixture("layout.json");
+    run(&s)
+        .args(["probe", "--monitors", a(&layout), "--bezels", "HDMI-0=0", "-o", a(&overridden)])
+        .assert()
+        .code(0);
+    let text = std::fs::read_to_string(&overridden).expect("записано");
+    let w: serde_json::Value = serde_json::from_str(&text).expect("читается");
+    assert_eq!(w["monitors"][0]["bezel_mm"], 0.0, "в файл легла рамка из карты: {text}");
+}
+
+/// Битое значение структурированного флага — rc 3 с именем флага в
+/// сообщении, а не rc 2 от clap (решение 102). Расхождение было
+/// систематическим: `--bezels HDMI-0=wide` давал 3, а `--focus a,b` и
+/// `--shift 0.5` — 2, потому что первые разбирала наша функция в `run`, а
+/// вторые были приставлены к clap как `value_parser`, и clap переписывал наш
+/// `ConfigInvalid` в usage-ошибку.
+#[test]
+fn bad_flag_values_are_config_code_3_not_usage() {
+    let s = Sandbox::new("bad-values");
+    let (src, layout) = (grey(&s, "src.png"), fixture("layout.json"));
+    for flag in ["--focus", "--shift"] {
+        for junk in ["a,b", "0.5", "1,2,3", "nan,0", "inf,0"] {
+            let got = run(&s)
+                .args(["fit", "-i", a(&src), "--monitors", a(&layout), flag, junk])
+                .assert()
+                .code(3);
+            let text = stderr(&got);
+            let want = format!("invalid config {flag}");
+            assert!(text.contains(&want), "нет {want:?} в stderr: {text}");
+            assert!(!text.contains("invalid config :"), "пустое имя флага в сообщении: {text}");
+        }
+    }
+}
+
+/// Отрицательная доля `--focus` — рабочий случай (`--gravity top` и есть
+/// `Focus(0.5, 0)` с нуля), но до фикса флаг не имел `allow_hyphen_values`
+/// и clap читал `-0.5,0.5` как неизвестный флаг: rc 2 вместо rc 3.
+#[test]
+fn negative_focus_is_a_value_not_a_flag() {
+    let s = Sandbox::new("neg-focus");
+    let (src, layout) = (grey(&s, "src.png"), fixture("layout.json"));
+    let got = run(&s)
+        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--focus", "-0.5,0.5"])
+        .assert()
+        .code(3);
+    assert!(stderr(&got).contains("must be inside 0..=1"), "stderr: {}", stderr(&got));
+    // Законный `--shift -60,0` обязан остаться rc 0: фикс не должен был
+    // превратить разбор в отказ от отрицательных величин вообще.
+    run(&s)
+        .args([
+            "fit", "-i", a(&src), "--monitors", a(&layout), "--shift", "-60,0",
+            "--out", a(&s.path("shift.png")),
+        ])
+        .assert()
+        .code(0);
+}
+
+/// Имя флага в сообщении (решение 105): `ConfigInvalid.path` до фикса
+/// заполнялся пустым `PathBuf`, и stderr читался `invalid config : ...` —
+/// непонятно, какой флаг отвергнут. Позитивный контроль к той же паре:
+/// `--gravity nonsense` отсекает clap, и это ровно rc 2 по §8.
+#[test]
+fn error_messages_name_the_flag_they_complain_about() {
+    let s = Sandbox::new("flag-name");
+    let (src, layout) = (grey(&s, "src.png"), fixture("layout.json"));
+    let got = run(&s)
+        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--bezels", "HDMI-0=wide"])
+        .assert()
+        .code(3);
+    assert!(stderr(&got).contains("invalid config --bezels"), "stderr: {}", stderr(&got));
+    run(&s)
+        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--gravity", "nonsense"])
+        .assert()
+        .code(2);
+}
+
+/// Отчёт обязан называть ту руку достройки, которая реально красила пиксель
+/// (решение 103). Растр от `--fill` зависит (проверено: четыре руки дают
+/// четыре разных файла), а `Report.fits` до фикса приходил из вердикта
+/// `panel_fits` и в таблице, и в `--json` всегда печатал `crossfade`.
+#[test]
+fn reported_fill_kind_is_the_painted_one() {
+    let s = Sandbox::new("fill-kind");
+    let (src, layout) = (textured(&s, "src.png"), fixture("layout.json"));
+    let base = ["fit", "-i", a(&src), "--monitors", a(&layout), "--shift", "-60,0"];
+    let mut bytes = vec![];
+    for flag in ["crossfade", "mirror"] {
+        let out = s.path(&format!("fill-{flag}.png"));
+        let mut args: Vec<String> = base.iter().map(|x| (*x).to_string()).collect();
+        args.extend([
+            "--fill".to_string(),
+            flag.to_string(),
+            "--allow-icon-conflict".to_string(),
+            "--out".to_string(),
+            a(&out).to_string(),
+            "--json".to_string(),
+        ]);
+        let got = run(&s).args(&args).assert().code(0);
+        let v: serde_json::Value = serde_json::from_str(&stdout(&got)).expect("json");
+        assert_eq!(v["panels"][0]["fill"]["kind"], flag, "JSON врёт о применённой руке");
+        assert_eq!(v["panels"][0]["fill"]["gap_mm"], 60.0, "проверка стоит только при реальном провале");
+        bytes.push(std::fs::read(&out).expect("растр записан"));
+    }
+    assert_ne!(bytes[0], bytes[1], "на этом входе руки дают один пиксель: тест пустой");
+    // Таблица обязана согласиться с JSON: слово то же, из того же `Display`.
+    let out = s.path("table.png");
+    let got = run(&s)
+        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--shift", "-60,0",
+            "--fill", "mirror", "--allow-icon-conflict", "--out", a(&out)])
+        .assert()
+        .code(0);
+    assert!(stdout(&got).contains("fill mirror left 60.0 mm"), "таблица: {}", stdout(&got));
+    // Без флага остаётся вердикт порога, а не заглушка: дефолт `auto`
+    // обязан и дальше печатать то, что решила геометрия.
+    let plain = s.path("plain.png");
+    let got = run(&s)
+        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--shift", "-60,0",
+            "--allow-icon-conflict", "--out", a(&plain), "--json"])
+        .assert()
+        .code(0);
+    let v: serde_json::Value = serde_json::from_str(&stdout(&got)).expect("json");
+    assert_eq!(v["panels"][0]["fill"]["kind"], "crossfade", "auto отдает вердикт порога");
+}
+
+/// rc 5 из §8 (`ImageEncode`) до фикса не был закреплён ни одним тестом:
+/// §8 различает «нет файла» (rc 6) и «не смог записать» (rc 5), а проверка
+/// делалась только на декодировании входа.
+#[test]
+fn encode_failure_is_image_code_5() {
+    let s = Sandbox::new("encode-5");
+    let src = grey(&s, "src.png");
+    let out = s.path("no-such-dir/out.png");
+    let got = run(&s)
+        .args(["fit", "-i", a(&src), "--monitors", a(&fixture("layout.json")), "--out", a(&out)])
+        .assert()
+        .code(5);
+    assert!(stderr(&got).contains("cannot encode"), "stderr: {}", stderr(&got));
+    assert!(!out.exists(), "каталог для вывода не создаётся задним числом");
+}
+
+/// Явный `--config`, которого нет, — rc 6 (§8 прямо называет «нет файла
+/// конфига»), а не молчаливое «рамзок нет». Молчание до фикса нарушало
+/// правило «принятый флаг не игнорируется»: `probe --config /nonexistent`
+/// возвращал rc 0, ничего не сказав. Путь из `default_config_path`
+/// отсутствовать вправе — пользователь приложение не ставил, и это норма
+/// (решение 109).
+#[test]
+fn explicit_missing_config_is_io_code_6() {
+    let s = Sandbox::new("config-6");
+    let (src, layout, missing) =
+        (grey(&s, "src.png"), fixture("layout.json"), s.path("no-such-config.json"));
+    let got = run(&s)
+        .args(["probe", "--config", a(&missing)])
+        .env("PATH", stub_bin())
+        .env("XRANDR_STUB", "list")
+        .assert()
+        .code(6);
+    assert!(stderr(&got).contains("no config"), "stderr: {}", stderr(&got));
+    // На пути `--monitors` содержимое конфига приоритетом §7 не читается, но
+    // файл, на который пользователь указал явно, обязан существовать.
+    run(&s)
+        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--config", a(&missing)])
+        .assert()
+        .code(6);
+    // Тот же прогон без `--config` при пустом `XDG_CONFIG_HOME` проходит:
+    // отсутствие конфига по умолчанию не есть ошибка.
+    run(&s)
+        .args(["probe"])
+        .env("PATH", stub_bin())
+        .env("XRANDR_STUB", "list")
+        .assert()
+        .code(0);
+}
+
+/// Порог читаемости обязан жить в одном месте (решение 106): `3:1`
+/// интерполируется из `quality::MIN_CONTRAST` и в отказе (rc 9), и в
+/// предупреждении при `--allow-icon-conflict`. Тест берёт ожидаемую строку
+/// из той же константы, поэтому при её изменении ожидаемая строка падает, а не молчит.
+#[test]
+fn conflict_messages_quote_the_shared_contrast_threshold() {
+    let s = Sandbox::new("threshold");
+    let want = format!("below {:.0}:1", wallfit::quality::MIN_CONTRAST);
+    let (src, layout) = (white(&s, "src.png"), fixture("layout.json"));
+    let denied = run(&s)
+        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&s.path("no.png"))])
+        .assert()
+        .code(9);
+    assert!(stderr(&denied).contains(&want), "в rc 9 нет {want:?}: {}", stderr(&denied));
+    let allowed = run(&s)
+        .args([
+            "fit", "-i", a(&src), "--monitors", a(&layout), "--allow-icon-conflict",
+            "--out", a(&s.path("yes.png")),
+        ])
+        .assert()
+        .code(0);
+    assert!(
+        stderr(&allowed).contains(&want),
+        "в предупреждении нет {want:?}: {}",
+        stderr(&allowed)
+    );
+}
+
 /// rc 4 из §8: `xrandr` без физических размеров (0x0 мм). Перевод в
 /// пиксельную модель запрещён, поэтому пробы без мм быть не должно.
 #[test]

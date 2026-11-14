@@ -23,7 +23,11 @@ pub enum Error {
     #[error("source is too small: need {need:.2}x upscale, --allow-upscale is {allow:.2}x")]
     SourceTooSmall { need: f64, allow: f64 },
 
-    #[error("icon zone unreadable: {pct:.2}% of pixels below 3:1 (min contrast {min_cr:.2}:1); try --shift back, --scrim auto, or --allow-icon-conflict")]
+    #[error(
+        "icon zone unreadable: {pct:.2}% of pixels below {:.0}:1 \
+         (min contrast {min_cr:.2}:1); try --shift back, --scrim auto, or --allow-icon-conflict",
+        crate::quality::MIN_CONTRAST
+    )]
     IconConflict { pct: f64, min_cr: f64 },
 
     #[error(transparent)]
