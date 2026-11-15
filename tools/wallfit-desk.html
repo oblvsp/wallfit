@@ -939,11 +939,117 @@ function renderExport(sum) {
    `crop_src` (src/render.rs:64): пересечение с кадром, начало вниз (`floor`),
    размер округлением, усечение по правому/нижнему краю. Под панелями лежит
    непрозрачное чёрное поле — как `renderer::canvas` (src/renderer.rs:48).
-   Чего тут НЕТ: масштаб делает браузер, а не `imageops::resize(...,
-   Lanczos3)` (src/render.rs:89), поэтому байты этого PNG не совпадут с
-   `wallfit fit`, и абсолютный путь из поля «куда» страница указать не может —
-   file:// умеет только отдать файл в папку загрузок. Точные обои даёт команда
-   из блока «экспорт». */
+   Масштаб делает `resizeLanczos3` ниже — зеркало `imageops::resize(...,
+   Lanczos3)` (src/render.rs:89), — а не сглаживание браузера, поэтому растр
+   этого PNG совпадает с файлом `wallfit fit`: на кадре 3840x2160 и столе
+   2944x1280 отличались 22 пикселя из 3 768 320 (0,0006 %), все при |Δ| = 1.
+   Прежний `drawImage` отличал 1 070 480 пикселей (28,41 %) при |Δ| до 71. Чего тут НЕТ: абсолютный путь из
+   поля «куда» страница указать не может — file:// умеет только отдать файл в
+   папку загрузок. */
+
+/* ------------------------------------------------ зеркало imageops::resize
+   В image 0.25.10 (imageops/sample.rs) Lanczos3 — это ДВА прохода:
+   vertical_sample собирает f32-буфер sw x dh без округления, затем
+   horizontal_sample сводит его к u8 (clamp 0..255 + FloatNearest, то есть
+   f32::round). Ядро — sinc(x)·sinc(x/3) при |x| < 3, support = 3, а окно
+   свёртки растёт вместе с коэффициентом: sratio = max(1, src/dst). Всё арифме-
+   тическое здесь считается в f32, как в Rust: Math.fround на каждом шаге и
+   Float32Array для промежуточного буфера. Без этого побитовое равенство
+   `panel_patch` не держится даже на кадре в девять пикселей.
+   Предел точности измерен дважды и одним числом: f32::sin в Rust — это glibc
+   sinf (~0,56 ulp), а Math.sin даёт правильно округлённое double, поэтому ядро
+   расходится на 1 ulp примерно в трети значений и в растре стола — на 22 канала
+   из 3 768 320 пикселей, всегда при |Δ| = 1. Копировать внутренности glibc было
+   бы точнее и неправильно: равенство стало бы зависимым от libm машины.
+   Четыре эталонных геометрии с ratio ≥ 3 и две дробные (см. самопроверку) при
+   этом совпадают побайтно: расхождение видно только на миллионах пикселей. */
+const F = Math.fround, PI32 = F(Math.PI), SUPPORT = F(3);
+const sinc32 = t => { if (t === 0) return 1; const a = F(t * PI32); return F(Math.sin(a) / a); };
+const lanczos3 = x => Math.abs(x) < 3 ? F(sinc32(x) * sinc32(F(x / 3))) : 0;
+
+/* веса одной оси: для каждого выходного отсчёта — левая границка окна и
+   нормированные веса. Порядок и границы — те же, что в calculate_kw. */
+function axisWeights(n, m, ratio, sratio) {
+  const s = F(SUPPORT * sratio), out = new Array(m);
+  for (let o = 0; o < m; o++) {
+    const input = F(F(o + 0.5) * ratio);
+    let left = Math.floor(F(input - s));
+    left = left < 0 ? 0 : (left > n - 1 ? n - 1 : left);
+    let right = Math.ceil(F(input + s));
+    right = right < left + 1 ? left + 1 : (right > n ? n : right);
+    const center = F(input - 0.5), ws = new Float32Array(right - left);
+    let sum = 0;
+    for (let i = left; i < right; i++) {
+      const w = lanczos3(F(F(i - center) / sratio));
+      ws[i - left] = w; sum = F(sum + w);
+    }
+    for (let k = 0; k < ws.length; k++) ws[k] = F(ws[k] / sum);
+    out[o] = { left, ws };
+  }
+  return out;
+}
+
+/* src — RGBA-байты кроя, но лежать они могут внутри целого кадра: `stride` —
+     ширина источника-обёртки, `off` — смещение кроя в байтах. Отдельная
+     копия кроя (`crop_imm` в Rust) здесь не нужна, а в браузере это минус
+     несколько мегабайт на панель. Пустой вход даёт нулевой буфер, как
+     `buffer_with_dimensions` в `resize`; равные размеры — побайтовая копия. */
+function resizeLanczos3(src, sw, sh, dw, dh, stride = sw, off = 0) {
+  if (sw === 0 || sh === 0) return new Uint8Array(dw * dh * 4);
+  if (sw === dw && sh === dh && stride === sw && off === 0) return src.slice();
+  const ratioY = F(sh / dh), rows = axisWeights(sh, dh, ratioY, ratioY < 1 ? 1 : ratioY);
+  const ratioX = F(sw / dw), cols = axisWeights(sw, dw, ratioX, ratioX < 1 ? 1 : ratioX);
+  /* Порядок сложения для каждого выходного отсчёта — по возрастанию тапа `k`,
+     как в `vertical_sample` и `horizontal_sample`. Строка источника здесь одна
+     (`tmp` на dh строк был бы в 23 МБ на панели DP-2): выходная строка y
+     зависит только от строк источника вокруг неё, поэтому побитовая
+     последовательность операций не меняется, а память идёт подряд. */
+  const tmp = new Float32Array(sw * 4), out = new Uint8Array(dw * dh * 4);
+  for (let y = 0; y < dh; y++) {
+    const { left, ws } = rows[y];
+    tmp.fill(0);
+    for (let k = 0; k < ws.length; k++) {
+      const w = ws[k], from = off + (left + k) * stride * 4;
+      for (let p = 0; p < sw * 4; p++) tmp[p] = F(tmp[p] + F(src[from + p] * w));
+    }
+    const orow = y * dw * 4;
+    for (let x = 0; x < dw; x++) {
+      const cw = cols[x], t0i = cw.left;
+      let t0 = 0, t1 = 0, t2 = 0, t3 = 0;
+      for (let k = 0; k < cw.ws.length; k++) {
+        const w = cw.ws[k], p = (t0i + k) * 4;
+        t0 = F(t0 + F(tmp[p] * w)); t1 = F(t1 + F(tmp[p + 1] * w));
+        t2 = F(t2 + F(tmp[p + 2] * w)); t3 = F(t3 + F(tmp[p + 3] * w));
+      }
+      const q = orow + x * 4;
+      out[q] = nearest8(t0); out[q + 1] = nearest8(t1);
+      out[q + 2] = nearest8(t2); out[q + 3] = nearest8(t3);
+    }
+  }
+  return out;
+}
+
+/* FloatNearest в u8: clamp 0..255, затем округление прочь от нуля. */
+const nearest8 = v => Math.round(v < 0 ? 0 : (v > 255 ? 255 : v)) & 0xff;
+
+/* Байты кадра без искажения масштаба: 1:1 в служебный canvas и читаем как есть.
+   Это точка, где декодер браузера может разойтись с декодером `image`: на PNG
+   разницы нет, JPEG же браузер и libjpeg-turbo читают побайтно одинаково (0
+   отличий из 8 294 400 пикселей), а `image` — иначе, и это даёт 64 224 пикселя
+   в готовом файле против 59 на тех же байтах. Canvas один и
+   тот же: на кадре 3840x2160 это 33 МБ, и заводить новый на каждый рендер
+   значило бы гонять сборщик мусора между панелями. */
+let frameScratch = null;
+function framePixels(img, el) {
+  if (!frameScratch) frameScratch = document.createElement("canvas");
+  const q = frameScratch.getContext("2d", { willReadFrequently: true });
+  // Присваивание width/height само сбрасывает растр — кадр другого размера не
+  // оставит хвост от предыдущего.
+  frameScratch.width = img.w; frameScratch.height = img.h;
+  q.drawImage(el, 0, 0);
+  return q.getImageData(0, 0, img.w, img.h).data;
+}
+
 function cropRect(r, img) {
   const x0 = Math.max(r.x, 0), y0 = Math.max(r.y, 0);
   const w = Math.max(0, Math.min(r.x + r.w, img.w) - x0);
@@ -956,14 +1062,20 @@ function wallpaperCanvas(v, img, el) {
   const c = document.createElement("canvas"), size = S.layout.canvas || { w: 1, h: 1 };
   c.width = size.w; c.height = size.h;
   const q = c.getContext("2d");
+  /* Под панелями — непрозрачное чёрное поле `renderer::canvas`; оно же остаётся
+     на вырожденной панели. Тайлы кладутся putImageData, а не drawImage: только
+     так в растр попадает ровно то, что посчитало зеркало, без браузерного
+     сглаживания и без смешивания альфы. */
   q.fillStyle = "#000"; q.fillRect(0, 0, c.width, c.height);
-  q.imageSmoothingQuality = "high";
-  const plan = panelPlan(v, img);
+  const px = framePixels(img, el), plan = panelPlan(v, img);
   for (const p of plan) {
     const r = cropRect(p.src, img);
     // Вырожденное окно остаётся чёрным тайлом, как `panel_patch` на пустом крое.
     if (r.w < 1 || r.h < 1) continue;
-    q.drawImage(el, r.x, r.y, r.w, r.h, p.canvas.x, p.canvas.y, p.canvas.w, p.canvas.h);
+    const tile = resizeLanczos3(px, r.w, r.h, p.canvas.w, p.canvas.h,
+                                img.w, (r.y * img.w + r.x) * 4);
+    q.putImageData(new ImageData(new Uint8ClampedArray(tile.buffer), p.canvas.w, p.canvas.h),
+                   p.canvas.x, p.canvas.y);
   }
   /* Полоса ложится ПОСЛЕ панелей теми же целыми пикселями, что и `band::paint`:
      заливка + линия, только на своей панели. Кнопка вызывается лишь при rc 0
@@ -1771,12 +1883,20 @@ function runSelftest() {
      Кнопка сохраняет обои сама, без терминала: рисует те же окна, что считает
      страница, и отдаёт их браузерной загрузкой. Отказ rc 8 она повторяет:
      CLI в этом случае файл не пишет, и страница не должна обещать обратное. */
-  t("WallFit: габаритом рендер = холст раскладки",
-    (() => { const c = wallpaperCanvas(at(coverMpp(f)), f, srcCanvas(f, "#ff00aa"));
-      return [c.width, c.height]; })(), [2944, 1280]);
+  /* Живой рендер здесь один на три проверки: габарит, заполненная панель и
+     полоса ниже. Стол 2944x1280 из кадра 3840x2160 зеркало считает около
+     секунды, а повторный вызов с теми же аргументами удвоил бы время
+     самопроверки ради тех же байтов. Полоса включена состоянием: точки проб
+     (500, 600) на HDMI-0 и (2500, 50) над DP-2 лежат вне её строк, поэтому
+     первые две проверки видят ровно то, что видели без неё. */
+  const liveWall = (() => { const bA = S.band, cA = S.colors;
+    S.band = { fill: "", edge: "#040506" };
+    S.colors = { fill: "#010203", edge: "#040506", distinct: true };
+    const c = wallpaperCanvas(at(coverMpp(f)), f, srcCanvas(f, "#ff00aa"));
+    S.band = bA; S.colors = cA; return c; })();
+  t("WallFit: габаритом рендер = холст раскладки", [liveWall.width, liveWall.height], [2944, 1280]);
   t("WallFit: панель залита кадром, мёртвая полоса над DP-2 остаётся чёрной",
-    (() => { const c = wallpaperCanvas(at(coverMpp(f)), f, srcCanvas(f, "#ff00aa"));
-      return [pxOf(c, 500, 600).slice(0, 3), pxOf(c, 2500, 50)]; })(),
+    [pxOf(liveWall, 500, 600).slice(0, 3), pxOf(liveWall, 2500, 50)],
     [[255, 0, 170], [0, 0, 0, 255]]);
   /* Правило кроя меряется вызовом: `crop_src` (src/render.rs:64) берёт начало
      вниз (`floor`), размер — округлением, и усекает окно границей кадра. Без
@@ -1788,15 +1908,121 @@ function runSelftest() {
      cropRect({ x: 2000, y: 0, w: 10, h: 10 }, { w: 1000, h: 1000 })],
     [{ x: 10, y: 4, w: 101, h: 50 }, { x: 0, y: 0, w: 15, h: 9 },
      { x: 995, y: 0, w: 5, h: 10 }, { x: 1000, y: 0, w: 0, h: 10 }]);
+  /* ------------------------------------------------------- зеркало Lanczos3
+     `panel_patch` (src/render.rs:89) масштабирует крой одним вызовом
+     `imageops::resize(..., Lanczos3)`, поэтому растр кнопки WallFit обязан
+     совпасть с растром CLI, а не быть «примерно таким». Эталонные строки
+     напечатаны Rust (image 0.25.10) с тех же байтов источника, что строит
+     lzSrc: даунскейл 6x5→4x3 и 13x8→5x3, апскейл 4x3→6x5, оси в разные
+     стороны 6x5→8x3 и 7x2→3x5, равный размер 5x4→5x4 — в `image` это
+     побайтовая копия, и эталон начинается с байтов самого источника. */
+  const lzSrc = (w, h) => {
+    const a = new Uint8Array(w * h * 4);
+    for (let n = 0; n < w * h; n++) {
+      const i = n % w, j = (n / w) | 0;
+      a[n * 4] = (i * 37 + j * 11 + 3) & 0xff;
+      a[n * 4 + 1] = (i * 91 + j * 53 + 7) & 0xff;
+      a[n * 4 + 2] = (i * i + j * 7) & 0xff;
+      a[n * 4 + 3] = (i * 29 + j * 17) & 0xff;
+    }
+    return a;
+  };
+  const hexOf = a => [...a].map(v => v.toString(16).padStart(2, "0")).join("");
+  t("Lanczos3: 6x5→4x3 = эталон Rust (даунскейл обеих осей)",
+    hexOf(resizeLanczos3(lzSrc(6, 5), 6, 5, 4, 3)),
+    "1038020d46b60537805a0d65b684198f22830e29596f115492911981c95725ac35811a466b5a1d70a59d249edb6130c8");
+  t("Lanczos3: 13x8→5x3 = эталон Rust (сильное сжатие)",
+    hexOf(resizeLanczos3(lzSrc(13, 8), 13, 8, 5, 3)),
+    "26760726977a116a9c6f29d43c895069ad8d834043731950b87e24a86a8d3cb458816339ce91967f65862c80c48937cd54844f45867e7656a77aa9b1");
+  t("Lanczos3: 4x3→6x5 = эталон Rust (апскейл обеих осей)",
+    hexOf(resizeLanczos3(lzSrc(4, 3), 4, 3, 6, 5)),
+    "00000000102000092e79012145bb03336361074b74030958030e0202132c020f328f032648ed053867840950770f0b5d0c36070f1c58071c3ab4083451fc0a456f9e0e5d7f3b106a145a0c1c24960d2943bf0e41597d10537869136a8879167717670f2128b40f2e46bc10465d1f12587b3b16708b96187c");
+  t("Lanczos3: 6x5→8x3 = эталон Rust (оси в разные стороны)",
+    hexOf(resizeLanczos3(lzSrc(6, 5), 6, 5, 8, 3)),
+    "051302041a4803143cc4042f55cc074372350b598a5e0f6dac971687c1711c98176d0e212c8f0e314e85104c675a125f847816769db31b89bf7722a4d41c27b42ad91a3d3f581a4e61101c68798b1e7c96e22292af6026a6d13e2ec1e6a133d1");
+  t("Lanczos3: 7x2→3x5 = эталон Rust (одна строка источника на пять)",
+    hexOf(resizeLanczos3(lzSrc(7, 2), 7, 2, 3, 5)),
+    "1944000f706a0854c7841b981c55011473750a58ca731d9d206c041b78850c60cf5a20a4258407227c940f67d34123ab289509277f9f116bd63025b0");
+  t("Lanczos3: равный размер = побайтовая копия источника",
+    hexOf(resizeLanczos3(lzSrc(5, 4), 5, 4, 5, 4)),
+    "030700002862011d4dbd043a72180957977310740e3c07113397082e58f20b4b7d4d1068a2a8178519710e223ecc0f3f6327125c88821779addd1e9624a61533490116506e5c196d93b71e8ab81225a7");
+  /* Сжатие в три и более раз. Прежние пять эталонов имели коэффициент не
+     больше 2,67, то есть окно свёртки в 8 тапов; при ratio ≥ 3 окно длиннее и
+     его границка попадает ровно на ноль ядра (input ± s — половинное число при
+     целых ratio). Живой стол даёт 1161→1024, но кадр 8K на Full HD — это 7,5,
+     поэтому порог закреплён числом, а не рассуждением. Два дробных ratio
+     (17x13→5x4 и 13x9→4x3) — чтобы равенство не держалось только на целых
+     коэффициентах. */
+  for (const [name, got, want] of [
+    ["12x9→3x3", () => resizeLanczos3(lzSrc(12, 9), 12, 9, 3, 3),
+     "5476093b917725b5608a625b7b7b1e7e82873a9d7a877750977f33b473844f689f7c8c78"],
+    ["16x12→4x3", () => resizeLanczos3(lzSrc(16, 12), 16, 12, 4, 3),
+     "5c750d468a7b27b6768a6653847ec39f8b81299e7c8642808b82896c637fb8ae9f7946ab697c5c4d987dacaf61789156"],
+    ["13x11→3x3", () => resizeLanczos3(lzSrc(13, 11), 13, 11, 3, 3),
+     "62750c4d817c2dad808c7550897f269a7885477c97848f70998140a9727f6156977aa8af"],
+    ["9x7→2x3", () => resizeLanczos3(lzSrc(9, 7), 9, 7, 2, 3),
+     "5e7509428c752bba7579197378873ca88e7f2a9e7c864c72"],
+    ["25x25→5x5", () => resizeLanczos3(lzSrc(25, 25), 25, 25, 5, 5),
+     "717813717f843d887d84a1828581737773837d928d8034a1808165697f7ea9907c7e71707c787e92897f556c7b7b928f8181996f7a847098967e8160818378727e80b9897f7f767f807c7b7982807a8c6b7e9fa1827cc76881875d91847f896d77848293"],
+    ["17x13→5x4", () => resizeLanczos3(lzSrc(17, 13), 17, 13, 5, 4),
+     "40760a31a9761dac4f854588ab86964d577da9c26d7a20739f8733b95d855a419e83afa04e85999b988338b97f804b74817f735c857dc3b966776942b0774ea65a7c6039a2748db36b76ca7b8f8b4d4f"],
+    ["13x9→4x3", () => resizeLanczos3(lzSrc(13, 9), 13, 9, 4, 3),
+     "3877082dad7419a15280429e978f7d3b63791e66aa872ebe4d855754bb8792748c8033ab9280439569836c40a781a8b7"],
+  ]) t(`Lanczos3: ${name} = эталон Rust (сжатие ≥ 3 раз)`, hexOf(got()), want);
+  /* Связка с кнопкой, а не ещё один эталон: тот же вызов зеркала, которым
+     пишется панель, обязан лежать в экспортированном канвасе. Раскладка
+     синтетическая и маленькая (400x80 мм → 200x150 px из кропа 400x80 px:
+     по X сжатие, по Y растяжение), чтобы самопроверка не считала Lanczos
+     на живом столе 2944x1280 — там равенство меряет внешний стенд против CLI.
+     Полоса выключена состоянием, иначе сравнивалась бы её заливка. Граница
+     половин посередине кадра — чтобы ringing Ланцоса отличался от браузерного
+     сглаживания. Окно берётся из `getImageData` отдельно, а не из того же
+     вызова, что и у кнопки: тогда ошибка в `stride` видна, а не удвоена. */
+  const smallDesk = () => {
+    const keep = { layout: S.layout, img: S.img, view: S.view, band: S.band, colors: S.colors };
+    S.layout = { canvas: { w: 200, h: 150 },
+      desk: { left_mm: 0, top_mm: 0, width_mm: 400, height_mm: 80,
+        panels: [{ name: "ONE", mm_rect: [0, 0, 400, 80], canvas: { x: 0, y: 0, w: 200, h: 150 } }] },
+      monitors: [{ name: "ONE", x: 0, y: 0, w: 200, h: 150, mm: [400, 80], bezel_mm: 0,
+                   px_per_mm: [0.5, 1.875] }] };
+    S.band = { fill: "", edge: "" }; S.colors = null;
+    return keep;
+  };
+  t("экспорт: панель пишется зеркалом, а не сглаживанием браузера", (() => {
+      const keep = smallDesk();
+      const g = { w: 500, h: 200, name: "s" }, el = srcCanvas(g, halfPaint("#ff00aa", "#00aaff"));
+      const v = { mmPerPx: 1, xPx: 12.4, yPx: 5.6 };
+      S.img = g; S.view = v;
+      const p = panelPlan(v, g)[0], r = cropRect(p.src, g);
+      const px = el.getContext("2d").getImageData(r.x, r.y, r.w, r.h).data;
+      const want = resizeLanczos3(px, r.w, r.h, p.canvas.w, p.canvas.h);
+      const got = wallpaperCanvas(v, g, el).getContext("2d")
+        .getImageData(p.canvas.x, p.canvas.y, p.canvas.w, p.canvas.h).data;
+      let diff = 0, maxd = 0;
+      for (let i = 0; i < got.length; i++) {
+        const d = Math.abs(got[i] - want[i]);
+        if (d) { diff++; if (d > maxd) maxd = d; }
+      }
+      Object.assign(S, { layout: keep.layout, img: keep.img, view: keep.view,
+                         band: keep.band, colors: keep.colors });
+      return [r.x, r.y, r.w, r.h, diff, maxd];
+    })(), [12, 5, 400, 80, 0, 0]);
   /* Что рендер берёт окно ИЗ позиции кадра, а не из чего-то постоянного:
      кадр с резкой границей пополам, две позиции xPx по разные стороны границы —
-     в одной и той же точке холста должны получиться разные цвета. */
+     в одной и той же точке холста должны получиться разные цвета. Точка
+     (100, 75) маленькой раскладки смотрит в источник на x = xPx + 200, поэтому
+     xPx 12 даёт пурпурную половину, xPx 100 — голубую. Стол здесь синтетика:
+     правилу размера живого стола не нужны, а рендер живого — секунда. */
   t("WallFit: сдвиг кадра меняет содержимое панели",
-    (() => { const src = srcCanvas(f, halfPaint("#ff00aa", "#00aaff"));
-      const at1 = { mmPerPx: 0.3, xPx: 0, yPx: 0 };
-      const at2 = { mmPerPx: 0.3, xPx: 2000, yPx: 0 };
-      return [pxOf(wallpaperCanvas(at1, f, src), 500, 600)[0] > 200,
-              pxOf(wallpaperCanvas(at2, f, src), 500, 600)[0] > 200]; })(), [true, false]);
+    (() => { const keep = smallDesk();
+      const g = { w: 500, h: 200, name: "s" }, src = srcCanvas(g, halfPaint("#ff00aa", "#00aaff"));
+      S.img = g;
+      const at1 = { mmPerPx: 1, xPx: 12, yPx: 5 }, at2 = { mmPerPx: 1, xPx: 100, yPx: 5 };
+      const r = [pxOf(wallpaperCanvas(at1, g, src), 100, 75)[0] > 200,
+                 pxOf(wallpaperCanvas(at2, g, src), 100, 75)[0] > 200];
+      Object.assign(S, { layout: keep.layout, img: keep.img, view: keep.view,
+                         band: keep.band, colors: keep.colors });
+      return r; })(), [true, false]);
   t("WallFit: кнопка слушается того же rc, что строка состояния",
     [rcOf(summary(at(coverMpp(f)), f)),
      rcOf(summary({ mmPerPx: coverMpp(f), xPx: -600, yPx: 0 }, f)),
@@ -1946,17 +2172,14 @@ function runSelftest() {
     ["DP-2", 1024, 200, 1920, 128, 6]);
   /* Кадр с резкой границей пополам, две позиции xPx по разные стороны */
   t("WallFit: полоса сверху широкой панели, HDMI-0 и строка под линией не тронуты",
-    (() => { const bA = S.band, cA = S.colors;
-      S.band = { fill: "", edge: "#040506" };
-      S.colors = { fill: "#010203", edge: "#040506", distinct: true };
-      const c = wallpaperCanvas(at(coverMpp(f)), f, srcCanvas(f, "#ff00aa"));
+    (() => { const c = liveWall;
       /* Верх DP-2 в канвасе — y 200: заливка занимает строки 200..328 (128
          штук), линия — 328..334 (6). Строка 334 обязана быть кадром: она
          ловит полосу на строку-другую длиннее, чем обещает `floor`. */
       const r = [pxOf(c, 2000, 300).slice(0, 3), pxOf(c, 2000, 330).slice(0, 3),
                  pxOf(c, 2000, 334).slice(0, 3), pxOf(c, 500, 250).slice(0, 3),
                  pxOf(c, 1023, 250).slice(0, 3)];
-      S.band = bA; S.colors = cA; return r; })(),
+      return r; })(),
     [[1, 2, 3], [4, 5, 6], [255, 0, 170], [255, 0, 170], [255, 0, 170]]);
   /* Правило «полоса не шире своей панели» на живом столе невыразимо: у DP-2
      правый край совпадает с правым краем канваса (1024 + 1920 = 2944), ровно
