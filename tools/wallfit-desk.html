@@ -38,6 +38,9 @@
   input[type=range] { flex:1; }
   input[type=number] { width:74px; background:#1e222a; color:var(--fg); border:1px solid var(--line);
            border-radius:4px; padding:2px 5px; font:inherit; }
+  input[type=text] { flex:1; min-width:0; background:#1e222a; color:var(--fg); border:1px solid var(--line);
+           border-radius:4px; padding:3px 6px; font:11px/1.4 ui-monospace,monospace; }
+  #tip { color:var(--dim); font-size:11px; white-space:pre-line; min-height:15px; margin:2px 0 6px; }
   table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
   td { padding:2px 4px; vertical-align:top; }
   td.k { color:var(--dim); }
@@ -94,6 +97,13 @@
 
     <section>
       <h2>экспорт</h2>
+      <div class="row"><span class="k">куда</span>
+        <input type="text" id="out" spellcheck="false" placeholder="~/Изображения/wallfit/wallpaper.png"
+          oninput="setPath('out', this.value)"></div>
+      <div class="row"><span class="k">папка кадра</span>
+        <input type="text" id="srcDir" spellcheck="false" placeholder="~/Изображения"
+          oninput="setPath('srcDir', this.value)"></div>
+      <div id="tip"></div>
       <div class="row"><button onclick="copyText(document.getElementById('cmd'))">скопировать команды</button>
         <button onclick="copyText(document.getElementById('json'))">скопировать json</button></div>
       <textarea id="cmd" readonly></textarea>
@@ -136,6 +146,8 @@ const S = {
   view: { mmPerPx: 0.2636, xPx: 0, yPx: 0 },
   show: { cut: true, outside: true, labels: true },
   snapMark: [],              // при какие края прилип кадр при последней тяге
+  out: "",                   // аргумент -o, как его набрал пользователь
+  srcDir: "",                // папка кадра; пусто -> голое имя файла
 };
 
 /* ------------------------------------------------------- чистая геометрия
@@ -382,6 +394,77 @@ function splitPx(v, img) {
   return { sw, sh, c: { x: R(crop.x), y: R(crop.y), w: R(crop.w), h: R(crop.h) } };
 }
 
+/* ------------------------------------------------------------- пути вывода
+   Редактор байтов не пишет: он печатает аргументы, а их съедает shell. Поэтому
+   котировка — одинарные кавычки с `'\''`: в двойных `$(id)` из имени файла
+   раскрылся бы в команду. Тильда печатается ВНЕ кавычек (в кавычках shell её не
+   раскрывает, и обои уехали бы в каталог с именем «~»), а путь, начинающийся с
+   «-», получает «./» — иначе clap принял бы его за флаг. */
+const LS_KEYS = { out: "wallfit.desk.out", srcDir: "wallfit.desk.srcDir" };
+let lsBroken = false;                       // localStorage недоступен — см. #tip
+
+function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+
+// «-» в начале argv clap съел бы как флаг; «./» меняет разбор аргументов, не файл.
+const normPath = p => { const s = String(p).trim(); return s.startsWith("-") ? "./" + s : s; };
+
+function pathArg(p) {
+  const s = normPath(p);
+  if (s === "") return "";
+  return s.startsWith("~/") ? "~/" + shq(s.slice(2)) : shq(s);
+}
+
+// Пустое «куда» — прежнее поведение: wallpaper.png там, откуда запущена команда.
+const trimPath = p => String(p).trim();
+const outArg = p => trimPath(p) === "" ? "wallpaper.png" : pathArg(p);
+const outPath = p => trimPath(p) === "" ? "wallpaper.png" : normPath(p);
+
+// Ровно один слэш на стыке: пользователь склонен дописать «/» к папке.
+const joinPath = (dir, name) => {
+  const d = trimPath(dir).replace(/\/+$/, ""), n = trimPath(name);
+  return normPath(d === "" ? n : d + "/" + n);
+};
+const srcArg = (dir, name) => pathArg(joinPath(dir, name));
+
+function pathHints(p) {
+  const s = String(p).trim(), h = [];
+  if (s === "") return ["поле «куда» пустое: байты лягут в ./wallpaper.png"];
+  if (!s.startsWith("/") && !s.startsWith("~/"))
+    h.push("путь относительный — он берётся от каталога запуска команды");
+  if (s.startsWith("-"))
+    h.push("имя начинается с «-»: напечатано с ./, иначе CLI принял бы его за флаг");
+  return h;
+}
+
+function renderPaths() {
+  const el = document.getElementById("tip");
+  const hints = pathHints(S.out)
+    .concat(S.srcDir.trim() ? pathHints(S.srcDir).map(x => "папка кадра: " + x) : []);
+  if (lsBroken) hints.push("браузер не даёт хранить: путь не переживёт перезагрузку");
+  if (el) el.textContent = hints.join("\n");
+  if (S.img) renderExport(summary(S.view, S.img));
+}
+
+// Единая точка правки пути: состояние, поле, хранилище и перерисовка команда.
+function setPath(k, v) {
+  S[k] = v;
+  const el = document.getElementById(k);
+  if (el && el.value !== v) el.value = v;
+  try { localStorage.setItem(LS_KEYS[k], v); } catch (e) { lsBroken = true; }
+  renderPaths();
+}
+
+function loadPaths() {
+  for (const k of ["out", "srcDir"]) {
+    let v = "";
+    try { v = localStorage.getItem(LS_KEYS[k]) || ""; } catch (e) { lsBroken = true; }
+    S[k] = v;
+    const el = document.getElementById(k);
+    if (el) el.value = v;
+  }
+  renderPaths();
+}
+
 function renderExport(sum) {
   const v = S.view, img = S.img, p = splitPx(v, img);
   const { sw, sh, c } = p;
@@ -411,12 +494,13 @@ function renderExport(sum) {
       `#    --focus 0,0 и --shift): fit берёт из кадра ровно это окно и кропает его`,
       `#    по панелям. Достройки поля в рецепте нет: если кадра не хватает на стол,`,
       `#    CLI отказывает, а не дорисовывает пиксели.`,
-      `wallfit fit -i "${img.name}" -o wallpaper.png --mm-per-px ${mpp} --focus 0,0` +
-      ` --shift ${shift}`);
+      `wallfit fit -i ${srcArg(S.srcDir, img.name)} -o ${outArg(S.out)} --mm-per-px ${mpp}` +
+      ` --focus 0,0 --shift ${shift}`);
   }
   document.getElementById("cmd").value = lines.join("\n");
   document.getElementById("json").value = JSON.stringify({
     image: { w: img.w, h: img.h, name: img.name },
+    src_path: joinPath(S.srcDir, img.name), out: outPath(S.out),
     mm_per_px: mpp, x_px: Math.round(v.xPx), y_px: Math.round(v.yPx),
     upscale: +sum.upscale.toFixed(4),
     outside_share: +sum.outsideShare.toFixed(4), cropped_share: +sum.cutShare.toFixed(4),
@@ -572,8 +656,8 @@ function runSelftest() {
      другое, поэтому меряется текст команды, а не подписи над ней.
      Состояние после проверки возвращается, иначе самопроверка оставила бы в
      панели экспорт чужой кадр 3840x2160. */
-  const img0 = S.img, view0 = S.view;
-  S.img = f; S.view = at(containMpp(f));
+  const img0 = S.img, view0 = S.view, out0 = S.out, src0 = S.srcDir;
+  S.img = f; S.view = at(containMpp(f)); S.out = ""; S.srcDir = "";
   renderExport(summary(S.view, S.img));
   const cmd = document.getElementById("cmd").value;
   const mRec = +(cmd.match(/--mm-per-px ([\d.eE+-]+)/) || [])[1];
@@ -584,12 +668,66 @@ function runSelftest() {
   t("рецепт: convert и texture-synthesis из него убраны",
     [/\bconvert\b/.test(cmd), /texture-synthesis/.test(cmd)], [false, false]);
   t("рецепт: вход — само фото, а не вырезанный штамп",
-    new RegExp('-i "f"').test(cmd), true);
+    (cmd.match(/-i (\S+)/) || [])[1], "'f'");
   t("рецепт: окно задают focus+shift, кропа нет",
     [/--focus 0,0/.test(cmd), /--crop/.test(cmd)], [true, false]);
   t("рецепт: fit получает масштаб редактора", mRec, +containMpp(f).toFixed(6));
   t("рецепт: shift восстанавливает окно редактора",
     [Math.abs(x0 * mRec - rec[0]) < 1e-3, Math.abs(y0 * mRec - rec[1]) < 1e-3], [true, true]);
+  /* ------------------------------------------------------------- пути вывода
+     Куда лягут байты, решает только напечатанный аргумент: страница не может ни
+     узнать абсолютный путь (в Chromium у `File` нет свойства `path`, у
+     `FileSystemDirectoryHandle` — только `name`), ни молча сохранить файл.
+     Поэтому меряем текст команды, json и хранилище, а не DOM-диалог.
+     Пустое поле обязано печатать прежний wallpaper.png — иначе рецепты R154
+     разъедутся. */
+  const lsOk = (() => { try { localStorage.setItem("wallfit.probe", "1");
+    localStorage.removeItem("wallfit.probe"); return true; } catch (e) { return false; } })();
+  setPath("out", ""); setPath("srcDir", "");
+  t("пустое поле «куда» -> прежний -o wallpaper.png",
+    (document.getElementById("cmd").value.match(/-o (\S+)/) || [])[1], "wallpaper.png");
+  t("подсказка пустого поля дошла до #tip",
+    /wallpaper\.png/.test(document.getElementById("tip").textContent), true);
+  setPath("out", "/x/wp.png"); setPath("srcDir", "/Загрузки");
+  const cmdP = document.getElementById("cmd").value;
+  const jsP = JSON.parse(document.getElementById("json").value);
+  t("команда: -o берётся из поля «куда»", (cmdP.match(/-o (\S+)/) || [])[1], "'/x/wp.png'");
+  t("команда: -i склеен с папкой кадра", (cmdP.match(/-i (\S+)/) || [])[1], "'/Загрузки/f'");
+  t("json: out и src_path = те же пути, что в команде",
+    [jsP.out, jsP.src_path], ["/x/wp.png", "/Загрузки/f"]);
+  if (lsOk) {
+    t("setPath: значение легло в localStorage",
+      [localStorage.getItem(LS_KEYS.out), localStorage.getItem(LS_KEYS.srcDir)],
+      ["/x/wp.png", "/Загрузки"]);
+    S.out = "ПРОБЕЛ"; S.srcDir = "ПРОБЕЛ";
+    loadPaths();
+    t("loadPaths: путь вернулся из хранилища и в состояние, и в поле",
+      [S.out, document.getElementById("out").value], ["/x/wp.png", "/x/wp.png"]);
+  }
+  setPath("out", out0); setPath("srcDir", src0);
+  /* ------------------------------------------------------------- котировка
+     Как напечатанный путь съест shell — решает чистая функция, поэтому меряем
+     её вызовом, а не глазком в textarea. Двойные кавычки подставили бы в
+     терминал `$(id)` из имени файла, а кавычки вокруг `~/` лишили бы тильду
+     раскрытия — у пользователя как раз ~/Документы. */
+  t("shq: одинарная кавычка выводится через '\\''",
+    shq("/tmp/a'$(id)b.png"), "'/tmp/a'\\''$(id)b.png'");
+  t("shq: $() внутри пути остаётся текстом",
+    shq("/tmp/$(id).png"), "'/tmp/$(id).png'");
+  t("outArg: пустое поле -> wallpaper.png без кавычек", outArg(""), "wallpaper.png");
+  t("outArg: ~/ остаётся вне кавычек",
+    outArg("~/Изображения/wp.png"), "~/'Изображения/wp.png'");
+  t("outArg: ~/ с пробелом в имени", outArg("~/a b.png"), "~/'a b.png'");
+  t("outArg: путь с дефисом получает ./", outArg("-weird.png"), "'./-weird.png'");
+  t("srcArg: пустая папка -> только имя файла", srcArg("", "f.png"), "'f.png'");
+  t("srcArg: слэш на стыке ровно один",
+    srcArg("/home/<user>/Загрузки/", "crop.png"), "'/home/<user>/Загрузки/crop.png'");
+  t("pathHints: абсолютный путь не подсказывает", pathHints("/x/a.png"), []);
+  t("pathHints: пустое поле — одна подсказка", pathHints("").length, 1);
+  t("pathHints: относительный с дефисом — две", pathHints("-a.png").length, 2);
+  t("поля путей есть в интерфейсе",
+    ["out", "srcDir"].filter(id => !document.getElementById(id)), []);
+  t("подсказка путей живёт в #tip", !!document.getElementById("tip"), true);
   /* ------------------------------------------------------- снятая достройка
      Рычагов дорисовки в продукте больше нет, поэтому редактор не вправе ни
      показывать их в интерфейсе, ни печатать в рецепте. Меряем живой DOM и
@@ -635,7 +773,7 @@ function runSelftest() {
    единственный видимый доказательство, что JS не разъехался с CLI. Chrome в
    file:// срезает и query, и хеш, поэтому полагаться на `?selftest=1` нельзя;
    кнопка в панели остаётся для ручного повтора. */
-syncInputs(); draw(); runSelftest();
+loadPaths(); syncInputs(); draw(); runSelftest();
 </script>
 </body>
 </html>
