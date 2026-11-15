@@ -424,7 +424,10 @@ const normHex = t => { const m = HEX_RE.exec(String(t || "").trim());
    не правка, то есть та же ветка «auto». Превью и команда берут ОДНО и то же
    значение, поэтому экран никогда не обещает цвета, которого в файле нет. */
 function bandColors() {
-  const a = S.colors || {}, f = normHex(S.band.fill), e = normHex(S.band.edge);
+  /* Посчитанные цвета — свойство кадра: без него `S.colors` (обнуляет его
+     только `loadFile.onerror`) не имеет права показывать hex исчезнувшего
+     файла. Напечатанное пользователем поле живёт и без кадра — оно не про кадр. */
+  const a = S.img ? (S.colors || {}) : {}, f = normHex(S.band.fill), e = normHex(S.band.edge);
   return { fill: f || a.fill || null, edge: e || a.edge || null,
            typed: { fill: !!f, edge: !!e },
            bad: { fill: S.band.fill !== "" && !f, edge: S.band.edge !== "" && !e },
@@ -605,12 +608,11 @@ function draw() {
             oy: (H - d.height_mm * k) / 2 - d.top_mm * k };
   if (!S.img) { g.fillStyle = "#7d8697"; g.font = "15px system-ui";
     g.fillText("перетащите изображение на эту страницу", 24, 40);
-    /* Пустое состояние тоже должно назвать статус: без этого здесь оставался
-       текст последнего кадра, и редактор обещал файл, которого нет. */
-    renderStatus(null);
-    /* Полоса без кадра: иначе в блоке остался бы hex последнего файла, и
-       редактор обещал бы цвет, которого посчитать не с чего. */
-    renderBand(null); return; }
+    /* Пустое состояние обязан проходить весь рендер-путь, а не только рисунок:
+       статус, таблица «что видно», блок полосы и рецепт пишутся одними и теми
+       же ветками, и любой пропущенный вызов оставляет числа последнего кадра
+       под надписью «кадра нет». */
+    renderRead(null); return; }
 
   const v = S.view, img = S.img, sum = summary(v, img);
   /* Всё ниже в АБСОЛЮТНЫХ миллиметрах: `mm_rect` из probe --json уже несёт
@@ -748,6 +750,22 @@ function renderStatus(sum) {
 }
 
 function renderRead(sum) {
+  /* Пустое состояние рисуется здесь, а не в трёх вызовах: `draw()` обязан
+     показать ту же правду, что и статус, — иначе под надписью «перетащите
+     изображение» оставались бы числа последнего кадра. */
+  if (!S.img) {
+    renderStatus(null);
+    const tb = document.getElementById("read"); tb.innerHTML = "";
+    const tr = document.createElement("tr");
+    const [tdK, tdV] = [0, 1].map(() => document.createElement("td"));
+    tdK.className = "k"; tdK.textContent = "кадр";
+    tdV.className = "v"; tdV.textContent = "не загружен";
+    tdV.title = tdV.textContent;
+    tr.append(tdK, tdV); tb.append(tr);
+    renderBand(null);
+    renderExport(null);
+    return;
+  }
   renderStatus(sum);
   const uncovered = sum.plan.filter(p => !p.covered);
   const rows = [
@@ -882,6 +900,16 @@ function deskArgs() {
 }
 
 function renderExport(sum) {
+  /* Пустое состояние обязано стереть и рецепт. `Prompt` и `config.json` — тот
+     самый текст, с которым пользователь идёт в CLI, а до R170 его писали только
+     с кадром: на свежей странице оставался `--shift` фикстуры
+     самопроверки, а после битого файла — команда предыдущего кадра. */
+  if (!S.img) {
+    document.getElementById("cmd").value = "# кадр не загружен — перетащите изображение на холст";
+    document.getElementById("json").value = "{}";
+    document.getElementById("tip").textContent = "";
+    return;
+  }
   const v = S.view, img = S.img, p = splitPx(v, img);
   const { sw, sh, c } = p;
   // Числа печатаются округлённо, но все соотношения считаются уже по
@@ -1303,6 +1331,11 @@ addEventListener("keydown", e => {
    (20,0,270,340) и (315,4,598,336), стол 893x340 мм. */
 function runSelftest() {
   const out = []; let pass = 0, fail = 0;
+  /* Снимок состояния берётся ДО первой проверки и ПО ЗНАЧЕНИЮ: `S.view` —
+     объект, который правят на месте (`preset`, `onZoom`, колесо мыши), поэтому
+     копия, снятая в середине, уже несёт испорченный масштаб, а сохранённая
+     ссылка возвращает испорченное молча. */
+  const img0 = S.img, view0 = { ...S.view };
   /* Аргументы ищутся по строке команды: комментарии рецепта тоже живут в этом
      тексте, и подстрока вида `-i ` в них нашла бы «аргумент» там, где его нет. */
   const fitLine = txt => txt.split("\n").find(l => l.startsWith("wallfit fit")) || "";
@@ -1621,9 +1654,8 @@ function runSelftest() {
      не текст шагов, а то, что физически уйдёт в CLI: масштаб и окно. Именно их
      расхождение и давало дефект — редактор обещал одно, а команда делала
      другое, поэтому меряется текст команды, а не подписи над ней.
-     Состояние после проверки возвращается, иначе самопроверка оставила бы в
-     панели экспорт чужой кадр 3840x2160. */
-  const img0 = S.img, view0 = S.view;
+     Состояние после проверки возвращается хвостом самопроверки (`img0`,
+     `view0` сняты в её начале), иначе здесь остался бы чужой кадр 3840x2160. */
   S.img = f; S.view = at(containMpp(f));
   renderExport(summary(S.view, S.img));
   const cmd = document.getElementById("cmd").value;
@@ -1817,6 +1849,72 @@ function runSelftest() {
       S.el = elA; S.img = imgA; S.view = viewA; S.show = showA;
       return calls;
     })(), ["HDMI-0", "DP-2"]);
+  /* Пустое состояние обязано убрать и рецепт. До R170 пустая ветка `draw()` звала
+     только `renderStatus(null)` и `renderBand(null)`, поэтому после самопроверки в
+     `Prompt` и `config.json` оставался `--shift` фикстуры: редактор печатал команду
+     кадра, которого на странице нет. Проверяется обоими краями — сначала кадр
+     обязан дать рецепт (иначе «рецепта нет» ничего не утверждает), потом пустое
+     состояние обязано его стереть. */
+  t("пустое состояние чистит Prompt, config.json и подсказку: рецепт фикстуры не переживает снос кадра",
+    (() => {
+      const elA = S.el, imgA = S.img, viewA = S.view;
+      const cmdEl = document.getElementById("cmd"), jsonEl = document.getElementById("json"),
+            tipEl = document.getElementById("tip");
+      S.el = srcCanvas(f, "#ff00aa"); S.img = f; S.view = at(coverMpp(f)); draw();
+      /* Первый край: без него «рецепта нет» ничего не утверждает — вдруг поля
+         пусты и до сноса кадра. Подсказка мерится той же логикой. */
+      const withFrame = [/--shift/.test(cmdEl.value), tipEl.textContent.length > 0];
+      S.img = null; draw();
+      const keys = (() => { try { return Object.keys(JSON.parse(jsonEl.value)).length; }
+                            catch (e) { return -1; } })();
+      const r = [...withFrame, /--shift|--mm-per-px/.test(cmdEl.value),
+                 "mm_per_px" in JSON.parse(jsonEl.value), keys,
+                 /кадр не загружен/.test(cmdEl.value), tipEl.textContent === ""];
+      S.el = elA; S.img = imgA; S.view = viewA;
+      return r;
+    })(), [true, true, false, false, 0, true, true]);
+  /* Тот же класс течи в соседнем блоке: таблицу «что видно» пишет только
+     путь с кадром, поэтому на свежей странице в ней живут числа фикстуры
+     самопроверки — «вердикт rc 8 — HDMI-0» и «кадр 3840x2160 px · f» при
+     пустом холсте. Пустое состояние обязано оставить одну строку-причину. */
+  t("пустое состояние чистит таблицу «что видно»: чисел фикстуры в ней не остаётся",
+    (() => {
+      const elA = S.el, imgA = S.img, viewA = S.view;
+      const rows = () => [...document.querySelectorAll("#read tr")]
+        .map(tr => [tr.cells[0].textContent, tr.cells[1].textContent]);
+      S.el = srcCanvas(f, "#ff00aa"); S.img = f; S.view = at(coverMpp(f)); draw();
+      const withFrame = rows().length;
+      S.img = null; draw();
+      const r = [withFrame, rows()];
+      S.el = elA; S.img = imgA; S.view = viewA;
+      return r;
+    })(), [7, [["кадр", "не загружен"]]]);
+  /* Третий блок того же пути — полоса. Проверка «полоса: после самопроверки
+     без кадра поля пусты» меряет её в хвосте самопроверки, где поля уже
+     успевает стереть обычный путь с `S.colors = null`, поэтому пропущенный
+     вызов она не замечает (замерено мутантом: на битом файле оставались и hex
+     предыдущего кадра, и «40 мм = 128 px · DP-2», а на свежей странице в
+     подписи жило три противоречивых обрывка). Здесь правило меряется обоими
+     краями одного и того же вызова `draw()`. */
+  t("пустое состояние чистит блок полосы: снос кадра через draw не оставляет hex и геометрию",
+    (() => {
+      const elA = S.el, imgA = S.img, viewA = S.view, colA = S.colors, bandA = S.band;
+      S.el = srcCanvas(f, "#ff00aa"); S.img = f; S.view = at(coverMpp(f));
+      S.colors = { fill: "#0a141e", edge: "#c80a0a", distinct: true };
+      /* Поля «вручную» обнулены: они переживают снос кадра по замыслу, и
+         иначе проверка меряла бы не посчитанный цвет, а чужой ввод. */
+      S.band = { fill: "", edge: "" };
+      draw();
+      const withFrame = [document.getElementById("bandFill").value,
+                         document.getElementById("bandEdge").value,
+                         /40 мм = 128 px/.test(document.getElementById("bandNote").textContent)];
+      S.img = null; draw();
+      const r = [...withFrame, document.getElementById("bandFill").value,
+                 document.getElementById("bandEdge").value,
+                 document.getElementById("bandNote").textContent];
+      S.el = elA; S.img = imgA; S.view = viewA; S.colors = colA; S.band = bandA;
+      return r;
+    })(), ["#0a141e", "#c80a0a", true, "", "", "кадр не загружен — цвета посчитаются сами"]);
   t("covered убран из рельса: таблицы панелей нет и слова в рельсе нет",
     [/covered/.test(document.getElementById("railL").innerText),
      !!document.getElementById("panels")], [false, false]);
@@ -2406,12 +2504,27 @@ function runSelftest() {
   renderRead(summary({ mmPerPx: coverMpp(f), xPx: -600, yPx: 0 }, f));
   t("WallFit: при rc 8 кнопка выключена — CLI в этом случае файла не пишет",
     wfBtn.disabled, true);
-  S.img = img0; S.view = view0;
+  /* Возврат ПО ЗНАЧЕНИЮ: `S.view` — объект, и проверки правят `mmPerPx` на
+     месте, поэтому присваивание сохранённой ссылки вернуло бы испорченное
+     число. `syncInputs()` обязателен: поле и слайдер пишутся из состояния,
+     без них хвост оставил бы в разметке числа последнего кадра. */
+  S.img = img0; S.view = { ...view0 };
+  syncInputs();
   draw();
   /* Проверка не сравнивает себя с собой: возвращает состояние сам путь
      приложения (draw -> renderStatus), а не присваивание в самопроверке. */
   t("самопроверка: без кадра статус не обещает файл",
     [rcEl.textContent, rcEl.className, szEl.textContent], [RC_EMPTY, "", ""]);
+  /* Хвост обязан вернуть интерфейсу то, что было до него. `view0` сохранялся
+     ССЫЛКОЙ, а проверки меняют `S.view.mmPerPx` на месте, поэтому на свежей
+     странице поле масштаба показывало 0.2326, слайдер — 0.2327, а состояние
+     хранило 0.348828125: три числа про один и тот же масштаб (замерено на
+     HEAD и на правке R170 одинаково). */
+  t("самопроверка оставляет масштаб исходным: поле, слайдер и S.view — одно число",
+    (() => { const box = document.getElementById("mpp"), z = document.getElementById("zoom");
+      return [box.value, S.view.mmPerPx, Math.abs(+z.value - S.view.mmPerPx) <= 5e-4,
+              box.value === S.view.mmPerPx.toFixed(4)]; })(),
+    ["0.2636", 0.2636, true, true]);
   t("WallFit: без кадра кнопка выключена", wfBtn.disabled, true);
   /* Тот же класс дефекта, что лечил `renderStatus(null)` в R160: проверки
      подменяют цвета кадра, а без кадра блок обязан показать не их, а «считать
