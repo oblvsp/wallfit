@@ -12,6 +12,7 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use image::{Rgba, RgbaImage};
 
@@ -81,15 +82,28 @@ pub fn seam_source(tag: &str) -> PathBuf {
 ///
 /// `stripe_source` и `seam_source` убирают файл вызовом в теле теста, поэтому
 /// упавший `assert` оставляет в `/tmp` несколько мегабайт. Здесь удаление —
-/// `Drop`, то есть и красный прогон не оставляет мусор. Имя уникально на
-/// процесс и на тест — по той же причине, что и выше.
+/// `Drop`, то есть и красный прогон не оставляет мусор.
+///
+/// Номер внутри процесса обязателен, и тег его не заменяет: helper вида
+/// `render_with` пишет фикстуру с одним тегом из нескольких тестов, а тесты
+/// одного файла живут в потоках одного процесса. Без номера `Drop` первого
+/// теста стирал файл, по которому второй уже читал кадр, и `render_one`
+/// падал с `Io(Os { code: 2, kind: NotFound })` — 3 падения из 14 прогонов
+/// контрольной серии `cargo test --release --test band`.
 pub struct Fixture {
     path: PathBuf,
 }
 
+/// Счётчик имён фикстур: `SeqCST` не нужен, важна уникальность, а не порядок.
+static FIX_SEQ: AtomicU32 = AtomicU32::new(0);
+
 impl Fixture {
     pub fn write(tag: &str, im: &RgbaImage) -> Self {
-        let p = std::env::temp_dir().join(format!("wallfit-fix-{}-{tag}.png", std::process::id()));
+        let seq = FIX_SEQ.fetch_add(1, Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!(
+            "wallfit-fix-{}-{tag}-{seq}.png",
+            std::process::id()
+        ));
         std::fs::remove_file(&p).ok();
         im.save(&p).expect("save");
         Self { path: p }

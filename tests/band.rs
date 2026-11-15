@@ -19,6 +19,7 @@
 mod common;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use assert_cmd::Command;
 use image::{Rgba, RgbaImage};
@@ -365,18 +366,49 @@ fn zero_band_mm_changes_nothing() {
 
 // --- CLI-контракт --------------------------------------------------------
 
-fn sandbox(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("wallfit-band-{}-{}", std::process::id(), tag));
-    std::fs::remove_dir_all(&dir).ok();
-    std::fs::create_dir_all(&dir).expect("sandbox");
-    dir
+/// Каталог под CLI-прогон: уникальное имя и чистка в `Drop`.
+///
+/// Номер вместо тега решает проклятие параллели: `rstest` гоняет кейсы одного
+/// `#[test]` в потоках одного процесса, а старый код сначала сносил каталог
+/// целиком — восемь кейсов на одном теге «bad» уничтожали `src.png` друг друга
+/// (`source saved: NotFound`), и тот же механизм стирал фикстуру у двух тестов,
+/// зовущих `render_with`.
+///
+/// `Drop`, а не вызов в конце тела: у `band_flags_reach_the_written_raster` чистка
+/// была последним оператором, и красный или прерванный прогон оставлял в `/tmp` пару
+/// мегабайт — `/tmp/wallfit-band-93145-ok` с `src.png` и `out.png` есть его след.
+struct Sandbox(PathBuf);
+
+static SANDBOX_SEQ: AtomicU32 = AtomicU32::new(0);
+
+impl Sandbox {
+    fn new(tag: &str) -> Self {
+        let seq = SANDBOX_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "wallfit-band-{}-{tag}-{seq}",
+            std::process::id()
+        ));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).expect("sandbox");
+        Sandbox(dir)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
 }
 
-fn cli(tag: &str, extra: &[&str]) -> (PathBuf, assert_cmd::assert::Assert) {
-    let dir = sandbox(tag);
-    let src = dir.join("src.png");
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+fn cli(tag: &str, extra: &[&str]) -> (Sandbox, assert_cmd::assert::Assert) {
+    let dir = Sandbox::new(tag);
+    let src = dir.path("src.png");
     wide_source().save(&src).expect("source saved");
-    let out = dir.join("out.png");
+    let out = dir.path("out.png");
     let layout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/layout.json");
     let mut c = Command::cargo_bin("wallfit").expect("binary builds");
     let mut args = vec!["fit", "-i", src.to_str().unwrap(), "-o", out.to_str().unwrap(),
@@ -396,9 +428,11 @@ fn cli(tag: &str, extra: &[&str]) -> (PathBuf, assert_cmd::assert::Assert) {
 #[case::not_a_number("--band-mm", "abc")]
 #[case::edge_color("--band-edge-color", "#12")]
 fn bad_band_flag_gives_rc_3(#[case] flag: &str, #[case] value: &str) {
-    let (dir, a) = cli("bad", &[flag, value]);
+    // Каталог ищется по флагу, а уникальность даёт счётчик в `Sandbox::new`:
+    // восемь кейсов этого `rstest` живут в потоках одного процесса и до счётчика
+    // сносили `src.png` друг друга (`source saved: NotFound`).
+    let (_dir, a) = cli(flag, &[flag, value]);
     a.code(3);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -409,11 +443,11 @@ fn preview_sheet_shows_the_band_too() {
     // Цвет выбран такой, какого в фикстуре нет ни в одном канале (b = 0x56),
     // поэтому «0 пикселей без полосы» и «много с полосой» — про лист, а не про
     // совпадение с содержимым кадра.
-    let dir = sandbox("sheet");
-    let src = dir.join("src.png");
+    let dir = Sandbox::new("sheet");
+    let src = dir.path("src.png");
     wide_source().save(&src).expect("source saved");
-    let out = dir.join("out.png");
-    let sheet = dir.join("sheet.png");
+    let out = dir.path("out.png");
+    let sheet = dir.path("sheet.png");
     let layout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/layout.json");
     let fill = [0x12u8, 0x34, 0x56, 255];
     let count = |extra: &[&str]| -> usize {
@@ -429,15 +463,14 @@ fn preview_sheet_shows_the_band_too() {
     assert_eq!(count(&[]), 0, "без полосы такого цвета на листе быть не должно");
     let with = count(&["--band-color", "#123456"]);
     assert!(with > 0, "полоса обязана быть видна на листе, а не только в файле");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn band_flags_reach_the_written_raster() {
-    let dir = sandbox("ok");
-    let src = dir.join("src.png");
+    let dir = Sandbox::new("ok");
+    let src = dir.path("src.png");
     wide_source().save(&src).expect("source saved");
-    let out = dir.join("out.png");
+    let out = dir.path("out.png");
     let layout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/layout.json");
     Command::cargo_bin("wallfit")
         .expect("binary builds")
@@ -451,5 +484,4 @@ fn band_flags_reach_the_written_raster() {
     let written = image::open(&out).expect("written").to_rgba8();
     assert_eq!(written.get_pixel(2000, 250).0, [0x0a, 0x14, 0x1e, 255]);
     assert_eq!(written.get_pixel(2000, 330).0, [0xff, 0xff, 0xff, 255]);
-    std::fs::remove_dir_all(&dir).ok();
 }
