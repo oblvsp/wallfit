@@ -8,7 +8,7 @@
           --line:#2b2f37; }
   * { box-sizing:border-box; }
   body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg);
-         color:var(--fg); font:13px/1.45 system-ui,sans-serif; }
+         color:var(--fg); font:13px/1.5 system-ui,sans-serif; }
   /* Компоновка (15.11, после макета A): ВСЕ панели инструментов — в одном
      месте, левом рельсе; холст забирает остальную ширину. Высота main —
      остаток окна, а не `100vh - 45px`: и без шапки (она убрана R163) магическая
@@ -28,7 +28,12 @@
   canvas.drag { cursor:grabbing; }
   /* Рельс скроллится сам, а не растягивает страницу: иначе статус-бар
      уезжал бы за нижний край окна. */
-  aside { overflow:auto; min-width:0; padding:10px 12px 20px; }
+  aside { overflow:auto; min-width:0; padding:14px 14px 16px; }
+  /* Воздух (R164): соседние блоки раньше слипались — у каждого h2 срабатывал
+     `margin-top:0` как у первого ребёнка секции, и следующий блок начинался
+     ровно там, где кончился предыдущий (замер 0 px). 16 px — ровно столько,
+     чтобы заголовок читался началом блока, а не подписью предыдущего. */
+  aside section + section { margin-top:16px; }
   #railL { border-right:1px solid var(--line); }
   @media (max-width:1080px) {
     /* Складка: рельс и холст — две тянущиеся полосы, рельс сверху, холст
@@ -41,36 +46,33 @@
   }
   aside section { min-width:0; }
   h2 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim);
-       margin:16px 0 6px; }
+       margin:22px 0 9px; }
   h2:first-child { margin-top:0; }
-  .row { display:flex; gap:6px; align-items:center; margin:4px 0; }
+  .row { display:flex; gap:8px; align-items:center; margin:7px 0; }
+  .note { color:var(--dim); font-size:11px; line-height:1.5; }
   button, .btn { background:#1e222a; color:var(--fg); border:1px solid var(--line); border-radius:4px;
-           padding:4px 9px; cursor:pointer; font:inherit; }
+           padding:5px 10px; cursor:pointer; font:inherit; }
   button:hover { border-color:#4a5364; }
   button.on { border-color:var(--ok); color:var(--ok); }
   button:disabled { color:var(--dim); }
   /* Главная кнопка страницы: те же окна, что на холсте, только байты пишет
      браузер, и в терминал за этим идти не надо. */
-  #wfSave { width:100%; padding:9px 10px; font-size:14px; font-weight:600;
+  #wfSave { width:100%; padding:10px 12px; font-size:14px; font-weight:600;
             background:#18251d; border-color:#2f5c43; color:var(--ok); }
   #wfSave:hover:not(:disabled) { border-color:var(--ok); }
   #wfSave:disabled { background:#1a1d23; border-color:var(--line); color:var(--dim);
             cursor:not-allowed; }
-  #pickBtn { width:100%; padding:7px 10px; }
-  #saveNote { color:var(--dim); font-size:11px; margin-top:4px; }
   input[type=range] { flex:1; }
   input[type=number] { width:74px; background:#1e222a; color:var(--fg); border:1px solid var(--line);
-           border-radius:4px; padding:2px 5px; font:inherit; }
-  input[type=text] { flex:1; min-width:0; background:#1e222a; color:var(--fg); border:1px solid var(--line);
-           border-radius:4px; padding:3px 6px; font:11px/1.4 ui-monospace,monospace; }
-  #tip { color:var(--dim); font-size:11px; white-space:pre-line; min-height:15px; margin:2px 0 6px; }
+           border-radius:4px; padding:4px 6px; font:inherit; }
+  #tip { white-space:pre-line; margin:2px 0 10px; min-height:16px; }
   table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
   /* Колонки фиксированы (R163): авто-расчёт давал метке 204 px на фикстуре и
      143 px на живом кадре с длинным именем, то есть таблица прыгала на глазах.
      Значение при этом не переносится: имя файла длиннее любой колонки, и его
      усечение с многоточием честнее переноса — полное значение лежит в title. */
   #read { table-layout:fixed; }
-  td { padding:2px 4px; vertical-align:top; border-bottom:1px solid var(--line);
+  td { padding:5px 6px; vertical-align:top; border-bottom:1px solid var(--line);
        white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   td.k { width:44%; color:var(--dim); }
   td.v { text-align:right; }
@@ -84,17 +86,18 @@
   /* Длинные тексты свёрнуты (слово пользователя от 15.11): закрытый <details>
      не занимает места. Кнопок копирования над своротками с R162 нет — текст
      берётся выделением из раскрытого поля. */
-  details { margin:6px 0; border:1px solid var(--line); border-radius:4px; background:#11141a; }
-  summary { cursor:pointer; padding:4px 8px; color:var(--dim); font-size:11px; }
+  details { margin:10px 0; border:1px solid var(--line); border-radius:4px; background:#11141a; }
+  summary { cursor:pointer; padding:6px 10px; color:var(--dim); font-size:11px; }
   summary:hover { color:var(--fg); }
   details[open] > summary { border-bottom:1px solid var(--line); color:var(--fg); }
-  details .body { padding:6px 8px 8px; min-width:0; }
+  details .body { padding:8px 10px 10px; min-width:0; }
   /* Статус-бар: код возврата — то, ради чего страница вообще печатает команду,
      поэтому он всегда виден, а не прячется под холстом. Бюджет здесь — числа
      из README, перемеренные 15.11 на release-бинаре; редактор их не считает. */
-  #status { display:flex; gap:12px; align-items:baseline; flex-wrap:wrap; padding:6px 12px;
+  #status { display:flex; gap:14px; align-items:baseline; flex-wrap:wrap; padding:9px 14px;
             border-top:1px solid var(--line); background:#11141a;
             font:11px/1.5 ui-monospace,monospace; }
+
   #status .k { color:var(--dim); }
   #budget { margin-left:auto; color:var(--dim); }
 </style>
@@ -104,7 +107,12 @@
   <aside id="railL">
     <section>
       <h2>кадр</h2>
-      <div class="row"><button id="pickBtn" onclick="pick()">выбрать файл</button></div>
+      <div class="row">
+        <button id="pickBtn" onclick="pick()">Source</button>
+        <button id="prevBtn" onclick="stepFile(-1)" disabled>Prev</button>
+        <button id="nextBtn" onclick="stepFile(1)" disabled>Next</button>
+      </div>
+      <div id="srcNote" class="note"></div>
     </section>
 
     <section>
@@ -115,16 +123,6 @@
       </div>
     </section>
 
-    <section>
-      <h2>вывод</h2>
-      <div class="row"><span class="k">куда</span>
-        <input type="text" id="out" spellcheck="false" placeholder="~/Изображения/wallfit/wallpaper.png"
-          oninput="setPath('out', this.value)"></div>
-      <div class="row"><span class="k">папка кадра</span>
-        <input type="text" id="srcDir" spellcheck="false" placeholder="~/Изображения"
-          oninput="setPath('srcDir', this.value)"></div>
-      <div id="tip"></div>
-    </section>
     <section>
       <h2>масштаб</h2>
       <div class="row">
@@ -143,6 +141,7 @@
 
     <section>
       <h2>экспорт</h2>
+      <div id="tip" class="note"></div>
       <details><summary>Prompt</summary>
         <div class="body"><textarea id="cmd" readonly></textarea></div></details>
       <details><summary>config.json</summary>
@@ -158,7 +157,7 @@
     <section>
       <h2>обои</h2>
       <div class="row"><button id="wfSave" onclick="saveWallpaper()" disabled>WallFit</button></div>
-      <div id="saveNote"></div>
+      <div id="saveNote" class="note"></div>
     </section>
   </aside>
   <div id="stage">
@@ -168,7 +167,8 @@
       <span id="budget">замер CLI: 0.68 с · ~305 МиБ (release, 15.11.2026)</span></div>
   </div>
 </main>
-<input type="file" id="file" accept="image/*,.json" style="display:none" onchange="onFile(this.files[0])">
+<input type="file" id="file" webkitdirectory multiple accept="image/*" style="display:none"
+       onchange="onPick(this)">
 
 <script>
 "use strict";
@@ -193,12 +193,15 @@ const LIVE = {
 /* ------------------------------------------------------------------ состояние */
 const S = {
   layout: LIVE,
-  img: null,                 // {w,h,url,name}
+  img: null,                 // {w,h,name,rel} кадра на экране
+  url: "",                   // Object URL S.el; снимается при смене кадра
   view: { mmPerPx: 0.2636, xPx: 0, yPx: 0 },
   show: { cut: true, labels: true },
   snapMark: [],              // при какие края прилип кадр при последней тяге
-  out: "",                   // аргумент -o, как его набрал пользователь
-  srcDir: "",                // папка кадра; пусто -> голое имя файла
+  files: [],                 // картинки выбранной папки, в порядке srcLabel()
+  fi: 0,                     // текущая из них
+  outDir: null,              // handle папки сохранения: память текущей сессии
+  lastSave: "",              // чем закончился последний нажатый WallFit
 };
 
 /* ------------------------------------------------------- чистая геометрия
@@ -481,10 +484,19 @@ function renderStatus(sum) {
   btn.disabled = rc !== 0;
   btn.title = !S.img ? "кадр не загружен"
     : rc ? "rc 8: на этом масштабе файла нет — кнопка не сохраняет"
-    : `сохранить PNG ${c.w || ""}×${c.h || ""} в папку загрузок браузера`;
+    : `сохранить PNG ${c.w || ""}×${c.h || ""} в папку, которую вы выберете`;
+  /* Строка под кнопкой называет то место, куда реально уйдут байты. Маршрут
+     решает savePlan(): диалог, уже выбранная на эту сессию папка или загрузка,
+     если браузер API сохранения не даёт вовсе. */
+  const p = savePlan();
   document.getElementById("saveNote").textContent = rc
     ? "при rc 8 кнопка выключена: файл пишет только команда из блока «экспорт», когда стол накрыт"
-    : `PNG ${c.w}×${c.h} уйдёт в папку загрузок браузера; поле «куда» и точные байты — за командой`;
+    : S.lastSave ||
+      (`PNG ${c.w}×${c.h} · ${p.name} → ` + (p.kind === "dir"
+        ? `папка «${p.dir}», выбор больше не спрошен`
+        : p.kind === "dialog"
+        ? "папку спросит диалог, потом помнится до перезагрузки"
+        : "папка загрузок: диалог сохранения этот браузер не показывает"));
 }
 
 function renderRead(sum) {
@@ -530,15 +542,14 @@ function splitPx(v, img) {
   return { sw, sh, c: { x: R(crop.x), y: R(crop.y), w: R(crop.w), h: R(crop.h) } };
 }
 
-/* ------------------------------------------------------------- пути вывода
-   Редактор байтов не пишет: он печатает аргументы, а их съедает shell. Поэтому
-   котировка — одинарные кавычки с `'\''`: в двойных `$(id)` из имени файла
-   раскрылся бы в команду. Тильда печатается ВНЕ кавычек (в кавычках shell её не
-   раскрывает, и обои уехали бы в каталог с именем «~»), а путь, начинающийся с
-   «-», получает «./» — иначе clap принял бы его за флаг. */
-const LS_KEYS = { out: "wallfit.desk.out", srcDir: "wallfit.desk.srcDir" };
-let lsBroken = false;                       // localStorage недоступен — см. #tip
-
+/* ------------------------------------------------- имя вывода и его котировка
+   Полей «куда» и «папка кадра» с R164 нет: имя обоев выводится из имени кадра, а
+   папку для записи человек выбирает в момент нажатия WallFit. Редактор байтов не
+   пишет, когда печатает команду, — аргументы съедает shell, поэтому котировка
+   та же: одинарные кавычки с `'\''` (в двойных `$(id)` из имени файла
+   раскрылся бы в команду), тильда ВНЕ кавычек (в кавычках shell её не раскрывает,
+   и обои уехали бы в каталог с именем «~»), а имя, начинающееся с «-», получает
+   «./» — иначе clap принял бы его за флаг. */
 function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 
 // «-» в начале argv clap съел бы как флаг; «./» меняет разбор аргументов, не файл.
@@ -550,55 +561,54 @@ function pathArg(p) {
   return s.startsWith("~/") ? "~/" + shq(s.slice(2)) : shq(s);
 }
 
-// Пустое «куда» — прежнее поведение: wallpaper.png там, откуда запущена команда.
-const trimPath = p => String(p).trim();
-const outArg = p => trimPath(p) === "" ? "wallpaper.png" : pathArg(p);
-const outPath = p => trimPath(p) === "" ? "wallpaper.png" : normPath(p);
+/* Суффикс `_WallFit` после базового имени: в одной папке сырой кадр и готовые
+   обои иначе не различить. Границей расширения считается ПОСЛЕДНЯЯ точка, поэтому
+   `a.b.jpg` даёт `a.b_WallFit.png`; пустое имя даёт прежний корень wallpaper. */
+function wallName(name) {
+  const s = String(name || ""), i = s.lastIndexOf(".");
+  return ((i <= 0 ? s : s.slice(0, i)) || "wallpaper") + "_WallFit.png";
+}
+const outName = () => wallName(S.img ? S.img.name : "");
 
-// Ровно один слэш на стыке: пользователь склонен дописать «/» к папке.
-const joinPath = (dir, name) => {
-  const d = trimPath(dir).replace(/\/+$/, ""), n = trimPath(name);
-  return normPath(d === "" ? n : d + "/" + n);
-};
-const srcArg = (dir, name) => pathArg(joinPath(dir, name));
-
-function pathHints(p) {
-  const s = String(p).trim(), h = [];
-  if (s === "") return ["поле «куда» пустое: байты лягут в ./wallpaper.png"];
-  if (!s.startsWith("/") && !s.startsWith("~/"))
-    h.push("путь относительный — он берётся от каталога запуска команды");
-  if (s.startsWith("-"))
-    h.push("имя начинается с «-»: напечатано с ./, иначе CLI принял бы его за флаг");
+/* Подсказка над командой — о двух вещах, которые человек увидит только в
+   терминале: что путь `-i` относительный (браузер не отдаёт абсолютный путь:
+   `webkitdirectory` знает только путь внутри выбранной папки) и что `-o` всегда
+   с суффиксом. Печатается вне <details>: смысл в том, чтобы прочитать его до
+   копирования. */
+function srcNotes(img) {
+  const rel = img && img.rel ? img.rel : "", h = [];
+  if (rel.includes("/"))
+    h.push(`-i — путь внутри папки «${rel.split("/")[0]}», запускайте из неё`);
+  h.push(`-o всегда ${outName()}: суффикс отличает обои`);
   return h;
 }
 
-function renderPaths() {
-  const el = document.getElementById("tip");
-  const hints = pathHints(S.out)
-    .concat(S.srcDir.trim() ? pathHints(S.srcDir).map(x => "папка кадра: " + x) : []);
-  if (lsBroken) hints.push("браузер не даёт хранить: путь не переживёт перезагрузку");
-  if (el) el.textContent = hints.join("\n");
-  if (S.img) renderExport(summary(S.view, S.img));
+/* ------------------------------------------------------- список кадров из папки
+   `webkitdirectory` отдаёт весь обход каталога в порядке файловой системы и
+   вместе с некартинками, поэтому список фильтруется по расширению/типу и
+   сортируется с numeric-сравнением: иначе IMG_10 встанет между IMG_1 и IMG_2.
+   Сортируется путь целиком, а не имя — так подпапки держатся вместе. */
+const IMG_EXT = /\.(png|jpe?g|webp|avif|gif|bmp|tif|tiff)$/i;
+const isImage = f => IMG_EXT.test(f.name || "") || /^image\//.test(f.type || "");
+const relOf = f => (f && (f.webkitRelativePath || f.name)) || "";
+function pickImages(list) {
+  return [...list].filter(isImage).sort((a, b) =>
+    relOf(a).localeCompare(relOf(b), undefined, { numeric: true, sensitivity: "base" }));
 }
-
-// Единая точка правки пути: состояние, поле, хранилище и перерисовка команда.
-function setPath(k, v) {
-  S[k] = v;
-  const el = document.getElementById(k);
-  if (el && el.value !== v) el.value = v;
-  try { localStorage.setItem(LS_KEYS[k], v); } catch (e) { lsBroken = true; }
-  renderPaths();
+/* Счётчик под кнопками: позиция, число и имя выбранной папки. У одиночного
+   файла, пришедшего перетаскиванием, папки нет — это называется словами, а не
+   пустым местом. */
+function srcLabel() {
+  const n = S.files.length;
+  if (!n) return "картинок не выбрано";
+  const rel = relOf(S.files[S.fi]);
+  return `${S.fi + 1}/${n} · ${rel.includes("/") ? rel.split("/")[0] : "перетаскиванием"}`;
 }
-
-function loadPaths() {
-  for (const k of ["out", "srcDir"]) {
-    let v = "";
-    try { v = localStorage.getItem(LS_KEYS[k]) || ""; } catch (e) { lsBroken = true; }
-    S[k] = v;
-    const el = document.getElementById(k);
-    if (el) el.value = v;
-  }
-  renderPaths();
+function syncFiles() {
+  document.getElementById("srcNote").textContent = srcLabel();
+  const can = S.files.length > 1;
+  document.getElementById("prevBtn").disabled = !can;
+  document.getElementById("nextBtn").disabled = !can;
 }
 
 function renderExport(sum) {
@@ -630,13 +640,16 @@ function renderExport(sum) {
       `#    --focus 0,0 и --shift): fit берёт из кадра ровно это окно и кропает его`,
       `#    по панелям. Достройки поля в рецепте нет: если кадра не хватает на стол,`,
       `#    CLI отказывает, а не дорисовывает пиксели.`,
-      `wallfit fit -i ${srcArg(S.srcDir, img.name)} -o ${outArg(S.out)} --mm-per-px ${mpp}` +
+      `#    путь входа — как его видит страница (из выбранной папки), а выход — имя`,
+      `#    этого же кадра с суффиксом _WallFit: сырое и готовое не путаются.`,
+      `wallfit fit -i ${pathArg(img.rel || img.name)} -o ${pathArg(wallName(img.name))}` +
+      ` --mm-per-px ${mpp}` +
       ` --focus 0,0 --shift ${shift}`);
   }
   document.getElementById("cmd").value = lines.join("\n");
   document.getElementById("json").value = JSON.stringify({
     image: { w: img.w, h: img.h, name: img.name },
-    src_path: joinPath(S.srcDir, img.name), out: outPath(S.out),
+    src_path: img.rel || img.name, out: wallName(img.name),
     mm_per_px: mpp, x_px: Math.round(v.xPx), y_px: Math.round(v.yPx),
     upscale: +sum.upscale.toFixed(4),
     outside_share: +sum.outsideShare.toFixed(4), cropped_share: +sum.cutShare.toFixed(4),
@@ -644,6 +657,7 @@ function renderExport(sum) {
     covered: uncovered.length === 0,
     panels: sum.plan.map(q => ({ name: q.name, covered: q.covered, src: q.src, missing: q.missing })),
   }, null, 1);
+  document.getElementById("tip").textContent = srcNotes(img).join("\n");
 }
 
 /* ------------------------------------------------------------- обои в браузере
@@ -680,36 +694,114 @@ function wallpaperCanvas(v, img, el) {
   return c;
 }
 
-/* Имя скачанного файла — базис того же пути, что напечатан в `-o`: пустое
-   поле «куда» даёт прежний wallpaper.png. */
-const baseName = p => {
-  const s = trimPath(String(p)), i = s.lastIndexOf("/");
-  return (i < 0 ? s : s.slice(i + 1)) || "wallpaper.png";
-};
+/* Куда уйдут байты, решает не поле пути (у страницы его нет), а маршрут:
+   `dir` — папка, выбранная на эту сессию раньше; `dialog` — File System Access
+   API, который спросит папку впервые; `download` — загрузка браузера, потому
+   что API сохранения есть только в Chromium (в Firefox 159 его нет ни в одной
+   версии, это проверено по документации) и нет в headless-стенде. */
+function savePlan() {
+  const name = outName();
+  if (S.outDir) return { kind: "dir", name, dir: S.outDir.name };
+  if (typeof window.showSaveFilePicker === "function") return { kind: "dialog", name };
+  return { kind: "download", name };
+}
 
-function saveWallpaper() {
+function downloadBlob(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.addEventListener("click", () => setTimeout(() => URL.revokeObjectURL(a.href), 4000), { once: true });
+  a.click();
+}
+
+function said(msg) {
+  S.lastSave = msg;
+  if (S.img) renderStatus(summary(S.view, S.img));
+}
+
+async function saveWallpaper() {
   if (!S.img || !S.el || rcOf(summary(S.view, S.img)) !== 0) return;
-  const blob = cb => {
-    if (!cb) return;
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(cb);
-    a.download = baseName(outPath(S.out));
-    a.addEventListener("click", () => setTimeout(() => URL.revokeObjectURL(a.href), 4000), { once: true });
-    a.click();
-  };
+  const p = savePlan();
   // toBlob, а не toDataURL: base64-строка кадра 2944x1280 — лишние ~10 МБ.
-  wallpaperCanvas(S.view, S.img, S.el).toBlob(blob, "image/png");
+  const blob = await new Promise(res => wallpaperCanvas(S.view, S.img, S.el).toBlob(res, "image/png"));
+  if (p.kind === "dialog") {
+    let h;
+    try {
+      h = await window.showSaveFilePicker({
+        suggestedName: p.name,
+        types: [{ description: "PNG", accept: { "image/png": [".png"] } }],
+      });
+    } catch (e) {
+      // Отказ человека — не поломка: файл остаётся незаписанным, папка — не выбранной.
+      if (e && e.name === "AbortError") return said("сохранение отменено: файл не записан");
+      S.outDir = null;
+    }
+    if (h) {
+      // Помнится папка, а не сам файл: у следующего кадра имя другое, и спрашивать
+      // её второй раз за сессию незачем. getParent() есть только у file-handle.
+      try { S.outDir = typeof h.getParent === "function" ? await h.getParent() : null; }
+      catch (_) { S.outDir = null; }
+      const w = await h.createWritable();
+      await w.write(blob); await w.close();
+      return said(`записано: ${p.name}` + (S.outDir ? ` → «${S.outDir.name}», выбор больше не спрошен` : ""));
+    }
+  }
+  if (p.kind === "dir") {
+    try {
+      const h = await S.outDir.getFileHandle(p.name, { create: true });
+      const w = await h.createWritable();
+      await w.write(blob); await w.close();
+      return said(`записано ${p.name} → «${p.dir}»`);
+    } catch (e) {
+      // Права на папку могли кончиться между сессиями — тогда остаётся загрузка.
+      S.outDir = null; downloadBlob(blob, p.name);
+      return said(`в «${p.dir}» не записано (${e && e.name ? e.name : e}), ` +
+                  `${p.name} — в папке загрузок`);
+    }
+  }
+  downloadBlob(blob, p.name);
+  said(`${p.name} → папка загрузок: диалог выбора этот браузер не показывает`);
 }
 
 /* ------------------------------------------------------------- события */
 function pick() { document.getElementById("file").click(); }
-function onFile(f) {
+/* Папка отдаётся браузером в порядке обхода и вместе с мусором, поэтому
+   список фильтруется и сортируется один раз при выборе, а Prev/Next просто
+   шагают по нему по кругу. Object URL предыдущего кадра освобождается сразу:
+   иначе просмотр папки в 300 кадров накопил бы 300 растров в памяти. */
+function setFiles(list) {
+  S.files = list; S.fi = 0; syncFiles();
+  if (list.length) loadFile(list[0]);
+}
+function stepFile(d) {
+  const n = S.files.length;
+  if (!n) return;
+  S.fi = (S.fi + d + n) % n;
+  syncFiles();
+  loadFile(S.files[S.fi]);
+}
+function loadFile(f) {
   if (!f) return;
-  if (f.name.endsWith(".json")) { f.text().then(t => useLayout(JSON.parse(t))); return; }
+  if (f.name.endsWith(".json")) { f.text().then(s => useLayout(JSON.parse(s))); return; }
+  if (S.url) URL.revokeObjectURL(S.url);
+  S.url = URL.createObjectURL(f);
   S.el = new Image();
-  S.el.onload = () => { S.img = { w: S.el.naturalWidth, h: S.el.naturalHeight, name: f.name };
-    preset("cover"); };
-  S.el.src = URL.createObjectURL(f);
+  S.el.onload = () => {
+    S.img = { w: S.el.naturalWidth, h: S.el.naturalHeight, name: f.name, rel: relOf(f) };
+    S.lastSave = "";
+    preset("cover");
+  };
+  // Кривый или не-картинкой названный файл: кадр сбрасывается, а не остаётся
+  // прежним под новой подписью списка.
+  S.el.onerror = () => { URL.revokeObjectURL(S.url); S.url = ""; S.img = null; draw(); };
+  S.el.src = S.url;
+}
+function onPick(input) { const list = pickImages(input.files); input.value = ""; setFiles(list); }
+function onDrop(list) {
+  const files = [...list];
+  // Раскладка (`fit --json`) приходит одним файлом и в список кадров не входит.
+  if (files.length === 1 && /\.json$/i.test(files[0].name)) { loadFile(files[0]); return; }
+  setFiles(pickImages(files));
 }
 function useLayout(o) {
   if (!o.desk || !o.desk.panels || !o.monitors) throw new Error("не probe --json: нет desk.panels");
@@ -781,7 +873,7 @@ const stop = e => { e.preventDefault(); document.getElementById("drop").style.di
 for (const t of ["dragenter", "dragover"])
   addEventListener(t, e => { e.preventDefault(); document.getElementById("drop").style.display = "grid"; });
 for (const t of ["dragleave", "drop"]) addEventListener(t, stop);
-addEventListener("drop", e => onFile(e.dataTransfer.files[0]));
+addEventListener("drop", e => onDrop(e.dataTransfer.files));
 addEventListener("resize", draw);
 addEventListener("keydown", e => {
   if (e.key === "1") preset("cover"); if (e.key === "2") preset("contain"); if (e.key === "3") preset("one");
@@ -792,6 +884,9 @@ addEventListener("keydown", e => {
    (20,0,270,340) и (315,4,598,336), стол 893x340 мм. */
 function runSelftest() {
   const out = []; let pass = 0, fail = 0;
+  /* Аргументы ищутся по строке команды: комментарии рецепта тоже живут в этом
+     тексте, и подстрока вида `-i ` в них нашла бы «аргумент» там, где его нет. */
+  const fitLine = txt => txt.split("\n").find(l => l.startsWith("wallfit fit")) || "";
   const t = (name, got, want) => {
     const ok = JSON.stringify(got) === JSON.stringify(want);
     ok ? pass++ : fail++; out.push(`${ok ? "ok  " : "FAIL"} ${name}: ${JSON.stringify(got)}` + (ok ? "" : ` != ${JSON.stringify(want)}`));
@@ -839,18 +934,85 @@ function runSelftest() {
      раскладкой (15.11, слово пользователя: все панели слева). */
   t("панели инструментов: рельс один и это railL",
     [...document.querySelectorAll("main aside")].map(a => a.id), ["railL"]);
-  /* Порядок блоков рельса (R162, правка R163): выбор файла встал туда, где
+  /* Порядок блоков рельса (R162, правки R163 и R164): выбор файла встал туда, где
      раньше был WallFit, обои уехали последним — после отчёта самопроверки, блок
-     «панели» убран как дословный повтор подписей мониторов на холсте, а с R163
-     из заголовков выпало и «что видно»: этот блок теперь таблица, и подпись над
-     ней только дублировала бы первую колонку. */
-  t("порядок рельса: семь заголовков, «что видно» среди них нет",
+     «панели» убран как дословный повтор подписей мониторов на холсте, с R163 из
+     заголовков выпало и «что видно» (этот блок теперь таблица), а с R164 выпал и
+     «вывод»: поля путей больше нет, имя обоев выводится из имени кадра. */
+  t("порядок рельса: шесть заголовков, «вывод» среди них нет",
     [...document.querySelectorAll("#railL h2")].map(h => h.textContent.trim()),
-    ["кадр", "слои", "вывод", "масштаб", "экспорт", "geometry selftest", "обои"]);
+    ["кадр", "слои", "масштаб", "экспорт", "geometry selftest", "обои"]);
   const railSecs = [...document.querySelectorAll("#railL section")];
-  t("выбрать файл — в первом блоке, WallFit — в последнем",
+  t("Source, Prev и Next — в первом блоке, WallFit — в последнем",
     [railSecs[0].contains(document.getElementById("pickBtn")),
-     railSecs[railSecs.length - 1].contains(document.getElementById("wfSave"))], [true, true]);
+     railSecs[0].contains(document.getElementById("prevBtn")),
+     railSecs[0].contains(document.getElementById("nextBtn")),
+     railSecs[railSecs.length - 1].contains(document.getElementById("wfSave"))],
+    [true, true, true, true]);
+  /* Панель «вывод» снесена (слово пользователя от 15.11): текстовых полей путей
+     в рельсе не остаётся ни одного, а состояние больше ничего о путях не знает.
+     Меряется и живым DOM, и сигнаатурой JS: мёртвый `setPath`, вызывающий
+     localStorage, пережил бы греп разметки и упал бы на первой загрузке. */
+  t("панели «вывод» нет: текстовых полей, состояния и писателей не осталось",
+    [document.querySelectorAll("#railL input[type=text]").length,
+     ["out", "srcDir"].filter(k => k in S).length,
+     [typeof setPath, typeof loadPaths, typeof LS_KEYS].join(",")],
+    [0, 0, "undefined,undefined,undefined"]);
+  /* Подсказка над командой осталась, но переехала в тот блок, о котором и
+     говорит: в «экспорт», и обязательно вне <details> — закрытый свороток её бы
+     спрятал, а смысл подсказки в том, чтобы её видели до копирования. */
+  t("подсказка команд переехала в «экспорт»: под заголовком и вне <details>",
+    (() => { const tip = document.getElementById("tip"), s = tip && tip.closest("section");
+      return [s && s.querySelector("h2").textContent.trim(), !!tip.closest("details")]; })(),
+    ["экспорт", false]);
+  /* Source выбирает ПАПКУ (слово пользователя: «загрузить папку с изображениями»),
+     поэтому у скрытого input обязан стоять webkitdirectory. Отдельного выбора
+     одного файла на странице больше нет: раскладку `probe --json` по-прежнему
+     приносят перетаскиванием на холст. */
+  t("Source открывает папку: у скрытого input стоит webkitdirectory",
+    (() => { const i = document.getElementById("file");
+      return [i.hasAttribute("webkitdirectory"), i.multiple, i.hasAttribute("accept")]; })(),
+    [true, true, true]);
+  /* Воздух (слово пользователя от 15.11, R164). Базис снят живым браузером ДО
+     правки на окне 1600x1000: 0 px между соседними блоками рельса (у каждого h2
+     `margin-top:0` как у первого ребёнка секции, а ряды с `margin:4px 0`
+     схлопываются намертво у блока таблицы), 24 px строка таблицы, 6 px от
+     заголовка до первого ряда, 6 px верхний отступ статус-бара. Между кнопками
+     зазора не было вовсе — узла Prev ещё не существовало. Это не косметика:
+     блоки слипались в один список. */
+  t("воздух: пять мер интервала",
+    (() => {
+      const r = e => e.getBoundingClientRect();
+      /* Таблица к этому моменту ещё пуста (без кадра draw() выходит до
+         renderRead), поэтому строки измеряются на фикстуре и состояние кадра
+         возвращается — тот же приём, что в проверке колонок ниже. */
+      const imgA = S.img; S.img = { w: f.w, h: f.h, name: "f" };
+      renderRead(summary(at(coverMpp(f)), f));
+      const secs = [...document.querySelectorAll("#railL section")];
+      const secGap = Math.min(...secs.slice(1).map(s => Math.round(r(s).top - r(secs[secs.indexOf(s) - 1]).bottom)));
+      const rowH = Math.max(...[...document.querySelectorAll("#read tr")].map(tr => Math.round(r(tr.cells[0]).height)));
+      const btn = id => document.getElementById(id);
+      const btnGap = btn("pickBtn") && btn("prevBtn")
+        ? Math.round(r(btn("prevBtn")).left - r(btn("pickBtn")).right) : "нет кнопки Prev";
+      const h2 = r(document.querySelector("#railL h2"));
+      const headGap = Math.round(r(document.querySelector("#railL h2 + *")).top - h2.bottom);
+      const statPad = Math.round(parseFloat(getComputedStyle(document.getElementById("status")).paddingTop));
+      S.img = imgA;
+      return [secGap, rowH, btnGap, headGap, statPad];
+    })(), [16, 31, 8, 9, 9]);
+  /* Воздух добавляет высоты, а рельс остаётся единственной панелью
+     инструментов: проверка требует, чтобы до `WallFit` можно было доехать
+     прокруткой самого рельса (замер 15.11: содержимое 903 px на окне
+     1280x800, где видимая область 800 px). С `overflow:hidden` кнопка
+     оказалась бы навсегда вне экрана. */
+  t("рельс прокручивается до WallFit: главная кнопка достижима целиком",
+    (() => { const a = document.getElementById("railL"), before = a.scrollTop;
+      a.scrollTop = a.scrollHeight;
+      const ar = a.getBoundingClientRect(), wf = document.getElementById("wfSave").getBoundingClientRect();
+      const ok = wf.top >= ar.top - 1 && wf.bottom <= ar.bottom + 1;
+      a.scrollTop = before;
+      return [getComputedStyle(a).overflowY, ok, a.scrollHeight >= 0]; })(),
+    ["auto", true, true]);
 
   /* ----------------------------------------------- шапка и таблица «что видно»
      (R163). Базис снят до правки, живым браузером на окне 1600x1000: у
@@ -882,13 +1044,15 @@ function runSelftest() {
   t("колонки не скачут: ширина метки и значения не зависит от имени файла",
     [[...new Set(geoShort.k.concat(geoLong.k))].length,
      [...new Set(geoShort.v.concat(geoLong.v))].length], [1, 1]);
-  /* Перенос ловится высотой строки: одна линия текста в этом шрифте — 23..24 px,
-     перенесённая метка давала 42 px. Ровно одна высота по всем строкам как
-     эталон НЕ годится: на окне 1600x1000 первая строка таблицы округляется до
-     23 px, остальные — до 24 px (ряд дробной высоты, Chromium 1148), и это
-     округление, а не перенос. Значит проверяем потолок и разброс в 1 px. */
+  /* Перенос ловится высотой строки: после правки воздуха (R164) одна линия
+     текста — 30..31 px (19.5 px строки + 2×5 px паддинга + граница), а строка с
+     переносом — от 50 px; до правки это было 23..24 против 42. Ровно одна
+     высота по всем строкам как эталон НЕ годится: первая строка таблицы
+     округляется до 30 px, остальные — до 30.5 (ряд дробной высоты, Chromium
+     1148), и это округление, а не перенос. Значит проверяем потолок и разброс
+     в 1 px. */
   t("ячейки без переноса: строка таблицы — одна линия текста (было 42 px)",
-    [Math.max(...geoShort.h.concat(geoLong.h)) <= 30,
+    [Math.max(...geoShort.h.concat(geoLong.h)) <= 40,
      Math.max(...geoLong.h) - Math.min(...geoLong.h) <= 1], [true, true]);
   t("сетка таблицы настоящая: table-layout fixed и линия под каждой ячейкой",
     (() => { const tb = document.getElementById("read"), cs = getComputedStyle(tb);
@@ -994,9 +1158,9 @@ function runSelftest() {
      выделяется мышью, а сам прогон идёт при загрузке страницы. Меряется живым
      DOM и точным списком кнопок — он ловит и возвращение ярлыка, и лишнюю
      кнопку, и то, что выбор файла снова уехал в шапку. */
-  t("кнопки рельса: выбрать файл, два слоя, три прескала и WallFit — и больше ничего",
+  t("кнопки рельса: три источника кадра, два слоя, три прескала и WallFit — и больше ничего",
     [...document.querySelectorAll("aside button")].map(b => b.textContent.trim()),
-    ["выбрать файл", "обрезать", "подписи", "cover", "contain", "1:1", "WallFit"]);
+    ["Source", "Prev", "Next", "обрезать", "подписи", "cover", "contain", "1:1", "WallFit"]);
   t("выбор файла переехал в рельс: в шапке кликабельных ссылок нет",
     [...document.querySelectorAll("header .btn, header button")].length, 0);
   /* Прокрутка осталась только внутри рельсов: страница как целая не должна
@@ -1034,8 +1198,8 @@ function runSelftest() {
      другое, поэтому меряется текст команды, а не подписи над ней.
      Состояние после проверки возвращается, иначе самопроверка оставила бы в
      панели экспорт чужой кадр 3840x2160. */
-  const img0 = S.img, view0 = S.view, out0 = S.out, src0 = S.srcDir;
-  S.img = f; S.view = at(containMpp(f)); S.out = ""; S.srcDir = "";
+  const img0 = S.img, view0 = S.view;
+  S.img = f; S.view = at(containMpp(f));
   renderExport(summary(S.view, S.img));
   const cmd = document.getElementById("cmd").value;
   const mRec = +(cmd.match(/--mm-per-px ([\d.eE+-]+)/) || [])[1];
@@ -1046,66 +1210,110 @@ function runSelftest() {
   t("рецепт: convert и texture-synthesis из него убраны",
     [/\bconvert\b/.test(cmd), /texture-synthesis/.test(cmd)], [false, false]);
   t("рецепт: вход — само фото, а не вырезанный штамп",
-    (cmd.match(/-i (\S+)/) || [])[1], "'f'");
+    (fitLine(cmd).match(/-i (\S+)/) || [])[1], "'f'");
   t("рецепт: окно задают focus+shift, кропа нет",
     [/--focus 0,0/.test(cmd), /--crop/.test(cmd)], [true, false]);
   t("рецепт: fit получает масштаб редактора", mRec, +containMpp(f).toFixed(6));
   t("рецепт: shift восстанавливает окно редактора",
     [Math.abs(x0 * mRec - rec[0]) < 1e-3, Math.abs(y0 * mRec - rec[1]) < 1e-3], [true, true]);
-  /* ------------------------------------------------------------- пути вывода
-     Куда лягут байты, решает только напечатанный аргумент: страница не может ни
-     узнать абсолютный путь (в Chromium у `File` нет свойства `path`, у
-     `FileSystemDirectoryHandle` — только `name`), ни молча сохранить файл.
-     Поэтому меряем текст команды, json и хранилище, а не DOM-диалог.
-     Пустое поле обязано печатать прежний wallpaper.png — иначе рецепты R154
-     разъедутся. */
-  const lsOk = (() => { try { localStorage.setItem("wallfit.probe", "1");
-    localStorage.removeItem("wallfit.probe"); return true; } catch (e) { return false; } })();
-  setPath("out", ""); setPath("srcDir", "");
-  t("пустое поле «куда» -> прежний -o wallpaper.png",
-    (document.getElementById("cmd").value.match(/-o (\S+)/) || [])[1], "wallpaper.png");
-  t("подсказка пустого поля дошла до #tip",
-    /wallpaper\.png/.test(document.getElementById("tip").textContent), true);
-  setPath("out", "/x/wp.png"); setPath("srcDir", "/Загрузки");
-  const cmdP = document.getElementById("cmd").value;
-  const jsP = JSON.parse(document.getElementById("json").value);
-  t("команда: -o берётся из поля «куда»", (cmdP.match(/-o (\S+)/) || [])[1], "'/x/wp.png'");
-  t("команда: -i склеен с папкой кадра", (cmdP.match(/-i (\S+)/) || [])[1], "'/Загрузки/f'");
-  t("json: out и src_path = те же пути, что в команде",
-    [jsP.out, jsP.src_path], ["/x/wp.png", "/Загрузки/f"]);
-  if (lsOk) {
-    t("setPath: значение легло в localStorage",
-      [localStorage.getItem(LS_KEYS.out), localStorage.getItem(LS_KEYS.srcDir)],
-      ["/x/wp.png", "/Загрузки"]);
-    S.out = "ПРОБЕЛ"; S.srcDir = "ПРОБЕЛ";
-    loadPaths();
-    t("loadPaths: путь вернулся из хранилища и в состояние, и в поле",
-      [S.out, document.getElementById("out").value], ["/x/wp.png", "/x/wp.png"]);
-  }
-  setPath("out", out0); setPath("srcDir", src0);
-  /* ------------------------------------------------------------- котировка
-     Как напечатанный путь съест shell — решает чистая функция, поэтому меряем
-     её вызовом, а не глазком в textarea. Двойные кавычки подставили бы в
+  /* ------------------------------------------------------- имя и место вывода
+     Полей путей с R164 нет: имя обоев выводится из имени кадра суффиксом
+     `_WallFit`, а папку для записи выбирает человек в момент нажатия WallFit.
+     Меряются поэтому три вещи: напечатанный `-o`, относительный `-i` из
+     `webkitRelativePath` и маршрут сохранения. Абсолютный путь страница узнать
+     по прежнему не может (в Chromium у `File` нет свойства `path`, у
+     `FileSystemDirectoryHandle` — только `name`), и это видно по тексту команды.
+     Котировка та же, что мерилась раньше: двойные кавычки подставили бы в
      терминал `$(id)` из имени файла, а кавычки вокруг `~/` лишили бы тильду
      раскрытия — у пользователя как раз ~/Документы. */
+  S.img = { w: f.w, h: f.h, name: "IMG_2.png", rel: "Отпуск/IMG_2.png" };
+  renderExport(summary(S.view, S.img));
+  const cmdP = document.getElementById("cmd").value;
+  const jsP = JSON.parse(document.getElementById("json").value);
+  t("вывод: -o = имя кадра с суффиксом _WallFit",
+    (fitLine(cmdP).match(/-o (\S+)/) || [])[1], "'IMG_2_WallFit.png'");
+  t("вывод: -i ведён из webkitRelativePath выбранной папки",
+    (fitLine(cmdP).match(/-i (\S+)/) || [])[1], "'Отпуск/IMG_2.png'");
+  t("вывод: json называет те же пути, что команда",
+    [jsP.out, jsP.src_path, jsP.image.name], ["IMG_2_WallFit.png", "Отпуск/IMG_2.png", "IMG_2.png"]);
+  /* Новые функции R164 не обязаны существовать в прежней сборке страницы, а
+     падение одной проверки не должно превращать весь отчёт в одну строку
+     ReferenceError: отсутствующая функция называется значением. */
+  t("wallName: суффикс после базового имени, точка в середине не граница",
+    typeof wallName === "function"
+      ? [wallName("IMG_2.png"), wallName("a.b.jpg"), wallName("noext"), wallName("-weird.PNG"), wallName("")]
+      : "нет wallName",
+    ["IMG_2_WallFit.png", "a.b_WallFit.png", "noext_WallFit.png", "-weird_WallFit.png",
+     "wallpaper_WallFit.png"]);
+
   t("shq: одинарная кавычка выводится через '\\''",
     shq("/tmp/a'$(id)b.png"), "'/tmp/a'\\''$(id)b.png'");
   t("shq: $() внутри пути остаётся текстом",
     shq("/tmp/$(id).png"), "'/tmp/$(id).png'");
-  t("outArg: пустое поле -> wallpaper.png без кавычек", outArg(""), "wallpaper.png");
-  t("outArg: ~/ остаётся вне кавычек",
-    outArg("~/Изображения/wp.png"), "~/'Изображения/wp.png'");
-  t("outArg: ~/ с пробелом в имени", outArg("~/a b.png"), "~/'a b.png'");
-  t("outArg: путь с дефисом получает ./", outArg("-weird.png"), "'./-weird.png'");
-  t("srcArg: пустая папка -> только имя файла", srcArg("", "f.png"), "'f.png'");
-  t("srcArg: слэш на стыке ровно один",
-    srcArg("/home/<user>/Загрузки/", "crop.png"), "'/home/<user>/Загрузки/crop.png'");
-  t("pathHints: абсолютный путь не подсказывает", pathHints("/x/a.png"), []);
-  t("pathHints: пустое поле — одна подсказка", pathHints("").length, 1);
-  t("pathHints: относительный с дефисом — две", pathHints("-a.png").length, 2);
-  t("поля путей есть в интерфейсе",
-    ["out", "srcDir"].filter(id => !document.getElementById(id)), []);
-  t("подсказка путей живёт в #tip", !!document.getElementById("tip"), true);
+  t("pathArg: ~/ остаётся вне кавычек", pathArg("~/Отпуск/IMG_2.png"), "~/'Отпуск/IMG_2.png'");
+  t("pathArg: путь с дефисом получает ./", pathArg("-weird.png"), "'./-weird.png'");
+  t("pathArg: относительный путь с пробелом — один аргумент",
+    pathArg("Отпуск/IMG 2.png"), "'Отпуск/IMG 2.png'");
+  t("подсказка над командой: названа выбранная папка и суффикс имени",
+    (() => { const imgA = S.img, rel = document.getElementById("tip").textContent;
+      S.img = { w: f.w, h: f.h, name: "a.jpg" };
+      renderExport(summary(S.view, S.img)); const bare = document.getElementById("tip").textContent;
+      S.img = imgA; renderExport(summary(S.view, S.img));
+      return [/Отпуск/.test(rel), /_WallFit/.test(rel), rel.split("\n").length,
+              bare.split("\n").length, /_WallFit/.test(bare)]; })(),
+    [true, true, 2, 1, true]);
+  /* ----------------------------------------------------- список кадров из папки
+     `webkitdirectory` отдаёт файлы в порядке обхода каталога и вместе с мусором,
+     поэтому список обязан отфильтроваться по картинкам и отсортироваться по
+     имени с числами: без numeric-сравнения IMG_10 встанет между IMG_1 и IMG_2.
+     Фикстура ниже лежит именно в таком порядке, каким его отдаёт браузер. */
+  t("список кадра: только картинки, порядок по имени с числами, подпапка после",
+    typeof pickImages === "function" ? pickImages([
+      { name: "notes.txt", type: "text/plain", webkitRelativePath: "src/notes.txt" },
+      { name: "IMG_10.jpg", type: "image/jpeg", webkitRelativePath: "src/IMG_10.jpg" },
+      { name: "b.png", type: "image/png", webkitRelativePath: "src/sub/b.png" },
+      { name: "layout.json", type: "application/json", webkitRelativePath: "src/layout.json" },
+      { name: "IMG_2.png", type: "image/png", webkitRelativePath: "src/IMG_2.png" },
+      { name: "IMG_1.jpg", type: "", webkitRelativePath: "src/IMG_1.jpg" }]).map(x => x.webkitRelativePath)
+      : "нет pickImages",
+    ["src/IMG_1.jpg", "src/IMG_2.png", "src/IMG_10.jpg", "src/sub/b.png"]);
+  t("счётчик под кнопками: позиция, число кадров и имя папки",
+    typeof srcLabel === "function" ? (() => { const files0 = S.files, fi0 = S.fi;
+      S.files = [{ name: "IMG_2.png", webkitRelativePath: "Отпуск/IMG_2.png" },
+                 { name: "IMG_1.jpg", webkitRelativePath: "Отпуск/IMG_1.jpg" }];
+      S.fi = 1; const two = srcLabel();
+      S.files = []; S.fi = 0; const none = srcLabel();
+      S.files = [{ name: "x.jpg" }]; S.fi = 0; const dropped = srcLabel();
+      S.files = files0; S.fi = fi0; return [two, none, dropped]; })() : "нет srcLabel",
+    ["2/2 · Отпуск", "картинок не выбрано", "1/1 · перетаскиванием"]);
+  /* Prev/Next идут по кругу: список конечен, и край — не причина вставлять в
+     него пустой шаг. Проверка подменяет сам загрузчик (loadFile), чтобы
+     самопроверка осталась синхронной и без настоящих картинок. */
+  t("Prev и Next идут по кругу и молчат на пустом списке",
+    typeof stepFile === "function" && typeof loadFile === "function"
+      ? (() => { const files0 = S.files, fi0 = S.fi, orig = loadFile; const seen = [];
+        loadFile = x => seen.push(x && x.name);
+        S.files = [{ name: "a" }, { name: "b" }, { name: "c" }]; S.fi = 0;
+        stepFile(1); stepFile(1); stepFile(1); stepFile(-1);
+        const r = [S.fi, seen.join(",")];
+        S.files = []; S.fi = 4; const n0 = seen.length;
+        stepFile(1); stepFile(-1);
+        const empty = [S.fi, seen.length - n0];
+        loadFile = orig; S.files = files0; S.fi = fi0; return [r, empty]; })()
+      : "нет stepFile или loadFile",
+    [[2, "b,c,a,c"], [4, 0]]);
+  /* Кнопки шага выключаются, когда шагать некуда: иначе Prev на одном кадре
+     выглядит рабочей кнопкой, которая ничего не меняет. */
+  t("Prev и Next выключены, пока в списке меньше двух кадров",
+    typeof syncFiles === "function" ? (() => { const files0 = S.files, fi0 = S.fi; const b = () =>
+        [document.getElementById("prevBtn").disabled, document.getElementById("nextBtn").disabled];
+      S.files = []; syncFiles(); const zero = b();
+      S.files = [{ name: "a" }]; S.fi = 0; syncFiles(); const one = b();
+      S.files = [{ name: "a" }, { name: "b" }, { name: "c" }]; syncFiles(); const three = b();
+      S.files = files0; S.fi = fi0; syncFiles(); return [zero, one, three]; })()
+      : "нет syncFiles",
+    [[true, true], [true, true], [false, false]]);
+
   /* ------------------------------------------------------- снятая достройка
      Рычагов дорисовки в продукте больше нет, поэтому редактор не вправе ни
      показывать их в интерфейсе, ни печатать в рецепте. Меряем живой DOM и
@@ -1275,9 +1483,42 @@ function runSelftest() {
     [rcOf(summary(at(coverMpp(f)), f)),
      rcOf(summary({ mmPerPx: coverMpp(f), xPx: -600, yPx: 0 }, f)),
      rcOf(summary(at(0.6), f))], [0, 8, 8]);
-  t("WallFit: имя файла — базис из поля «куда»",
-    [baseName("/x/y/wp.png"), baseName("~/a/b c.png"), baseName("wallpaper.png")],
-    ["wp.png", "b c.png", "wallpaper.png"]);
+  /* Куда именно уйдут байты, решает не поле, а маршрут (R164): диалог выбора
+     — ровно один раз за сессию, дальше помнится handle папки; если File System
+     Access API в браузере нет (Firefox его не реализует, и в headless-Chromium
+     его тоже нет), остаётся загрузка в папку загрузок. Ветку диалога
+     приходится доказывать заглушкой: в этом стенде живого окна выбора нет. */
+  t("сохранение: диалог один раз за сессию, потом та же папка, без API — загрузка",
+    typeof savePlan === "function" ? (() => { const d0 = S.outDir, imgA = S.img;
+      S.img = { w: f.w, h: f.h, name: "IMG_2.png" };
+      window.showSaveFilePicker = () => {};
+      S.outDir = null; const dlg = savePlan();
+      S.outDir = { name: "Обои" }; const again = savePlan();
+      delete window.showSaveFilePicker; S.outDir = null; const dl = savePlan();
+      S.img = imgA; S.outDir = d0; return [dlg, again, dl]; })() : "нет savePlan",
+    [{ kind: "dialog", name: "IMG_2_WallFit.png" },
+     { kind: "dir", name: "IMG_2_WallFit.png", dir: "Обои" },
+     { kind: "download", name: "IMG_2_WallFit.png" }]);
+
+  /* Строка под кнопкой обязана назвать ТО маршрут, по которому пойдут байты, и
+     имя файла. Меряются все три ветки, а не две: текст про «папку загрузок»
+     содержит слово «диалог» («…диалог сохранения не показывает»), поэтому
+     одна подстрока маршрут не различает — сравнивается вся четвёрка признаков
+     для каждой ветки. `lastSave` обнуляется: иначе сообщение прошлого
+     нажатия закрыло бы собой маршрут. */
+  t("строка под кнопкой: назван маршрут сохранения и имя с суффиксом",
+    (() => { const imgA = S.img, viewA = S.view, dirA = S.outDir, lastA = S.lastSave;
+      const FLAGS = [/_WallFit/, /«Обои»/, /спросит диалог/, /папка загрузок/];
+      const note = () => document.getElementById("saveNote").textContent;
+      S.img = f; S.view = at(coverMpp(f)); S.lastSave = "";
+      window.showSaveFilePicker = () => {};
+      S.outDir = { name: "Обои" }; renderStatus(summary(S.view, S.img)); const dir = note();
+      S.outDir = null; renderStatus(summary(S.view, S.img)); const dialog = note();
+      delete window.showSaveFilePicker; renderStatus(summary(S.view, S.img)); const dl = note();
+      S.img = imgA; S.view = viewA; S.outDir = dirA; S.lastSave = lastA;
+      renderStatus(summary(S.view, S.img));
+      return [dir, dialog, dl].map(x => FLAGS.map(re => re.test(x))); })(),
+    [[true, true, false, false], [true, false, true, false], [true, false, false, true]]);
   const wfBtn = document.getElementById("wfSave");
   t("WallFit: кнопка названа WallFit и стоит в левом рельсе",
     [wfBtn && wfBtn.textContent.trim(), !!wfBtn && !!wfBtn.closest("#railL")], ["WallFit", true]);
@@ -1305,7 +1546,7 @@ function runSelftest() {
    file:// срезает и query, и хеш, поэтому полагаться на `?selftest=1` нельзя;
    с R162 отдельной кнопки повтора тоже нет — отчёт лежит под своротком и
    обновляется при каждой загрузке вкладки. */
-loadPaths(); syncInputs(); draw(); runSelftest();
+syncInputs(); draw(); syncFiles(); runSelftest();
 </script>
 </body>
 </html>
