@@ -9,14 +9,11 @@
   * { box-sizing:border-box; }
   body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg);
          color:var(--fg); font:13px/1.45 system-ui,sans-serif; }
-  header { flex:0 0 auto; padding:10px 14px; border-bottom:1px solid var(--line); display:flex;
-           gap:14px; align-items:baseline; flex-wrap:wrap; }
-  header b { font-size:15px; }
-  header code { color:var(--dim); }
   /* Компоновка (15.11, после макета A): ВСЕ панели инструментов — в одном
      месте, левом рельсе; холст забирает остальную ширину. Высота main —
-     остаток окна, а не `100vh - 45px`: шапка переносится на две строки на
-     узком окне, и магическая константа уходила в прокрутку.
+     остаток окна, а не `100vh - 45px`: и без шапки (она убрана R163) магическая
+     константа уезжала в прокрутку, когда панели перестают влезать в одну
+     строку.
      Строка задана явно: неявная auto-строка грида считается по содержимому, а
      canvas с CSS height:100% даёт в этот расчёт собственный атрибутный размер
      (draw() ставит его по клиентской высоте). На живом кадре ряд вырастал до
@@ -68,9 +65,15 @@
            border-radius:4px; padding:3px 6px; font:11px/1.4 ui-monospace,monospace; }
   #tip { color:var(--dim); font-size:11px; white-space:pre-line; min-height:15px; margin:2px 0 6px; }
   table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
-  td { padding:2px 4px; vertical-align:top; }
-  td.k { color:var(--dim); }
-  td.v { text-align:right; white-space:nowrap; }
+  /* Колонки фиксированы (R163): авто-расчёт давал метке 204 px на фикстуре и
+     143 px на живом кадре с длинным именем, то есть таблица прыгала на глазах.
+     Значение при этом не переносится: имя файла длиннее любой колонки, и его
+     усечение с многоточием честнее переноса — полное значение лежит в title. */
+  #read { table-layout:fixed; }
+  td { padding:2px 4px; vertical-align:top; border-bottom:1px solid var(--line);
+       white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  td.k { width:44%; color:var(--dim); }
+  td.v { text-align:right; }
   .bad { color:var(--ext); font-weight:600; }
   .good { color:var(--ok); }
   textarea { width:100%; height:118px; background:#101318; color:#c3cad6; border:1px solid var(--line);
@@ -97,12 +100,6 @@
 </style>
 </head>
 <body>
-<header>
-  <b>wallfit — стойка двух экранов поверх кадра</b>
-  <span>перетащите изображение, колесо = масштаб, тяга = сдвиг;
-    в пределах 3 мм край кадра прилипает к краю монитора</span>
-  <code id="src">источник раскладки: встроенный дамп живого стола</code>
-</header>
 <main>
   <aside id="railL">
     <section>
@@ -141,7 +138,6 @@
     </section>
 
     <section>
-      <h2>что видно</h2>
       <table id="read"></table>
     </section>
 
@@ -495,20 +491,32 @@ function renderRead(sum) {
   renderStatus(sum);
   const uncovered = sum.plan.filter(p => !p.covered);
   const rows = [
-    ["апскейл", upscaleRow(sum)],
-    ["источник под этот масштаб", `${sum.stamp[0]}x${sum.stamp[1]} px`],
+    ["апскейл", upscaleRow(sum), true],
+    ["источник", `${sum.stamp[0]}x${sum.stamp[1]} px`],
     ["вне кадра", `<span class="${sum.outsideShare > 0 ? "bad" : "good"}">` +
-      `${(sum.outsideShare * 100).toFixed(1)} % стола</span>`],
+      `${(sum.outsideShare * 100).toFixed(1)} % стола</span>`, true],
     ["обрезать", `${(sum.cutShare * 100).toFixed(1)} % кадра`],
-    ["пропущено по сторонам", Object.keys(sum.sides).length
+    ["пропуск", Object.keys(sum.sides).length
       ? Object.entries(sum.sides).map(([s, mm]) => `${s} ${mm.toFixed(0)} мм`).join(" · ") : "нет"],
     ["вердикт", uncovered.length
       ? `<span class=bad>rc 8 — ${uncovered.map(p => p.name).join(", ")}</span>`
-      : '<span class=good>стол накрывается кадром</span>'],
-    ["кадр", `${S.img.w}x${S.img.h} px  ${S.img.name}`],
+      : '<span class=good>стол накрывается кадром</span>', true],
+    ["кадр", `${S.img.w}x${S.img.h} px · ${S.img.name}`],
   ];
-  document.getElementById("read").innerHTML =
-    rows.map(r => `<tr><td class=k>${r[0]}</td><td class=v>${r[1]}</td></tr>`).join("");
+  /* Ячейки строятся узлами, а не склейкой всей строки: имя файла приходит извне
+     и в innerHTML уехало бы разметкой. Значения с флажком `mark` — наш собственный
+     HTML (окрашенный span), остальные печатаются текстом; полное значение
+     недостижимой ширины клетки кладётся в title. */
+  const tb = document.getElementById("read"); tb.innerHTML = "";
+  for (const [k, v, mark] of rows) {
+    const tr = document.createElement("tr");
+    const [tdK, tdV] = [0, 1].map(() => document.createElement("td"));
+    tdK.className = "k"; tdK.textContent = k;
+    tdV.className = "v";
+    mark ? tdV.innerHTML = v : tdV.textContent = v;
+    tdV.title = tdV.textContent;
+    tr.append(tdK, tdV); tb.append(tr);
+  }
   renderExport(sum);
 }
 
@@ -697,16 +705,16 @@ function saveWallpaper() {
 function pick() { document.getElementById("file").click(); }
 function onFile(f) {
   if (!f) return;
-  if (f.name.endsWith(".json")) { f.text().then(t => useLayout(JSON.parse(t), f.name)); return; }
+  if (f.name.endsWith(".json")) { f.text().then(t => useLayout(JSON.parse(t))); return; }
   S.el = new Image();
   S.el.onload = () => { S.img = { w: S.el.naturalWidth, h: S.el.naturalHeight, name: f.name };
-    preset("cover"); document.getElementById("src").textContent = "картинка: " + f.name; };
+    preset("cover"); };
   S.el.src = URL.createObjectURL(f);
 }
-function useLayout(o, name) {
+function useLayout(o) {
   if (!o.desk || !o.desk.panels || !o.monitors) throw new Error("не probe --json: нет desk.panels");
   S.layout = o;
-  document.getElementById("src").textContent = "раскладка: " + name; draw();
+  draw();
 }
 function preset(k) {
   if (!S.img) return;
@@ -831,16 +839,108 @@ function runSelftest() {
      раскладкой (15.11, слово пользователя: все панели слева). */
   t("панели инструментов: рельс один и это railL",
     [...document.querySelectorAll("main aside")].map(a => a.id), ["railL"]);
-  /* Порядок блоков рельса (R162): выбор файла встал туда, где раньше был
-     WallFit, сами обои уехали последним — после отчёта самопроверки, а блок
-     «панели» убран как дословный повтор подписей мониторов на холсте. */
-  t("порядок рельса: кадр первым, обои после geometry selftest",
+  /* Порядок блоков рельса (R162, правка R163): выбор файла встал туда, где
+     раньше был WallFit, обои уехали последним — после отчёта самопроверки, блок
+     «панели» убран как дословный повтор подписей мониторов на холсте, а с R163
+     из заголовков выпало и «что видно»: этот блок теперь таблица, и подпись над
+     ней только дублировала бы первую колонку. */
+  t("порядок рельса: семь заголовков, «что видно» среди них нет",
     [...document.querySelectorAll("#railL h2")].map(h => h.textContent.trim()),
-    ["кадр", "слои", "вывод", "масштаб", "что видно", "экспорт", "geometry selftest", "обои"]);
+    ["кадр", "слои", "вывод", "масштаб", "экспорт", "geometry selftest", "обои"]);
   const railSecs = [...document.querySelectorAll("#railL section")];
   t("выбрать файл — в первом блоке, WallFit — в последнем",
     [railSecs[0].contains(document.getElementById("pickBtn")),
      railSecs[railSecs.length - 1].contains(document.getElementById("wfSave"))], [true, true]);
+
+  /* ----------------------------------------------- шапка и таблица «что видно»
+     (R163). Базис снят до правки, живым браузером на окне 1600x1000: у
+     `#read` был `table-layout:auto`, и колонки зависели от содержимого — на
+     фикстуре с коротким именем 204/111 px, на живом кадре с длинным именем
+     143/172 px, а метка «источник под этот масштаб» переносилась на 42 px
+     вместо 23. Таблица поэтому обязана называть метки коротко, держать одну
+     ширину колонок при любом имени файла и не переносить ни одну ячейку. */
+  const readGeo = name => {
+    const img = S.img; S.img = { w: f.w, h: f.h, name };
+    renderRead(summary(at(coverMpp(f)), f));
+    const rows = [...document.querySelectorAll("#read tr")];
+    const rect = td => td.getBoundingClientRect();
+    const geo = {
+      cells: rows.map(r => r.cells.length),
+      labels: rows.map(r => r.cells[0].textContent.trim()),
+      k: rows.map(r => Math.round(rect(r.cells[0]).width)),
+      v: rows.map(r => Math.round(rect(r.cells[1]).width)),
+      h: rows.map(r => Math.round(Math.max(rect(r.cells[0]).height, rect(r.cells[1]).height))),
+    };
+    S.img = img; return geo;
+  };
+  const geoShort = readGeo("f");
+  const geoLong = readGeo("muscle-car-ice-road-red-moon-digital-art-4k-wallpaper-uhdpaper.com-18@0@j.jpg");
+  t("таблица «что видно»: ровно семь строк по две ячейки",
+    [geoShort.cells, geoShort.labels],
+    [[2, 2, 2, 2, 2, 2, 2], ["апскейл", "источник", "вне кадра", "обрезать",
+      "пропуск", "вердикт", "кадр"]]);
+  t("колонки не скачут: ширина метки и значения не зависит от имени файла",
+    [[...new Set(geoShort.k.concat(geoLong.k))].length,
+     [...new Set(geoShort.v.concat(geoLong.v))].length], [1, 1]);
+  /* Перенос ловится высотой строки: одна линия текста в этом шрифте — 23..24 px,
+     перенесённая метка давала 42 px. Ровно одна высота по всем строкам как
+     эталон НЕ годится: на окне 1600x1000 первая строка таблицы округляется до
+     23 px, остальные — до 24 px (ряд дробной высоты, Chromium 1148), и это
+     округление, а не перенос. Значит проверяем потолок и разброс в 1 px. */
+  t("ячейки без переноса: строка таблицы — одна линия текста (было 42 px)",
+    [Math.max(...geoShort.h.concat(geoLong.h)) <= 30,
+     Math.max(...geoLong.h) - Math.min(...geoLong.h) <= 1], [true, true]);
+  t("сетка таблицы настоящая: table-layout fixed и линия под каждой ячейкой",
+    (() => { const tb = document.getElementById("read"), cs = getComputedStyle(tb);
+      return [cs.tableLayout, [...tb.querySelectorAll("td")].every(
+        td => parseFloat(getComputedStyle(td).borderBottomWidth) >= 1)]; })(),
+    ["fixed", true]);
+  /* Имя файла приходит извне и попадает в третью колонку таблицы. Клетки,
+     которые не размечаются намеренно (флажок `mark`), обязаны печататься
+     текстом: иначе кадр с именем вроде `x<b id=xss>y</b>` вставил бы узел в
+     панель инструментов. */
+  t("имя файла печатается текстом, а не разметкой",
+    (() => {
+      const img = S.img; S.img = { w: f.w, h: f.h, name: "x<b id=\"xss\">y</b>" };
+      renderRead(summary(at(coverMpp(f)), f));
+      const cell = [...document.querySelectorAll("#read tr")]
+        .find(tr => tr.cells[0].textContent.trim() === "кадр").cells[1];
+      const r = [!!document.getElementById("xss"), cell.children.length,
+                 cell.textContent, cell.title,
+                 /* значение с mark по-прежнему размечается: «вне кадра» красится span'ом */
+                 document.querySelectorAll("#read tr")[2].cells[1].children.length];
+      S.img = img; readGeo("f"); return r; })(),
+    [false, 0, "3840x2160 px · x<b id=\"xss\">y</b>", "3840x2160 px · x<b id=\"xss\">y</b>", 1]);
+  /* Шапка убрана совсем: заголовок, подсказка про жесты и строка «картинка:
+     <имя>», которую писали onFile и загрузка раскладки. Проверка идёт и по
+     живому тексту страницы, и по исходнику: мёртвая запись в несуществующий
+     узел бросила бы TypeError при первой же загрузке файла. */
+  t("шапки нет: ни <header>, ни её трёх строк, ни узла #src",
+    [document.querySelectorAll("header").length,
+     /стойка двух экранов|перетащите изображение|картинка:|источник раскладки/
+       .test(document.body.innerText),
+     !!document.getElementById("src")], [0, false, false]);
+  /* Исходник грепом не проверить: тот же греп нашёл бы и собственное тело этой
+     проверки, и строку холста ниже. Зато видна сигнатура: у useLayout остался
+     один параметр, значит имя файла ему больше не нужно. */
+  t("писателей в снесённый #src не осталось: узла нет, useLayout принимает одно",
+    [document.getElementById("src"),
+     typeof useLayout === "function" ? useLayout.length : -1], [null, 1]);
+  /* Подсказка про жесты не потерялась, а переехала: её печатает пустое
+     состояние холста (draw -> fillText), и именно это меряется spy'ом. */
+  t("подсказка про жесты осталась на холсте: пустое состояние печатает её в fillText",
+    (() => {
+      const seen = [], orig = CanvasRenderingContext2D.prototype.fillText;
+      CanvasRenderingContext2D.prototype.fillText = function (txt) {
+        seen.push(String(txt)); return orig.apply(this, arguments); };
+      const img = S.img; S.img = null; draw(); S.img = img; draw();
+      CanvasRenderingContext2D.prototype.fillText = orig;
+      return /перетащите изображение на эту страницу/.test(seen.join("\n")); })(), true);
+  /* Скрытый input файла лежал в шапке только как текст-ссылка; сам узел обязан
+     пережить снос, иначе `pick()` и загрузка перетаскиванием отсекутся. */
+  t("после сноса шапки скрытый input файла жив",
+    [!!document.getElementById("file"), !!document.getElementById("pickBtn"),
+     document.querySelectorAll("header .btn, header button").length], [true, true, 0]);
   const wrap0 = document.getElementById("wrap").getBoundingClientRect();
   const rail0 = document.getElementById("railL").getBoundingClientRect();
   /* Узкое окно (<1080 px) переходит на складку: рельс уходит НАД холстом, и
