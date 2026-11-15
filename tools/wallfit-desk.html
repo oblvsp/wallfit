@@ -125,6 +125,14 @@
     </section>
 
     <section>
+      <h2>стол</h2>
+      <div class="row">
+        <button id="deskLg" onclick="toggleDesk()">+ LG 1933S</button>
+      </div>
+      <div id="deskNote" class="note"></div>
+    </section>
+
+    <section>
       <h2>слои</h2>
       <div class="row">
         <button id="tCut" class="on" onclick="tog('cut')">обрезать</button>
@@ -210,6 +218,30 @@ const LIVE = {
     {name:"HDMI-0",x:0,y:0,w:1024,h:1280,mm:[270.0,340.0],bezel_mm:20.0,
       px_per_mm:[3.7925925925925926,3.7647058823529411]}]
 };
+
+/* Заглушка третьего монитора (R167): LG Flatron L1933S справа от DP-2, рамка
+   7 мм, верх на 50 мм ниже верха DP-2. Монитор в машину не подключали, поэтому
+   это дамп `wallfit probe --monitors tests/fixtures/three-monitors-l1933s.json
+   --json`, а не снятое железо: три плотности 3.7926 / 3.2107 / 3.4014 px/mm,
+   зазор DP-2..LG = 12 мм (правная рамка DP-2 5 + левная LG 7), смещение LG
+   вниз = 49.921875 мм, а не 50 — `y = 203` px при плотности эталона
+   1280/340 px/mm ровно 50 мм целым числом пикселей не даёт. Рядом лежит и
+   второй вход того же стола: CLI берёт фикстуру строкой `--monitors`. */
+const THREE = {
+  canvas: { w: 4224, h: 1280 },
+  desk: { left_mm: 20, top_mm: 0, width_mm: 1281.32, height_mm: 354.981875,
+    panels: [
+      { name: "HDMI-0", mm_rect: [20, 0, 270, 340], canvas: { x: 0, y: 0, w: 1024, h: 1280 } },
+      { name: "DP-2", mm_rect: [315, 4, 598, 336], canvas: { x: 1024, y: 200, w: 1920, h: 1080 } },
+      { name: "DP-0", mm_rect: [925, 53.921875, 376.32, 301.06], canvas: { x: 2944, y: 203, w: 1280, h: 1024 } }] },
+  monitors: [
+    { name: "HDMI-0", x: 0, y: 0, w: 1024, h: 1280, mm: [270, 340], bezel_mm: 20,
+      px_per_mm: [3.7925925925925927, 3.764705882352941] },
+    { name: "DP-2", x: 1024, y: 200, w: 1920, h: 1080, mm: [598, 336], bezel_mm: 5,
+      px_per_mm: [3.210702341137124, 3.2142857142857144] },
+    { name: "DP-0", x: 2944, y: 203, w: 1280, h: 1024, mm: [376.32, 301.06], bezel_mm: 7,
+      px_per_mm: [3.4013605442176873, 3.4013153524214443] }] };
+const MONITORS_ARG = "tests/fixtures/three-monitors-l1933s.json";
 
 /* ------------------------------------------------------------------ состояние */
 const S = {
@@ -839,6 +871,16 @@ function bandArgs() {
          (bc.edge ? ` --band-edge-color "${bc.edge}"` : "");
 }
 
+/* Пока активна заглушка, команда обязана звать тот же стол, что нарисован:
+   без `--monitors` CLI снимает живую двухпанельную раскладку, и напечатанная
+   строка даёт не тот кадр, который человек видел на экране. Путь относительный
+   — фикстура лежит в репо, её перебивает только живой `probe`. Без заглушки
+   флага нет вовсе: подставлять живой раскладке чужой JSON значило бы отказаться
+   от неё. */
+function deskArgs() {
+  return S.layout === THREE ? ` --monitors ${MONITORS_ARG}` : "";
+}
+
 function renderExport(sum) {
   const v = S.view, img = S.img, p = splitPx(v, img);
   const { sw, sh, c } = p;
@@ -872,7 +914,7 @@ function renderExport(sum) {
       `#    этого же кадра с суффиксом _WallFit: сырое и готовое не путаются.`,
       `wallfit fit -i ${pathArg(img.rel || img.name)} -o ${pathArg(wallName(img.name))}` +
       ` --mm-per-px ${mpp}` +
-      ` --focus 0,0 --shift ${shift}${bandArgs()}`);
+      ` --focus 0,0 --shift ${shift}${deskArgs()}${bandArgs()}`);
   }
   document.getElementById("cmd").value = lines.join("\n");
   document.getElementById("json").value = JSON.stringify({
@@ -1050,7 +1092,28 @@ function onDrop(list) {
 function useLayout(o) {
   if (!o.desk || !o.desk.panels || !o.monitors) throw new Error("не probe --json: нет desk.panels");
   S.layout = o;
+  syncDesk();
   draw();
+}
+/* Заглушка третьего монитора (R167): стол меняется тем же путём, что
+   перетащенный `probe --json`, поэтому покрытие панелей, полоса, rc и размер
+   экспорта пересчитываются сами. Состояние кнопки — идентичность раскладки, а
+   не отдельный флаг: отдельный флаг разошёлся бы с холстом в тот момент, когда
+   на страницу прилетели чужие числа. Заново накрывать кадр прескалом `cover`
+   нужно именно при смене стола: при 1281 мм окно источника другое, и без
+   перекрытия переключение показывало бы rc 8 там, где обои вполне годятся. */
+function toggleDesk() {
+  useLayout(S.layout === THREE ? LIVE : THREE);
+  if (S.img) preset("cover");
+}
+function syncDesk() {
+  const on = S.layout === THREE, c = S.layout.canvas || {};
+  document.getElementById("deskLg").classList.toggle("on", on);
+  document.getElementById("deskNote").textContent =
+    `холст ${c.w}×${c.h} · ` + (on
+      ? "три панели, LG 1280×1024 справа от DP-2 · числа из фикстуры, железо не подключали"
+      : S.layout === LIVE ? "живой стол: HDMI-0 портретом плюс DP-2"
+                          : "раскладка из перетащенного файла, заглушка выключена");
 }
 function preset(k) {
   if (!S.img) return;
@@ -1183,9 +1246,9 @@ function runSelftest() {
      «панели» убран как дословный повтор подписей мониторов на холсте, с R163 из
      заголовков выпало и «что видно» (этот блок теперь таблица), а с R164 выпал и
      «вывод»: поля путей больше нет, имя обоев выводится из имени кадра. */
-  t("порядок рельса: семь заголовков, «вывод» среди них нет",
+  t("порядок рельса: восемь заголовков, «вывод» среди них нет",
     [...document.querySelectorAll("#railL h2")].map(h => h.textContent.trim()),
-    ["кадр", "слои", "масштаб", "полоса", "экспорт", "geometry selftest", "обои"]);
+    ["кадр", "стол", "слои", "масштаб", "полоса", "экспорт", "geometry selftest", "обои"]);
   const railSecs = [...document.querySelectorAll("#railL section")];
   t("Source, Prev и Next — в первом блоке, WallFit — в последнем",
     [railSecs[0].contains(document.getElementById("pickBtn")),
@@ -1408,9 +1471,9 @@ function runSelftest() {
      выделяется мышью, а сам прогон идёт при загрузке страницы. Меряется живым
      DOM и точным списком кнопок — он ловит и возвращение ярлыка, и лишнюю
      кнопку, и то, что выбор файла снова уехал в шапку. */
-  t("кнопки рельса: три источника кадра, два слоя, три прескала, auto полосы и WallFit",
+  t("кнопки рельса: три источника кадра, переключатель стола, два слоя, три прескала, auto полосы и WallFit",
     [...document.querySelectorAll("aside button")].map(b => b.textContent.trim()),
-    ["Source", "Prev", "Next", "обрезать", "подписи", "cover", "contain", "1:1", "auto", "WallFit"]);
+    ["Source", "Prev", "Next", "+ LG 1933S", "обрезать", "подписи", "cover", "contain", "1:1", "auto", "WallFit"]);
   t("выбор файла переехал в рельс: в шапке кликабельных ссылок нет",
     [...document.querySelectorAll("header .btn, header button")].length, 0);
   /* Прокрутка осталась только внутри рельсов: страница как целая не должна
@@ -1926,30 +1989,53 @@ function runSelftest() {
       S.layout = lay0; S.band = bA; S.colors = cA; S.img = imgA; S.view = viewA;
       return r; })(),
     [[1, 2, 3], [4, 5, 6], [255, 0, 170], [255, 0, 170], [255, 0, 170], 80]);
-  /* Третья панель (R166): LG Flatron L1933S справа от DP-2, рамка 7 мм, верх на
-     50 мм ниже верха DP-2. `THREE` — дословный дамп
-     `wallfit probe --monitors tests/fixtures/three-monitors-l1933s.json --json`,
-     снятый 15.11.2026, поэтому эти проверки сверяют страницу с CLI, а не с моим
-     пересказом. Три плотности стола: 3.7926 / 3.2107 / 3.4014 px/mm.
-     Смещение LG вниз = 49.921875 мм, а не 50: `y = 203` px при плотности эталона
-     1280/340 px/mm ровно 50 мм целым числом пикселей не даёт. Зазор DP-2..LG =
-     12 мм — сумма правой рамки DP-2 (5) и левой рамки LG (7). */
-  const THREE = {
-    canvas: { w: 4224, h: 1280 },
-    desk: { left_mm: 20, top_mm: 0, width_mm: 1281.32, height_mm: 354.981875,
-      panels: [
-        { name: "HDMI-0", mm_rect: [20, 0, 270, 340], canvas: { x: 0, y: 0, w: 1024, h: 1280 } },
-        { name: "DP-2", mm_rect: [315, 4, 598, 336], canvas: { x: 1024, y: 200, w: 1920, h: 1080 } },
-        { name: "DP-0", mm_rect: [925, 53.921875, 376.32, 301.06], canvas: { x: 2944, y: 203, w: 1280, h: 1024 } }] },
-    monitors: [
-      { name: "HDMI-0", x: 0, y: 0, w: 1024, h: 1280, mm: [270, 340], bezel_mm: 20,
-        px_per_mm: [3.7925925925925927, 3.764705882352941] },
-      { name: "DP-2", x: 1024, y: 200, w: 1920, h: 1080, mm: [598, 336], bezel_mm: 5,
-        px_per_mm: [3.210702341137124, 3.2142857142857144] },
-      { name: "DP-0", x: 2944, y: 203, w: 1280, h: 1024, mm: [376.32, 301.06], bezel_mm: 7,
-        px_per_mm: [3.4013605442176873, 3.4013153524214443] }] };
-  /* Подмена идёт полем состояния, а не `useLayout`: тот зовёт draw(), а здесь
-     S.img может быть ещё не задан — тот же класс дефекта, что поймала R162. */
+  /* -------------------------------------------------- заглушка третьего монитора
+     Стол автора — два монитора, а LG Flatron L1933S в машину не подключали.
+     Чтобы смотреть, какие обои из имеющихся накрывают три панели, заглушка
+     должна переключать геометрию прямо на странице, а не требовать
+     перетаскивания `probe --json`. Всё ниже меряется живым DOM и живой же
+     командой: греп файла зелёный и тогда, когда подпись разъехалась с кодом. */
+  const deskBtn = () => [...document.querySelectorAll("aside button")]
+    .find(b => b.textContent.trim() === "+ LG 1933S");
+  const withDesk = fn => {
+    const lay0 = S.layout, img0 = S.img, el0 = S.el, view0 = S.view, band0 = S.band, col0 = S.colors;
+    S.el = srcCanvas(f, "#204060"); S.img = f; S.view = at(coverMpp(f));
+    try { return fn(); } finally {
+      S.layout = lay0; S.img = img0; S.el = el0; S.view = view0; S.band = band0; S.colors = col0; }
+  };
+  t("стол: по умолчанию живой, заглушка выключена",
+    [S.layout === LIVE, !!deskBtn(), deskBtn() ? deskBtn().classList.contains("on") : null],
+    [true, true, false]);
+  t("стол: выбор папки остаётся первым блоком, заглушка — вторым",
+    [...document.querySelectorAll("#railL > section")].map(sec => {
+      const h = sec.querySelector("h2");
+      return h ? h.textContent.trim() : "(без заголовка)"; })[0], "кадр");
+  t("стол: второй блок рельса называется стол",
+    (() => { const s = [...document.querySelectorAll("#railL > section")][1];
+      const h = s && s.querySelector("h2"); return h ? h.textContent.trim() : null; })(), "стол");
+  t("стол: клик даёт три панели и холст 4224×1280, второй возвращает живой",
+    withDesk(() => { const b = deskBtn(); if (!b) return "нет кнопки";
+      b.click(); const on = [panels().length, S.layout.canvas.w, b.classList.contains("on"),
+                             document.getElementById("dsize").textContent.trim()];
+      b.click(); return [on, panels().length, S.layout.canvas.w, b.classList.contains("on")]; }),
+    [[3, 4224, true, "стол 1281.32×354.981875 мм · холст 4224×1280"],
+     2, 2944, false]);
+  t("стол: с заглушкой команда печатает --monitors фикстуры, без неё — нет",
+    withDesk(() => { const b = deskBtn(); if (!b) return "нет кнопки";
+      const live = () => fitLine(document.getElementById("cmd").value).includes("--monitors");
+      b.click(); renderExport(summary(S.view, S.img)); const stub = live();
+      b.click(); renderExport(summary(S.view, S.img)); return [stub, live(),
+        fitLine(document.getElementById("cmd").value).includes("--monitors tests/fixtures/three-monitors-l1933s.json")]; }),
+    [true, false, false]);
+  t("стол: переключатель не меняет цель полосы — та же самая широкая по мм",
+    withDesk(() => { const b = deskBtn(); if (!b) return "нет кнопки";
+      b.click(); const g = bandGeom(panelPlan(at(coverMpp(f)), f));
+      b.click(); return [g.name, g.bandH, g.edgeH]; }), ["DP-2", 128, 6]);
+  /* Третья панель (R166) считается по `THREE` из области приложения — там же
+     живёт и переключатель заглушки, поэтому самопроверка и интерфейс сверяют
+     одни и те же байты дампа, а не два его пересказа. Подмена идёт полем
+     состояния, а не `useLayout`: тот зовёт draw(), а здесь `S.img` может быть
+     ещё не задан — тот же класс дефекта, что поймала R162. */
   const withThree = fn => {
     const lay0 = S.layout, img0 = S.img, view0 = S.view, band0 = S.band, col0 = S.colors;
     S.layout = THREE;
@@ -2125,7 +2211,7 @@ function runSelftest() {
    file:// срезает и query, и хеш, поэтому полагаться на `?selftest=1` нельзя;
    с R162 отдельной кнопки повтора тоже нет — отчёт лежит под своротком и
    обновляется при каждой загрузке вкладки. */
-syncInputs(); draw(); syncFiles(); runSelftest();
+syncInputs(); syncDesk(); draw(); syncFiles(); runSelftest();
 </script>
 </body>
 </html>
