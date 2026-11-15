@@ -59,6 +59,7 @@
   #wfSave:hover:not(:disabled) { border-color:var(--ok); }
   #wfSave:disabled { background:#1a1d23; border-color:var(--line); color:var(--dim);
             cursor:not-allowed; }
+  #pickBtn { width:100%; padding:7px 10px; }
   #saveNote { color:var(--dim); font-size:11px; margin-top:4px; }
   input[type=range] { flex:1; }
   input[type=number] { width:74px; background:#1e222a; color:var(--fg); border:1px solid var(--line);
@@ -78,8 +79,8 @@
           color:#fff; font-size:18px; }
   #st { white-space:pre; font:11px/1.5 ui-monospace,monospace; color:var(--dim); }
   /* Длинные тексты свёрнуты (слово пользователя от 15.11): закрытый <details>
-     не занимает места. Кнопки копирования стоят НАД своротком и работают по
-     скрытому полю: copyText копирует значение поля, а не выделение. */
+     не занимает места. Кнопок копирования над своротками с R162 нет — текст
+     берётся выделением из раскрытого поля. */
   details { margin:6px 0; border:1px solid var(--line); border-radius:4px; background:#11141a; }
   summary { cursor:pointer; padding:4px 8px; color:var(--dim); font-size:11px; }
   summary:hover { color:var(--fg); }
@@ -98,28 +99,21 @@
 <body>
 <header>
   <b>wallfit — стойка двух экранов поверх кадра</b>
-  <span>перетащите изображение (или <span class="btn" onclick="pick()">выбрать файл</span>),
-    колесо = масштаб, тяга = сдвиг; в пределах 3 мм край кадра прилипает к краю монитора</span>
+  <span>перетащите изображение, колесо = масштаб, тяга = сдвиг;
+    в пределах 3 мм край кадра прилипает к краю монитора</span>
   <code id="src">источник раскладки: встроенный дамп живого стола</code>
 </header>
 <main>
   <aside id="railL">
     <section>
-      <h2>обои</h2>
-      <div class="row"><button id="wfSave" onclick="saveWallpaper()" disabled>WallFit</button></div>
-      <div id="saveNote"></div>
-    </section>
-
-    <section>
-      <h2>панели</h2>
-      <table id="panels"></table>
+      <h2>кадр</h2>
+      <div class="row"><button id="pickBtn" onclick="pick()">выбрать файл</button></div>
     </section>
 
     <section>
       <h2>слои</h2>
       <div class="row">
         <button id="tCut" class="on" onclick="tog('cut')">обрезать</button>
-        <button id="tOut" class="on" onclick="tog('outside')">вне кадра</button>
         <button id="tLab" class="on" onclick="tog('labels')">подписи</button>
       </div>
     </section>
@@ -153,19 +147,22 @@
 
     <section>
       <h2>экспорт</h2>
-      <div class="row"><button onclick="copyText(document.getElementById('cmd'))">copy commands</button>
-        <button onclick="copyText(document.getElementById('json'))">copy json</button></div>
-      <details><summary>команда fit</summary>
+      <details><summary>Prompt</summary>
         <div class="body"><textarea id="cmd" readonly></textarea></div></details>
-      <details><summary>json рецепта</summary>
+      <details><summary>config.json</summary>
         <div class="body"><textarea id="json" readonly style="height:96px"></textarea></div></details>
     </section>
 
     <section>
       <h2>geometry selftest</h2>
-      <div class="row"><button onclick="runSelftest()">?selftest=1</button></div>
       <details><summary id="stSum">отчёт</summary>
         <div class="body"><div id="st"></div></div></details>
+    </section>
+
+    <section>
+      <h2>обои</h2>
+      <div class="row"><button id="wfSave" onclick="saveWallpaper()" disabled>WallFit</button></div>
+      <div id="saveNote"></div>
     </section>
   </aside>
   <div id="stage">
@@ -202,7 +199,7 @@ const S = {
   layout: LIVE,
   img: null,                 // {w,h,url,name}
   view: { mmPerPx: 0.2636, xPx: 0, yPx: 0 },
-  show: { cut: true, outside: true, labels: true },
+  show: { cut: true, labels: true },
   snapMark: [],              // при какие края прилип кадр при последней тяге
   out: "",                   // аргумент -o, как его набрал пользователь
   srcDir: "",                // папка кадра; пусто -> голое имя файла
@@ -244,9 +241,10 @@ function missing(rect, img, mmPerPx) {
 /* Панель накрыта, если окно источника целиком лежит в кадре с тем же допуском
    в полпикселя, что и `fit::desk_fit`: некрытая панель — это отказ rc 8, а не
    полоса, которую CLI «достроит». */
-/* Единственное место, где панель получает слово о накрытии: его печатают и
-   подпись на холсте, и таблица «панели». Английское — то же, что поле
-   `covered` в `fit --json`, чтобы редактор и CLI называли факт одним словом. */
+/* Единственное место, где панель получает слово о накрытии: подпись на холсте.
+   С R162 таблица «панели» в рельсе убрана — она печатала то же слово про те же
+   мониторы. Английское — то же, что поле `covered` в `fit --json`, чтобы
+   редактор и CLI называли факт одним термином. */
 const COVERED = "covered";
 function coverLabel(p, joiner, dp) {
   if (p.covered) return COVERED;
@@ -393,11 +391,13 @@ function draw() {
   g.imageSmoothingQuality = "high";
   g.drawImage(S.el, X(photo.x), Y(photo.y), photo.w * k, photo.h * k);
 
-  if (S.show.outside) {
-    g.globalAlpha = .55;
-    g.drawImage(mask(c => hatch(c), mmR, [photo]), 0, 0, W, H);
-    g.globalAlpha = 1;
-  }
+  /* Штриховка «стол вне кадра» рисуется всегда: с R162 у неё нет кнопки, потому
+     что при накрытом столе эта область пуста и переключатель ничего не менял
+     (замер: 1225 из 848103 пикселей, 0,14 %). Полоса нужна ровно там, где
+     отказ rc 8 — как единственный визуальный ответ на него. */
+  g.globalAlpha = .55;
+  g.drawImage(mask(c => hatch(c), mmR, [photo]), 0, 0, W, H);
+  g.globalAlpha = 1;
   if (S.show.cut) { g.globalAlpha = .30; g.drawImage(mask("#3fa7ff", [photo], mmR), 0, 0, W, H); g.globalAlpha = 1; }
 
   // стол и панели
@@ -487,7 +487,7 @@ function renderStatus(sum) {
     : rc ? "rc 8: на этом масштабе файла нет — кнопка не сохраняет"
     : `сохранить PNG ${c.w || ""}×${c.h || ""} в папку загрузок браузера`;
   document.getElementById("saveNote").textContent = rc
-    ? "при rc 8 кнопка выключена: файл пишет только команда ниже, когда стол накрыт"
+    ? "при rc 8 кнопка выключена: файл пишет только команда из блока «экспорт», когда стол накрыт"
     : `PNG ${c.w}×${c.h} уйдёт в папку загрузок браузера; поле «куда» и точные байты — за командой`;
 }
 
@@ -509,8 +509,6 @@ function renderRead(sum) {
   ];
   document.getElementById("read").innerHTML =
     rows.map(r => `<tr><td class=k>${r[0]}</td><td class=v>${r[1]}</td></tr>`).join("");
-  document.getElementById("panels").innerHTML = sum.plan.map(p =>
-    `<tr><td class=k>${p.name}</td><td class=v>${coverLabel(p, " · ", 1)}</td></tr>`).join("");
   renderExport(sum);
 }
 
@@ -696,26 +694,6 @@ function saveWallpaper() {
 }
 
 /* ------------------------------------------------------------- события */
-/* Копируется ровно то, что напечатано в поле, и без разрешений:
-   `navigator.clipboard.writeText` для этого file://-источника означал бы
-   permission-промпт и расширение области доступа, поэтому —
-   `execCommand('copy')`. С 15.11 поля живут под свёрнутыми <details>, а
-   закрытый блок это `display:none`, и `el.select()` по такому полю не создаёт
-   выделения: значение переносится во временное поле вне вёрстки. Меряется
-   не булевой возвратной строкой, а живым чтением буфера стендом. */
-function copyText(el) {
-  const holder = document.createElement("textarea");
-  holder.value = el.value;
-  holder.readOnly = true;
-  holder.style.cssText = "position:fixed;top:0;left:0;opacity:0;";
-  document.body.appendChild(holder);
-  holder.select();
-  holder.setSelectionRange(0, holder.value.length);
-  let ok = false;
-  try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
-  holder.remove();
-  return ok;
-}
 function pick() { document.getElementById("file").click(); }
 function onFile(f) {
   if (!f) return;
@@ -757,7 +735,7 @@ function syncInputs() {
 // они уезжают сами, поэтому метки снимаем, а не пересчитываем.
 const onZoom = x => { S.view.mmPerPx = +x; S.snapMark = []; syncInputs(); draw(); };
 const onMpp = x => { if (Number.isFinite(+x) && +x > 0) { S.view.mmPerPx = +x; S.snapMark = []; syncInputs(); draw(); } };
-const LAYER_BTN = { cut: "tCut", outside: "tOut", labels: "tLab" };
+const LAYER_BTN = { cut: "tCut", labels: "tLab" };
 function tog(k) { S.show[k] = !S.show[k];
   document.getElementById(LAYER_BTN[k]).classList.toggle("on", S.show[k]);
   draw(); }
@@ -851,10 +829,18 @@ function runSelftest() {
      стоят в ОДНОМ месте — единственный рельс примыкает слева, холст забирает
      всю остальную ширину. Прежние проверки «колонки A» сняты вместе с трёхколоночной
      раскладкой (15.11, слово пользователя: все панели слева). */
-  const byText = (sel, want) =>
-    [...document.querySelectorAll(sel)].find(e => e.textContent.trim() === want) || null;
   t("панели инструментов: рельс один и это railL",
     [...document.querySelectorAll("main aside")].map(a => a.id), ["railL"]);
+  /* Порядок блоков рельса (R162): выбор файла встал туда, где раньше был
+     WallFit, сами обои уехали последним — после отчёта самопроверки, а блок
+     «панели» убран как дословный повтор подписей мониторов на холсте. */
+  t("порядок рельса: кадр первым, обои после geometry selftest",
+    [...document.querySelectorAll("#railL h2")].map(h => h.textContent.trim()),
+    ["кадр", "слои", "вывод", "масштаб", "что видно", "экспорт", "geometry selftest", "обои"]);
+  const railSecs = [...document.querySelectorAll("#railL section")];
+  t("выбрать файл — в первом блоке, WallFit — в последнем",
+    [railSecs[0].contains(document.getElementById("pickBtn")),
+     railSecs[railSecs.length - 1].contains(document.getElementById("wfSave"))], [true, true]);
   const wrap0 = document.getElementById("wrap").getBoundingClientRect();
   const rail0 = document.getElementById("railL").getBoundingClientRect();
   /* Узкое окно (<1080 px) переходит на складку: рельс уходит НАД холстом, и
@@ -904,14 +890,15 @@ function runSelftest() {
   t("статус: бюджет — те же числа, что мерялись в README",
     [/0\.68 с/.test(document.getElementById("budget").textContent),
      /305 МиБ/.test(document.getElementById("budget").textContent)], [true, true]);
-  /* Кнопки копирования живут с 6e23dfb, но функции под ними не было ни в одном
-     коммите (`git log -S"function copyText"` — пусто): клик бросал
-     ReferenceError. Меряем живым вызовом, а не грепом: буфер обмена в
-     headless-прогоне недоступен, зато «не бросает» проверяется честно. */
-  t("копирование: copyText определена", typeof copyText, "function");
-  t("копирование: живой вызов возвращает boolean, не бросает",
-    (() => { try { return typeof copyText(document.getElementById("cmd")); }
-      catch (e) { return "throw " + e.message; } })(), "boolean");
+  /* Кнопок копирования и ручной кнопки самопроверки с R162 нет: текст блока
+     выделяется мышью, а сам прогон идёт при загрузке страницы. Меряется живым
+     DOM и точным списком кнопок — он ловит и возвращение ярлыка, и лишнюю
+     кнопку, и то, что выбор файла снова уехал в шапку. */
+  t("кнопки рельса: выбрать файл, два слоя, три прескала и WallFit — и больше ничего",
+    [...document.querySelectorAll("aside button")].map(b => b.textContent.trim()),
+    ["выбрать файл", "обрезать", "подписи", "cover", "contain", "1:1", "WallFit"]);
+  t("выбор файла переехал в рельс: в шапке кликабельных ссылок нет",
+    [...document.querySelectorAll("header .btn, header button")].length, 0);
   /* Прокрутка осталась только внутри рельсов: страница как целая не должна
      вылезать за окно, иначе статус-бар уедет под нижний край. Случай заявляется
      только на взрослом окне — на коротком он был бы вечным. */
@@ -1057,9 +1044,9 @@ function runSelftest() {
   /* ------------------------------------------------------------ ярлыки и текст
      Слова интерфейса меряются живым DOM: греп файла зелёный и тогда, когда
      подпись разъехалась с кодом. «covered» — то же слово, что поле `covered`
-     в `fit --json`, поэтому таблица панелей, подпись на холсте и json
-     говорят одним термином. */
-  const panelsEl = document.getElementById("panels");
+     в `fit --json`; с R162 оно осталось ровно в одном месте — в подписи
+     монитора на холсте, потому что таблица панелей в рельсе повторяла её
+     дословно. */
   /* Источник для рендера — синтетический canvas: самопроверка остаётся
      синхронной и без сети, а `drawImage` принимает canvas как картинку. */
   const srcCanvas = (img, color) => {
@@ -1080,20 +1067,61 @@ function runSelftest() {
     [coverLabel({ covered: true, missing: [] }, ": ", 0),
      coverLabel({ covered: false, missing: [["left", 12.34]] }, ": ", 0)],
     ["covered", "вне кадра: left 12"]);
-  t("панели: таблица печатает covered и больше не печатает «накрыта»",
-    [/covered/.test(panelsEl.textContent), /накрыта/.test(panelsEl.textContent)], [true, false]);
-  renderRead(summary({ mmPerPx: coverMpp(f), xPx: -600, yPx: 0 }, f));
-  t("панели: не накрытая панель названа «вне кадра» с стороной",
-    [/вне кадра/.test(panelsEl.textContent), /left \d/.test(panelsEl.textContent)], [true, true]);
-  t("ярлыки: кнопки экспорта и раздел самопроверки подписаны по-английски",
-    [!!byText("button", "copy commands"), !!byText("button", "copy json"),
-     !!byText("h2", "geometry selftest")], [true, true, true]);
-  t("ярлыки: русских подписей у этих кнопок и раздела не осталось",
-    [...document.querySelectorAll("button,h2")].map(e => e.textContent.trim())
-      .filter(x => /скопировать|самитест/i.test(x)), []);
-  /* Длинные текстовые блоки свёрнуты, но свёрнуты так, чтобы копирование
-     работало: проверка живым кликом по кнопке и чтением буфера — вне страницы
-     (см. стенку check.js), потому что синхронно буфер не прочитать. */
+  t("covered остался на холсте: draw называет им каждую панель",
+    (() => {
+      const calls = [], orig = coverLabel;
+      const elA = S.el, imgA = S.img, viewA = S.view, showA = S.show;
+      coverLabel = (p) => { calls.push(p.name); return orig(p, ": ", 0); };
+      S.el = srcCanvas(f, "#ff00aa"); S.img = f; S.view = at(coverMpp(f));
+      S.show = { cut: true, labels: true };
+      draw();
+      coverLabel = orig;
+      S.el = elA; S.img = imgA; S.view = viewA; S.show = showA;
+      return calls;
+    })(), ["HDMI-0", "DP-2"]);
+  t("covered убран из рельса: таблицы панелей нет и слова в рельсе нет",
+    [/covered/.test(document.getElementById("railL").innerText),
+     !!document.getElementById("panels")], [false, false]);
+  /* Штриховка «стол вне кадра» с R162 не зависит ни от какого флага: кнопка
+     слоя убрана, а полоса остаётся единственным визуальным ответом на rc 8.
+     Меряется пикселями живого холста: в недостающей полосе левее кадра
+     обязаны лежать полупрозрачные красные штрихи (сплошной кадр дал бы
+     альфу 255, пустота — 0). */
+  const hatchSeen = (() => {
+    const elA = S.el, imgA = S.img, viewA = S.view, showA = S.show;
+    S.el = srcCanvas(f, "#ff00aa"); S.img = f;
+    S.view = { mmPerPx: coverMpp(f), xPx: -600, yPx: 0 };
+    S.show = { cut: false, labels: false };
+    draw();
+    const ph = photoRect(S.view), dpr = devicePixelRatio || 1;
+    const x0 = Math.ceil(X(ph.x - 25) * dpr), x1 = Math.floor(X(ph.x - 1) * dpr);
+    const y = Math.round(Y(170) * dpr);
+    const inCanvas = x1 > x0 && y >= 0 && y < cv.height;
+    let stripes = 0;
+    if (inCanvas) {
+      const d = cv.getContext("2d").getImageData(x0, y, x1 - x0, 1).data;
+      for (let i = 0; i < d.length; i += 4)
+        if (d[i] > 200 && d[i + 3] > 0 && d[i + 3] < 200) stripes++;
+    }
+    S.el = elA; S.img = imgA; S.view = viewA; S.show = showA;
+    /* Перерисовка только когда есть чем рисовать: выше по самопроверке блок
+       «отказ» оставил S.img без S.el, и draw() на таком состоянии бросает
+       TypeError в drawImage. Полотно всё равно чистит финальный draw(). */
+    if (S.el) draw();
+    return [inCanvas, stripes > 0];
+  })();
+  if (innerHeight >= 600)
+    t("штриховка вне кадра рисуется без флага: в полосе есть штрихи",
+      hatchSeen, [true, true]);
+  t("ярлыки: блоки экспорта подписаны Prompt и config.json",
+    ["cmd", "json"].map(id => document.getElementById(id).closest("details")
+      .querySelector("summary").textContent.trim()), ["Prompt", "config.json"]);
+  t("ярлыки: русских подписей блоков и кнопок копирования не осталось",
+    [...document.querySelectorAll("button,summary,h2")].map(e => e.textContent.trim())
+      .filter(x => /команда fit|json рецепта|скопировать|самитест|copy/i.test(x)), []);
+  /* Длинные текстовые блоки свёрнуты (слово пользователя от 15.11): от закрытого
+     <details> остаётся один заголовок. Кнопок копирования над ними больше нет —
+     текст берётся выделением из раскрытого поля. */
   t("тексты свёрнуты: команда, json и отчёт живут под закрытыми <details>",
     ["cmd", "json", "st"].map(id => { const box = document.getElementById(id).closest("details");
       return !!box && box.open === false; }), [true, true, true]);
@@ -1175,7 +1203,8 @@ function runSelftest() {
 /* Запуск всегда: pure-математика стоит микросекунды, а строка «N/N PASS» —
    единственный видимый доказательство, что JS не разъехался с CLI. Chrome в
    file:// срезает и query, и хеш, поэтому полагаться на `?selftest=1` нельзя;
-   кнопка в панели остаётся для ручного повтора. */
+   с R162 отдельной кнопки повтора тоже нет — отчёт лежит под своротком и
+   обновляется при каждой загрузке вкладки. */
 loadPaths(); syncInputs(); draw(); runSelftest();
 </script>
 </body>
