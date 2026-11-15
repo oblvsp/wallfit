@@ -11,7 +11,7 @@
 //! `-D warnings` как неиспользованная pub-функция.
 #![allow(dead_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use image::{Rgba, RgbaImage};
 
@@ -75,4 +75,33 @@ pub fn seam_source(tag: &str) -> PathBuf {
     std::fs::remove_file(&p).ok();
     im.save(&p).expect("save");
     p
+}
+
+/// Растр фикстуры, записанный в `/tmp` с чисткой в `Drop`.
+///
+/// `stripe_source` и `seam_source` убирают файл вызовом в теле теста, поэтому
+/// упавший `assert` оставляет в `/tmp` несколько мегабайт. Здесь удаление —
+/// `Drop`, то есть и красный прогон не оставляет мусор. Имя уникально на
+/// процесс и на тест — по той же причине, что и выше.
+pub struct Fixture {
+    path: PathBuf,
+}
+
+impl Fixture {
+    pub fn write(tag: &str, im: &RgbaImage) -> Self {
+        let p = std::env::temp_dir().join(format!("wallfit-fix-{}-{tag}.png", std::process::id()));
+        std::fs::remove_file(&p).ok();
+        im.save(&p).expect("save");
+        Self { path: p }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.path).ok();
+    }
 }

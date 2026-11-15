@@ -1,5 +1,6 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod band;
 pub mod cli;
 pub mod config;
 pub mod desk;
@@ -15,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use image::RgbaImage;
 
+use crate::band::Band;
 use crate::desk::desk_geometry;
 use crate::error::Error;
 use crate::fit::{desk_fit, panel_fits, Anchor, PanelFit};
@@ -56,6 +58,15 @@ pub struct Render {
     pub mm_per_px: Option<f64>,
     /// `--allow-upscale`: потолок физического растяжения источника.
     pub allow_upscale: f64,
+    /// Полоса под иконки на верхней панели (R165): ширина в мм, толщина линии
+    /// в мм и два цвета — `None` значит «посчитать по кадру».
+    ///
+    /// В [`Render::authors_default`] полоса ВЫКЛЮЧЕНА, хотя дефолт флага в CLI —
+    /// 40 мм: тесты кроя и непрерывности сверяют байты растра у верха панелей,
+    /// и включённая полоса залила бы ровно те строки, которые они измеряют.
+    /// Выключенная полоса — единственный способ подать такому тесту прежний
+    /// кадр, поэтому `authors_default` обязан оставаться без неё.
+    pub band: Band,
 }
 
 impl Render {
@@ -77,6 +88,7 @@ impl Render {
             shift_mm: (0.0, 0.0),
             mm_per_px: None,
             allow_upscale: 2.0,
+            band: Band::disabled(),
         }
     }
 }
@@ -112,10 +124,17 @@ pub fn render_with_layout(path: &Path, layout: &Layout, opts: &Render) -> Result
 /// лист `--preview` по ТОМУ ЖЕ одному проходу, который дал записанный кадр
 /// (R75, R84). Второй вызов конвейера ради одного только листа переиграл бы
 /// Lanczos на обеих панелях.
+///
+/// Полоса (R165) ложится ПОСЛЕ `build` и ПОСЛЕ проверки покрытия: отказ rc 8
+/// обязан означать «файла нет», а не «файла нет, но полоса посчитана». Рисует
+/// она и на холст, и на тайл той же панели — лист `--preview` собирается из
+/// тайлов, и расхождение двух картинок одного прогона поймал бы глаз.
 fn render_core(path: &Path, layout: &Layout, opts: &Render) -> Result<Built, Error> {
     let src = load_source(path)?;
     let fits = plan_with_layout((src.width, src.height), layout, opts)?;
-    render::build(&src.data, layout, &fits)
+    let mut built = render::build(&src.data, layout, &fits)?;
+    band::paint(&mut built, &src.data, &opts.band);
+    Ok(built)
 }
 
 /// Аргументы сквозного прогона «файл -> файл».

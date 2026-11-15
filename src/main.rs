@@ -72,6 +72,18 @@ fn fit(f: cli::Fit) -> Result<(), Error> {
         .transpose()?;
     let anchor = cli::anchor_of(focus, f.gravity.as_deref())?;
     cli::check_number("allow-upscale", f.allow_upscale, false)?;
+    // Полосу (R165) разбираем мы, а не clap: см. док флага `band_mm`.
+    let band_mm = cli::parse_band_mm(&f.band_mm)?;
+    let band_fill = f
+        .band_color
+        .as_deref()
+        .map(|text| cli::parse_hex("--band-color", text))
+        .transpose()?;
+    let band_edge = f
+        .band_edge_color
+        .as_deref()
+        .map(|text| cli::parse_hex("--band-edge-color", text))
+        .transpose()?;
     if f.preview.is_some() {
         // Масштаб листа проверяется только когда лист вообще рисуется:
         // `FitArgs.preview_px_per_mm` без `--preview` не читается.
@@ -91,6 +103,12 @@ fn fit(f: cli::Fit) -> Result<(), Error> {
             shift_mm: shift.unwrap_or((0.0, 0.0)),
             mm_per_px: f.mm_per_px,
             allow_upscale: f.allow_upscale,
+            band: wallfit::band::Band {
+                width_mm: band_mm,
+                edge_mm: wallfit::band::DEFAULT_EDGE_MM,
+                fill: band_fill,
+                edge: band_edge,
+            },
         },
     };
     let rep = wallfit::fit_file(&args, &layout)?;

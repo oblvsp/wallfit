@@ -115,6 +115,26 @@ pub struct Fit {
     pub preview_px_per_mm: f64,
     #[arg(long)]
     pub json: bool,
+    /// Ширина полосы под иконки на верхней панели, мм (R165). `0` — полосы нет.
+    ///
+    /// `String`, а не `f64` с `value_parser`: разбор ours, по той же причине,
+    /// что `--focus` и `--shift` (решение 102) — clap переписал бы наш
+    /// `ConfigInvalid` в usage-ошибку, и `--band-mm abc` ушёл бы с rc 2 там,
+    /// где `--bezels HDMI-0=wide` честно отдаёт rc 3. `allow_hyphen_values`:
+    /// отрицательная ширина — рабочий случай отказа, а без флага clap прочёл бы
+    /// `-1` как неизвестный флаг.
+    #[arg(long, allow_hyphen_values = true, default_value = "40")]
+    pub band_mm: String,
+    /// Цвет полосы: `#rrggbb`. Без флага — посчитать по кадру (преобладающий
+    /// цвет 1). Форма одна и строго шесть цифр: редактор пишет команду именно
+    /// так, а поддержка `#abc` была бы вторым способом задать тот же цвет,
+    /// который в дереве не проверяет ни один тест.
+    #[arg(long)]
+    pub band_color: Option<String>,
+    /// Цвет линии между полосой и изображением: `#rrggbb` (преобладающий цвет
+    /// 2, если флаг не задан).
+    #[arg(long)]
+    pub band_edge_color: Option<String>,
 }
 
 /// `HDMI-0=20,DP-2=5`. Пустая строка — пустая карта (рамок нет).
@@ -160,6 +180,57 @@ pub fn parse_pair(flag: &str, text: &str) -> Result<(f64, f64), Error> {
         return Err(bad(flag, text, "numbers must be finite"));
     }
     Ok((a, b))
+}
+
+/// Один цифровый разряд hex. Разбор по байтам ASCII-hex, а не `str::parse`:
+/// сюда приходит произвольный argv, и всё, что не `0-9a-fA-F`, обязано быть
+/// отказом, а не «почти правильным» числом, которое `parse` проглотил бы со
+/// знаком или пробелом.
+fn hex_digit(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// `#rrggbb` — цвет полосы и цвет её линии (R165).
+///
+/// Решётка обязательна и цифр ровно шесть: форма одна, и её пишет редактор в
+/// команде. Ничего из этого не парсится «почти правильно» — `#aabbccd`,
+/// `#aa bb cc`, битый байт и пустая строка одинаково отдают rc 3 с именем
+/// флага в причине.
+pub fn parse_hex(flag: &str, text: &str) -> Result<[u8; 3], Error> {
+    let wrong = || bad(flag, text, "expected #rrggbb");
+    let body = text.strip_prefix('#').ok_or_else(wrong)?;
+    if body.len() != 6 {
+        return Err(wrong());
+    }
+    let mut v = [0u8; 3];
+    for (i, c) in body.bytes().enumerate() {
+        let d = hex_digit(c).ok_or_else(wrong)?;
+        v[i / 2] = v[i / 2] * 16 + d;
+    }
+    Ok(v)
+}
+
+/// `--band-mm`: конечное число миллиметров, НОЛЬ разрешён — он и значит «полосы
+/// нет». Отрицательное и `nan`/`inf` — rc 3: clap из `"abc"` сделал бы rc 2, а
+/// из `inf` — законное число, которое `floor` превращает в мусор.
+pub fn parse_band_mm(text: &str) -> Result<f64, Error> {
+    let flag = "--band-mm";
+    let v = text
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| bad(flag, text, "expected a number of millimetres"))?;
+    if !v.is_finite() {
+        return Err(bad(flag, text, "must be a finite number"));
+    }
+    if v < 0.0 {
+        return Err(bad(flag, text, "must not be negative"));
+    }
+    Ok(v)
 }
 
 /// Ошибка разбора argv. В `path` — ИМЯ ФЛАГА, а не пустота (решение 105):

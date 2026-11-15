@@ -66,6 +66,15 @@
   input[type=number] { width:74px; background:#1e222a; color:var(--fg); border:1px solid var(--line);
            border-radius:4px; padding:4px 6px; font:inherit; }
   #tip { white-space:pre-line; margin:2px 0 10px; min-height:16px; }
+  /* Полоса (R165): образец — единственный способ увидеть цвет до рендера, а
+     hex в поле — ровно то, что уйдёт в CLI. Поле шириной в 7 знаков, чтобы
+     `#0a141e` влезало целиком и не пружинило рельс. */
+  .sw { width:18px; height:18px; flex:0 0 18px; border:1px solid var(--line);
+        border-radius:3px; }
+  input[type=text] { width:78px; background:#1e222a; color:var(--fg);
+        border:1px solid var(--line); border-radius:4px; padding:4px 6px;
+        font:11px/1.4 ui-monospace,monospace; }
+  input.bad { border-color:var(--ext); }
   table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
   /* Колонки фиксированы (R163): авто-расчёт давал метке 204 px на фикстуре и
      143 px на живом кадре с длинным именем, то есть таблица прыгала на глазах.
@@ -136,6 +145,18 @@
     </section>
 
     <section>
+      <h2>полоса</h2>
+      <div class="row"><span class="sw" id="swFill"></span>
+        <input type="text" id="bandFill" spellcheck="false" oninput="onBand('fill', this.value)">
+        <span class="k">цвет 1</span></div>
+      <div class="row"><span class="sw" id="swEdge"></span>
+        <input type="text" id="bandEdge" spellcheck="false" oninput="onBand('edge', this.value)">
+        <span class="k">цвет 2</span></div>
+      <div class="row"><button id="bandAuto" onclick="bandAuto()">auto</button></div>
+      <div id="bandNote" class="note"></div>
+    </section>
+
+    <section>
       <table id="read"></table>
     </section>
 
@@ -202,6 +223,11 @@ const S = {
   fi: 0,                     // текущая из них
   outDir: null,              // handle папки сохранения: память текущей сессии
   lastSave: "",              // чем закончился последний нажатый WallFit
+  /* Полоса (R165): `band` — то, что набрал человек (пусто = «считать с кадра»),
+     `colors` — пара преобладающих цветов последнего кадра. Цвета считаются по
+     ВСЕМУ кадру, поэтому тяга и зум их не меняют. */
+  band: { fill: "", edge: "" },
+  colors: null,              // {fill, edge, distinct} | null
 };
 
 /* ------------------------------------------------------- чистая геометрия
@@ -299,6 +325,177 @@ const oneMpp     = () => 1 / worstPxPerMm(S.layout);
 const upscale    = v => v.mmPerPx * worstPxPerMm(S.layout);
 const stampSize  = (v, d = desk()) => [Math.ceil(d.width_mm / v.mmPerPx), Math.ceil(d.height_mm / v.mmPerPx)];
 
+/* ------------------------------------------------------------------ полоса
+   Второй слой поверх кадра (R165): полоса под иконки верхней панели и линия
+   между ней и фото. Физическая ширина задаётся в МИЛЛИМЕТРАХ, значит пикселей
+   в ней ровно столько, сколько в них влезает на конкретной панели:
+   `floor(mm * panel_px / panel_mm)`. На DP-2 это 128 px, на HDMI-0 — 150 px
+   при одном и том же «40 мм», и это не масштаб кадра: тяга и зум полосу не
+   трогают. Формула и оба числа — дословно как в Rust (`band::thickness_px`).
+
+   Цвета считаются по всему исходному кадру и по фиксированной сетке отсчётов,
+   поэтому страница и `wallfit fit` видят одни и те же пиксели:
+   k = ceil(w*h / 65536), корзина 4 бита на канал, первая — самая населённая
+   (при ничье — младшая корзина), вторая — самая населённая среди корзин, чей
+   ЦЕНТР дальше MIN_DISTANCE по евклиду от центра первой. Показывается
+   средний цвет корзины (среднее её отсчётов), а не её центр: иначе swatch был
+   бы грубым по построению.
+
+   Что мерялось живым кадром (15.11, четыре файла: два 8-битных PNG и два JPEG
+   из /usr/share/backgrounds): hex страницы и пиксель полосы в файле
+   `wallfit fit` сошлись дословно во всех четырёх. Расхождение нашлось только
+   на 16-битном PNG: браузер и PIL читают его одинаково (числа отсчётов и суммы
+   каналов совпали целыми), а Rust получает синий на 1/255 выше — #27374b
+   против #27374c; виновата редукция битности в его декодере, внутрь декодера
+   мы не заглядывали. Раз команда редактора печатает РАЗРЕШЁННЫЕ hex'ы, файл
+   всё равно совпадает с тем, что показано на экране, — это проверено той же
+   командой с `--band-color "#27374b"`. */
+const BAND_MM = 40, BAND_EDGE_MM = 2;
+const SAMPLE_TARGET = 65536, MIN_DISTANCE = 96;
+const HEX_RE = /^#([0-9a-fA-F]{6})$/;
+
+/* Пикселей в `mm` миллиметров на панели высотой `panelPx` пикселей и
+   `panelMm` миллиметров. Вырожденный вход (0 мм, пустая панель, NaN) даёт 0 —
+   «полосы нет», а не деление на ноль. Долька миллиметра не схлопывается в
+   ноль: линия шириной в ноль пикселей была бы молча пропавшим цветом 2. */
+function thicknessPx(mm, panelPx, panelMm) {
+  if (!Number.isFinite(mm) || mm <= 0 || !Number.isFinite(panelMm) || panelMm <= 0 ||
+      !Number.isFinite(panelPx) || panelPx <= 0) return 0;
+  return Math.max(1, Math.floor(mm * panelPx / panelMm));
+}
+
+function bandTarget(plan) {
+  let w = -1;
+  for (let i = 0; i < plan.length; i++) {
+    if (w < 0 || plan[i].mm[2] > plan[w].mm[2]) w = i;
+  }
+  return w;
+}
+
+/* Геометрия полосы в пикселях ХОЛСТА (не кадра): панель, её габарит и две
+   толщины. Общее место для превью на экране и для PNG кнопки WallFit, чтобы
+   одно не расходилось с другим. */
+function bandGeom(plan) {
+  const i = bandTarget(plan);
+  if (i < 0) return null;
+  const p = plan[i];
+  const bandH = thicknessPx(BAND_MM, p.canvas.h, p.mm[3]);
+  if (!bandH) return null;
+  return { i, name: p.name, x: p.canvas.x, y: p.canvas.y, w: p.canvas.w,
+           bandH, edgeH: thicknessPx(BAND_EDGE_MM, p.canvas.h, p.mm[3]) };
+}
+
+const normHex = t => { const m = HEX_RE.exec(String(t || "").trim());
+  return m ? "#" + m[1].toLowerCase() : null; };
+
+/* Разрешённая пара цветов: правка человека важнее расчёта, а нечитаемое поле —
+   не правка, то есть та же ветка «auto». Превью и команда берут ОДНО и то же
+   значение, поэтому экран никогда не обещает цвета, которого в файле нет. */
+function bandColors() {
+  const a = S.colors || {}, f = normHex(S.band.fill), e = normHex(S.band.edge);
+  return { fill: f || a.fill || null, edge: e || a.edge || null,
+           typed: { fill: !!f, edge: !!e },
+           bad: { fill: S.band.fill !== "" && !f, edge: S.band.edge !== "" && !e },
+           distinct: !!a.distinct, has: !!a.fill };
+}
+
+function newBins() {
+  return { n: new Float64Array(4096), r: new Float64Array(4096),
+           g: new Float64Array(4096), b: new Float64Array(4096) };
+}
+const binOf = (d, o) => ((d[o] >> 4) << 8) | ((d[o + 1] >> 4) << 4) | (d[o + 2] >> 4);
+const binCenter = b => [((b >> 8) & 15) * 16 + 8, ((b >> 4) & 15) * 16 + 8, (b & 15) * 16 + 8];
+function far(a, c) {
+  const d = [a[0] - c[0], a[1] - c[1], a[2] - c[2]];
+  return Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) > MIN_DISTANCE;
+}
+function bestBin(B, allow) {
+  let w = -1;
+  for (let b = 0; b < 4096; b++) {
+    if (B.n[b] === 0 || !allow(b) || (w >= 0 && !(B.n[b] > B.n[w]))) continue;
+    w = b;
+  }
+  return w;
+}
+function hexOf(B, b) {
+  const ch = k => Math.floor(B[k][b] / B.n[b]).toString(16).padStart(2, "0");
+  return "#" + ch("r") + ch("g") + ch("b");
+}
+function finishBins(B) {
+  const first = bestBin(B, () => true);
+  if (first < 0) return null;
+  const second = bestBin(B, b => far(binCenter(b), binCenter(first)));
+  return { fill: hexOf(B, first), edge: hexOf(B, second < 0 ? first : second),
+           distinct: second >= 0 };
+}
+
+/* Отсчёты полосы строк: берётся каждый `k`-й пиксель плоского
+   row-major-обхода ВСЕГО кадра, то есть ровно те же индексы, что и у Rust.
+   `base` — начало строки в кадре (по нему считается сетка), `data` — буфер
+   только этой полосы, поэтому в него идут по `row`, а не по `y0 + row`:
+   сложение двух смещений читало бы за конец буфера, и с third-полосы в
+   корзину 0 попадал NaN (поймано живым кадром 2560x1440, см. проверку
+   «живой кадр полосами»). */
+function accumulate(B, data, w, rows, y0, k) {
+  for (let row = 0; row < rows; row++) {
+    const base = (y0 + row) * w;
+    let x = (k - (base % k)) % k;
+    for (; x < w; x += k) {
+      const p = (row * w + x) * 4, b = binOf(data, p);
+      B.n[b]++; B.r[b] += data[p]; B.g[b] += data[p + 1]; B.b[b] += data[p + 2];
+    }
+  }
+}
+
+function dominantColors(data, w, h) {
+  const total = w * h;
+  if (!(total > 0) || !data) return null;
+  const B = newBins();
+  accumulate(B, data, w, h, 0, Math.max(1, Math.ceil(total / SAMPLE_TARGET)));
+  return finishBins(B);
+}
+
+/* Цвета живого кадра: рисуем его в нативном размере (не в том, что видно после
+   кроя) и читаем полосами по 32 строки — целиком кадр в one ImageData на
+   60-мегапиксельном снимке стоил бы сотню мегабайт. */
+function frameColors(el, w, h) {
+  const total = w * h;
+  if (!el || !(total > 0)) return null;
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const q = c.getContext("2d", { willReadFrequently: true });
+  q.drawImage(el, 0, 0);
+  const B = newBins(), k = Math.max(1, Math.ceil(total / SAMPLE_TARGET)), STRIP = 32;
+  for (let y = 0; y < h; y += STRIP) {
+    const rows = Math.min(STRIP, h - y);
+    accumulate(B, q.getImageData(0, y, w, rows).data, w, rows, y, k);
+  }
+  c.width = c.height = 0;
+  return finishBins(B);
+}
+
+function onBand(which, text) { S.band[which] = text; draw(); }
+function bandAuto() { S.band = { fill: "", edge: "" }; draw(); }
+
+function renderBand(sum) {
+  const c = bandColors(), g = sum && bandGeom(sum.plan);
+  for (const [id, sw, val, raw, bad] of [
+    ["bandFill", "swFill", c.fill, S.band.fill, c.bad.fill],
+    ["bandEdge", "swEdge", c.edge, S.band.edge, c.bad.edge]]) {
+    const el = document.getElementById(id);
+    el.value = raw || val || "";
+    el.classList.toggle("bad", bad);
+    document.getElementById(sw).style.background = val || "transparent";
+  }
+  const note = [];
+  if (g) note.push(`${BAND_MM} мм = ${g.bandH} px · линия ${BAND_EDGE_MM} мм = ${g.edgeH} px · ${g.name}`);
+  if (!c.has) note.push("кадр не загружен — цвета посчитаются сами");
+  else if (!c.distinct) note.push("второго цвета кадр не даёт — поля равны");
+  if (c.bad.fill || c.bad.edge) note.push("нечитаемое поле проигнорировано, взят посчитанный цвет");
+  if (sum && rcOf(sum)) note.push("при rc 8 файла нет, поэтому и полосы нет");
+  document.getElementById("bandNote").textContent = note.join(" · ");
+}
+
 /* --------------------------------------------------------------- сводка */
 function summary(v, img) {
   const plan = panelPlan(v, img), d = desk();
@@ -378,7 +575,10 @@ function draw() {
     g.fillText("перетащите изображение на эту страницу", 24, 40);
     /* Пустое состояние тоже должно назвать статус: без этого здесь оставался
        текст последнего кадра, и редактор обещал файл, которого нет. */
-    renderStatus(null); return; }
+    renderStatus(null);
+    /* Полоса без кадра: иначе в блоке остался бы hex последнего файла, и
+       редактор обещал бы цвет, которого посчитать не с чего. */
+    renderBand(null); return; }
 
   const v = S.view, img = S.img, sum = summary(v, img);
   /* Всё ниже в АБСОЛЮТНЫХ миллиметрах: `mm_rect` из probe --json уже несёт
@@ -415,6 +615,22 @@ function draw() {
     g.globalAlpha = .55;
     g.drawImage(mask("#000000", [{ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }], mmR), 0, 0, W, H);
     g.globalAlpha = 1;
+  }
+  /* Полоса (R165): тот же слой, что рисует CLI, и при том же условии — при
+     rc 8 файла нет, поэтому и полосы на экране нет. Толщина считается в
+     пикселях панели и обратно переводится плотностью ЭТОЙ панели: иначе
+     превью обещало бы те доли миллиметра, которые `floor` в толщине
+     отбрасывает. */
+  if (!rcOf(sum)) {
+    const bg = bandGeom(sum.plan), bc = bandColors();
+    if (bg && bc.fill && bc.edge) {
+      const p = sum.plan[bg.i], pxPerMm = p.canvas.h / p.mm[3];
+      const bh = bg.bandH / pxPerMm, eh = bg.edgeH / pxPerMm;
+      g.fillStyle = bc.fill;
+      g.fillRect(X(p.mm[0]), Y(p.mm[1]), p.mm[2] * k, bh * k);
+      g.fillStyle = bc.edge;
+      g.fillRect(X(p.mm[0]), Y(p.mm[1] + bh), p.mm[2] * k, eh * k);
+    }
   }
   // Метки прилипания: линия ровно по краю монитора, к которому встал кадр.
   for (const m of S.snapMark) {
@@ -529,6 +745,7 @@ function renderRead(sum) {
     tdV.title = tdV.textContent;
     tr.append(tdK, tdV); tb.append(tr);
   }
+  renderBand(sum);
   renderExport(sum);
 }
 
@@ -611,6 +828,17 @@ function syncFiles() {
   document.getElementById("nextBtn").disabled = !can;
 }
 
+/* Три флага полосы в напечатанной команде: ширина всегда физическая (40 мм),
+   а hex'ы — РАЗРЕШЁННЫЕ, то есть посчитанные с кадра, если человек ничего не
+   вводил. Нечитаемое поле в команду не попадает: без флага CLI посчитает этот
+   цвет сам, что и означает «auto». Кавычки двойные — значение прошло
+   `normHex`, другой символ в него не попадёт. */
+function bandArgs() {
+  const bc = bandColors();
+  return ` --band-mm ${BAND_MM}` + (bc.fill ? ` --band-color "${bc.fill}"` : "") +
+         (bc.edge ? ` --band-edge-color "${bc.edge}"` : "");
+}
+
 function renderExport(sum) {
   const v = S.view, img = S.img, p = splitPx(v, img);
   const { sw, sh, c } = p;
@@ -644,7 +872,7 @@ function renderExport(sum) {
       `#    этого же кадра с суффиксом _WallFit: сырое и готовое не путаются.`,
       `wallfit fit -i ${pathArg(img.rel || img.name)} -o ${pathArg(wallName(img.name))}` +
       ` --mm-per-px ${mpp}` +
-      ` --focus 0,0 --shift ${shift}`);
+      ` --focus 0,0 --shift ${shift}${bandArgs()}`);
   }
   document.getElementById("cmd").value = lines.join("\n");
   document.getElementById("json").value = JSON.stringify({
@@ -655,6 +883,9 @@ function renderExport(sum) {
     outside_share: +sum.outsideShare.toFixed(4), cropped_share: +sum.cutShare.toFixed(4),
     stamp_px: [sw, sh], crop_px: [c.w, c.h, c.x, c.y],
     covered: uncovered.length === 0,
+    band: (() => { const bc = bandColors(), bg = bandGeom(sum.plan);
+      return { mm: BAND_MM, edge_mm: BAND_EDGE_MM, fill: bc.fill, edge: bc.edge,
+               panel: bg ? bg.name : null }; })(),
     panels: sum.plan.map(q => ({ name: q.name, covered: q.covered, src: q.src, missing: q.missing })),
   }, null, 1);
   document.getElementById("tip").textContent = srcNotes(img).join("\n");
@@ -685,11 +916,20 @@ function wallpaperCanvas(v, img, el) {
   const q = c.getContext("2d");
   q.fillStyle = "#000"; q.fillRect(0, 0, c.width, c.height);
   q.imageSmoothingQuality = "high";
-  for (const p of panelPlan(v, img)) {
+  const plan = panelPlan(v, img);
+  for (const p of plan) {
     const r = cropRect(p.src, img);
     // Вырожденное окно остаётся чёрным тайлом, как `panel_patch` на пустом крое.
     if (r.w < 1 || r.h < 1) continue;
     q.drawImage(el, r.x, r.y, r.w, r.h, p.canvas.x, p.canvas.y, p.canvas.w, p.canvas.h);
+  }
+  /* Полоса ложится ПОСЛЕ панелей теми же целыми пикселями, что и `band::paint`:
+     заливка + линия, только на своей панели. Кнопка вызывается лишь при rc 0
+     (она выключена на отказе), поэтому отдельной проверки покрытия здесь нет. */
+  const bg = bandGeom(plan), bc = bandColors();
+  if (bg && bc.fill && bc.edge) {
+    q.fillStyle = bc.fill; q.fillRect(bg.x, bg.y, bg.w, bg.bandH);
+    q.fillStyle = bc.edge; q.fillRect(bg.x, bg.y + bg.bandH, bg.w, bg.edgeH);
   }
   return c;
 }
@@ -789,11 +1029,15 @@ function loadFile(f) {
   S.el.onload = () => {
     S.img = { w: S.el.naturalWidth, h: S.el.naturalHeight, name: f.name, rel: relOf(f) };
     S.lastSave = "";
+    /* Пара цветов считается по всему кадру и один раз на загрузку: тяга и
+       зум окно меняют, а преобладающие цвета — нет. */
+    S.colors = frameColors(S.el, S.img.w, S.img.h);
     preset("cover");
   };
   // Кривый или не-картинкой названный файл: кадр сбрасывается, а не остаётся
   // прежним под новой подписью списка.
-  S.el.onerror = () => { URL.revokeObjectURL(S.url); S.url = ""; S.img = null; draw(); };
+  S.el.onerror = () => { URL.revokeObjectURL(S.url); S.url = ""; S.img = null;
+    S.colors = null; draw(); };
   S.el.src = S.url;
 }
 function onPick(input) { const list = pickImages(input.files); input.value = ""; setFiles(list); }
@@ -939,9 +1183,9 @@ function runSelftest() {
      «панели» убран как дословный повтор подписей мониторов на холсте, с R163 из
      заголовков выпало и «что видно» (этот блок теперь таблица), а с R164 выпал и
      «вывод»: поля путей больше нет, имя обоев выводится из имени кадра. */
-  t("порядок рельса: шесть заголовков, «вывод» среди них нет",
+  t("порядок рельса: семь заголовков, «вывод» среди них нет",
     [...document.querySelectorAll("#railL h2")].map(h => h.textContent.trim()),
-    ["кадр", "слои", "масштаб", "экспорт", "geometry selftest", "обои"]);
+    ["кадр", "слои", "масштаб", "полоса", "экспорт", "geometry selftest", "обои"]);
   const railSecs = [...document.querySelectorAll("#railL section")];
   t("Source, Prev и Next — в первом блоке, WallFit — в последнем",
     [railSecs[0].contains(document.getElementById("pickBtn")),
@@ -953,11 +1197,17 @@ function runSelftest() {
      в рельсе не остаётся ни одного, а состояние больше ничего о путях не знает.
      Меряется и живым DOM, и сигнаатурой JS: мёртвый `setPath`, вызывающий
      localStorage, пережил бы греп разметки и упал бы на первой загрузке. */
-  t("панели «вывод» нет: текстовых полей, состояния и писателей не осталось",
-    [document.querySelectorAll("#railL input[type=text]").length,
+  t("панели «вывод» нет: полей пути, состояния и писателей не осталось",
+    [["out", "srcDir"].filter(id => document.getElementById(id)).length,
      ["out", "srcDir"].filter(k => k in S).length,
      [typeof setPath, typeof loadPaths, typeof LS_KEYS].join(",")],
     [0, 0, "undefined,undefined,undefined"]);
+  /* Единственные текстовые поля рельса с R165 — два hex полосы. Проверяется
+     именно список id: счётчик `input[type=text]` не различал бы поле пути и
+     поле цвета и молча пережил бы возвращение панели «вывод». */
+  t("в рельсе ровно два текстовых поля — цвета 1 и 2 полосы",
+    [...document.querySelectorAll("#railL input[type=text]")].map(i => i.id),
+    ["bandFill", "bandEdge"]);
   /* Подсказка над командой осталась, но переехала в тот блок, о котором и
      говорит: в «экспорт», и обязательно вне <details> — закрытый свороток её бы
      спрятал, а смысл подсказки в том, чтобы её видели до копирования. */
@@ -1158,9 +1408,9 @@ function runSelftest() {
      выделяется мышью, а сам прогон идёт при загрузке страницы. Меряется живым
      DOM и точным списком кнопок — он ловит и возвращение ярлыка, и лишнюю
      кнопку, и то, что выбор файла снова уехал в шапку. */
-  t("кнопки рельса: три источника кадра, два слоя, три прескала и WallFit — и больше ничего",
+  t("кнопки рельса: три источника кадра, два слоя, три прескала, auto полосы и WallFit",
     [...document.querySelectorAll("aside button")].map(b => b.textContent.trim()),
-    ["Source", "Prev", "Next", "обрезать", "подписи", "cover", "contain", "1:1", "WallFit"]);
+    ["Source", "Prev", "Next", "обрезать", "подписи", "cover", "contain", "1:1", "auto", "WallFit"]);
   t("выбор файла переехал в рельс: в шапке кликабельных ссылок нет",
     [...document.querySelectorAll("header .btn, header button")].length, 0);
   /* Прокрутка осталась только внутри рельсов: страница как целая не должна
@@ -1329,9 +1579,14 @@ function runSelftest() {
   t("рецепт: флагов дорисовки не осталось",
     ["--threshold-mm", "--scrim", "--seed", "--threads", "--icon-zone", "--fill"].filter(f => cmd.includes(f)), []);
   t("рецепт: ровно одна команда fit", (cmd.match(/^wallfit fit/gm) || []).length, 1);
-  t("рецепт: длиннее масштаба и окна ничего не уходит",
+  /* Список флагов исчерпывающий: на этом шаге самопроверки кадра-растра нет,
+     поэтому цветов считать не с чего и в команде остаются масштаб, окно и
+     ширина полосы. Прежние шаги достройки поля («--fill-method», «--scrim»)
+     сюда вернуться не могут — проверка поймает их по лишнему элементу, а
+     полные шесть флагов мерятся в проверке полей полосы ниже. */
+  t("рецепт: длиннее масштаба, окна и ширины полосы ничего не уходит",
     cmd.split("\n").find(l => l.startsWith("wallfit fit")).split(/\s+/).filter(w => w.startsWith("--")),
-    ["--mm-per-px", "--focus", "--shift"]);
+    ["--mm-per-px", "--focus", "--shift", "--band-mm"]);
   /* Стол вне кадра — это отказ rc 8, а не полоса, которую «достроит» CLI.
      Левый край стола при xPx = -600 лежит на 139.5 мм раньше кадра, поэтому
      HDMI-0 не накрыт, а DP-2 накрыт: флаг `covered` обязан быть поточным,
@@ -1519,6 +1774,244 @@ function runSelftest() {
       renderStatus(summary(S.view, S.img));
       return [dir, dialog, dl].map(x => FLAGS.map(re => re.test(x))); })(),
     [[true, true, false, false], [true, false, true, false], [true, false, false, true]]);
+  /* ------------------------------------------------------------ полоса (R165)
+     Rust и браузер обязаны есть дословно одни числа: та же сетка отсчётов
+     `k = ceil(w*h / 65536)`, те же 4 бита на канал, та же ничья («младшая
+     корзина»), то же расстояние 96 между ЦЕНТРАМИ корзин, среднее корзины
+     вместо её центра и округление толщины ВНИЗ. Фикстуры ниже — побуквенные
+     копии тестов `tests/band.rs`, поэтому расхождение двух реализаций видно
+     как другое число, а не как «похожий цвет». */
+  const pxData = (w, h, at2) => { const d = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const c = at2(x, y), o = (y * w + x) * 4;
+      d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = 255; }
+    return d; };
+  t("полоса: толщина считается по панели, вниз, и ноль на вырожденном входе",
+    typeof thicknessPx === "function" ? [thicknessPx(40, 1080, 336), thicknessPx(2, 1080, 336),
+      thicknessPx(40, 1280, 340), thicknessPx(2, 1280, 340), thicknessPx(0, 1080, 336),
+      thicknessPx(-5, 1080, 336), thicknessPx(0.1, 1080, 336), thicknessPx(40, 0, 336),
+      thicknessPx(40, 1080, 0), thicknessPx(NaN, 1080, 336)] : "нет thicknessPx",
+    [128, 6, 150, 7, 0, 0, 1, 0, 0, 0]);
+  t("цвета: первый — самая населённая корзина, второй — самая населённая из дальних",
+    typeof dominantColors === "function"
+      ? dominantColors(pxData(100, 100, (x, y) => (y * 100 + x >= 6000 && y * 100 + x < 9000)
+          ? [200, 10, 10] : [10, 20, 30]), 100, 100)
+      : "нет dominantColors",
+    { fill: "#0a141e", edge: "#c80a0a", distinct: true });
+  /* Кадр выше одной полосы чтения (32 строки): `frameColors` ходит по кадру
+     полосами и обязан получить дословно те же hex'ы, что и однопроходный
+     `dominantColors` на тех же пикселях. Без этой проверки расхождение
+     «чистая функция vs живой кадр» в самопроверке не видно вовсе: все её
+     прочие фикстуры читаются одной полосой. */
+  t("цвета: живой кадр полосами = тот же ответ, что однопроходный расчёт",
+    typeof frameColors === "function"
+      ? (() => { const at2 = (x, y) => ((y * 200 + x) % 7 === 0 ? [200, 10, 10] : [10, 20, 30]);
+          const c = document.createElement("canvas");
+          c.width = 200; c.height = 512;
+          const q = c.getContext("2d");
+          for (let y = 0; y < 512; y++) for (let x = 0; x < 200; x++) {
+            const v = at2(x, y); q.fillStyle = `rgb(${v[0]},${v[1]},${v[2]})`;
+            q.fillRect(x, y, 1, 1); }
+          return [frameColors(c, 200, 512),
+                  dominantColors(pxData(200, 512, at2), 200, 512)]; })()
+      : "нет frameColors",
+    (() => { const at2 = (x, y) => ((y * 200 + x) % 7 === 0 ? [200, 10, 10] : [10, 20, 30]);
+      const one = dominantColors(pxData(200, 512, at2), 200, 512);
+      return [one, one]; })());
+  t("цвета: ничью решает младшая корзина",
+    typeof dominantColors === "function"
+      ? dominantColors(pxData(200, 100, x => (x >= 100 ? [240, 240, 240] : [16, 16, 16])), 200, 100)
+      : "нет dominantColors",
+    { fill: "#101010", edge: "#f0f0f0", distinct: true });
+  t("цвета: плоский кадр не даёт второго цвета, пустой — null",
+    typeof dominantColors === "function"
+      ? [dominantColors(pxData(64, 64, () => [120, 120, 120]), 64, 64),
+         dominantColors(new Uint8ClampedArray(0), 0, 0)]
+      : "нет dominantColors",
+    [{ fill: "#787878", edge: "#787878", distinct: false }, null]);
+  t("цвета: считается только сетка отсчётов, а не все пиксели",
+    typeof dominantColors === "function"
+      ? (() => { let red = 20000, blue = 20000;
+          return dominantColors(pxData(512, 512, (x, y) => { const i = y * 512 + x;
+            if (i % 4 === 0) return red-- > 0 ? [250, 10, 10] : [10, 10, 10];
+            return blue-- > 0 ? [10, 10, 250] : [10, 10, 10]; }), 512, 512); })()
+      : "нет dominantColors",
+    { fill: "#0a0a0a", edge: "#fa0a0a", distinct: true });
+  /* Сетка обязана быть ГЛОБАЛЬНОЙ, а не «каждый k-й в строке»: кадр 301x301
+     при k = 2 даёт чётные x в чётных строках и нечётные в нечётных. Красный
+     стоит на индексах глобальной сетки, которых нет в строковой, синий —
+     наоборот, база там, где оба набора сходятся. Кто идёт по строковой сетке:
+     синий 22 651 против красного 22 500 и берёт его вторым цветом; кто по
+     глобальной: синего нет вовсе, второй цвет — красный. Тот же fixture ловит
+     и «k = 1» (все пиксели): там синий снова перевешивает. */
+  t("цвета: сетка отсчётов глобальная, а не «каждый k-й в своей строке»",
+    typeof dominantColors === "function"
+      ? (() => { const w = 301, S1 = (x, y) => (y * w + x) % 2 === 0, S2 = x => x % 2 === 0;
+          return dominantColors(pxData(w, w, (x, y) =>
+            S1(x, y) && !S2(x) ? [200, 10, 10] : S2(x) && !S1(x, y) ? [10, 10, 200]
+              : [10, 20, 30]), w, w); })()
+      : "нет dominantColors",
+    { fill: "#0a141e", edge: "#c80a0a", distinct: true });
+  t("цвета: показывается среднее корзины, а не её центр",
+    typeof dominantColors === "function"
+      ? dominantColors(pxData(100, 100, (x, y) => { const i = y * 100 + x;
+          return i >= 9000 ? [202, 13, 14] : i >= 5000 ? [201, 11, 12] : [10, 20, 30]; }), 100, 100)
+      : "нет dominantColors",
+    { fill: "#0a141e", edge: "#c90b0c", distinct: true });
+  /* Дробная часть среднего больше половины: (201,11,12) x2 и (202,13,14) x1
+     дают 201.33, 11.67, 12.67. Округление к ближнему вернуло бы #c90c0d,
+     отсечение вниз — #c90b0c, и это ровно то, что делает Rust (`u64 / u64`). */
+  t("цвета: среднее корзины отсекается вниз, а не округляется",
+    typeof dominantColors === "function"
+      ? dominantColors(pxData(3, 100, (x, y) => y * 3 + x === 0 ? [202, 13, 14]
+          : y * 3 + x <= 2 ? [201, 11, 12] : [10, 20, 30]), 3, 100)
+      : "нет dominantColors",
+    { fill: "#0a141e", edge: "#c90b0c", distinct: true });
+  t("полоса: цель — самая широкая по мм панель, при ничье первая, без панелей — none",
+    typeof bandTarget === "function"
+      ? [panelPlan(at(coverMpp(f)), f).length, panels()[bandTarget(panelPlan(at(coverMpp(f)), f))].name,
+         bandTarget([{ mm: [0, 0, 500, 200] }, { mm: [500, 0, 300, 200] }]),
+         bandTarget([{ mm: [0, 0, 500, 200] }, { mm: [500, 0, 500, 200] }]),
+         bandTarget([])]
+      : "нет bandTarget",
+    [2, "DP-2", 0, 0, -1]);
+  t("полоса: на живом столе это 128 px заливки плюс 6 px линии сверху DP-2",
+    typeof bandGeom === "function"
+      ? (() => { const g = bandGeom(panelPlan(at(coverMpp(f)), f));
+          return [g.name, g.x, g.y, g.w, g.bandH, g.edgeH]; })()
+      : "нет bandGeom",
+    ["DP-2", 1024, 200, 1920, 128, 6]);
+  /* Кадр с резкой границей пополам, две позиции xPx по разные стороны */
+  t("WallFit: полоса сверху широкой панели, HDMI-0 и строка под линией не тронуты",
+    (() => { const bA = S.band, cA = S.colors;
+      S.band = { fill: "", edge: "#040506" };
+      S.colors = { fill: "#010203", edge: "#040506", distinct: true };
+      const c = wallpaperCanvas(at(coverMpp(f)), f, srcCanvas(f, "#ff00aa"));
+      /* Верх DP-2 в канвасе — y 200: заливка занимает строки 200..328 (128
+         штук), линия — 328..334 (6). Строка 334 обязана быть кадром: она
+         ловит полосу на строку-другую длиннее, чем обещает `floor`. */
+      const r = [pxOf(c, 2000, 300).slice(0, 3), pxOf(c, 2000, 330).slice(0, 3),
+                 pxOf(c, 2000, 334).slice(0, 3), pxOf(c, 500, 250).slice(0, 3),
+                 pxOf(c, 1023, 250).slice(0, 3)];
+      S.band = bA; S.colors = cA; return r; })(),
+    [[1, 2, 3], [4, 5, 6], [255, 0, 170], [255, 0, 170], [255, 0, 170]]);
+  /* Правило «полоса не шире своей панели» на живом столе невыразимо: у DP-2
+     правый край совпадает с правым краем канваса (1024 + 1920 = 2944), ровно
+     как в фикстуре Rust. Здесь широкая панель стоит СЛЕВА и кончается на
+     1200 px из 2000, поэтому разлив видно по чужой панели. Проба берётся и
+     строкой заливки (y 40), и строкой линии (y 82): это разные строки, и
+     мутант «разлить только линию по всему канвасу» ловится именно y 82. */
+  t("WallFit: узкая правая панель не замазывается полосой широкой левой",
+    (() => { const lay0 = S.layout, bA = S.band, cA = S.colors, imgA = S.img, viewA = S.view;
+      /* Раскладка подменяется полем состояния, а не `useLayout`: тот зовёт
+         draw(), а на этом шаге самопроверки S.img уже задан, S.el — ещё нет, и
+         drawImage бросается (тот же класс дефекта, что поймала R162). */
+      S.layout = { canvas: { w: 2000, h: 400 },
+        desk: { left_mm: 0, top_mm: 0, width_mm: 800, height_mm: 200,
+          panels: [{ name: "LEFT", mm_rect: [0, 0, 500, 200], canvas: { x: 0, y: 0, w: 1200, h: 400 } },
+                   { name: "RIGHT", mm_rect: [500, 0, 300, 200], canvas: { x: 1200, y: 0, w: 800, h: 400 } }] },
+        monitors: [{ name: "LEFT", x: 0, y: 0, w: 1200, h: 400, mm: [500, 200], bezel_mm: 0,
+                     px_per_mm: [2.4, 2] },
+                   { name: "RIGHT", x: 1200, y: 0, w: 800, h: 400, mm: [300, 200], bezel_mm: 0,
+                     px_per_mm: [2.6667, 2] }] };
+      const g = { w: 2400, h: 600, name: "s" };
+      const v = { mmPerPx: coverMpp(g),
+                  xPx: (g.w - 800 / coverMpp(g)) / 2, yPx: (g.h - 200 / coverMpp(g)) / 2 };
+      S.band = { fill: "#010203", edge: "#040506" }; S.colors = null;
+      const c = wallpaperCanvas(v, g, srcCanvas(g, "#ff00aa"));
+      const r = [pxOf(c, 600, 40).slice(0, 3), pxOf(c, 600, 82).slice(0, 3),
+                 pxOf(c, 600, 90).slice(0, 3), pxOf(c, 1500, 40).slice(0, 3),
+                 pxOf(c, 1500, 82).slice(0, 3),
+                 typeof bandGeom === "function" ? bandGeom(panelPlan(v, g)).bandH : "нет bandGeom"];
+      S.layout = lay0; S.band = bA; S.colors = cA; S.img = imgA; S.view = viewA;
+      return r; })(),
+    [[1, 2, 3], [4, 5, 6], [255, 0, 170], [255, 0, 170], [255, 0, 170], 80]);
+  /* Превью на холсте обязано молчать там, где молчит CLI: при rc 8 файла нет,
+     поэтому и полосы на экране нет — иначе редактор обещал бы то, что команда
+     не пишет. */
+  const bandSeen = (dx, cfg) => {
+    const elA = S.el, imgA = S.img, viewA = S.view, showA = S.show, bA = S.band, cA = S.colors;
+    S.el = srcCanvas(f, "#ff00aa"); S.img = f;
+    S.view = { mmPerPx: coverMpp(f), xPx: dx, yPx: 0 };
+    S.show = { cut: false, labels: false };
+    S.band = cfg; S.colors = { fill: "#010203", edge: "#040506", distinct: true };
+    draw();
+    const d = cv.getContext("2d").getImageData(0, 0, cv.width, cv.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4)
+      if (d[i] === 1 && d[i + 1] === 2 && d[i + 2] === 3) n++;
+    S.el = elA; S.img = imgA; S.view = viewA; S.show = showA; S.band = bA; S.colors = cA;
+    if (S.el) draw();
+    return n;
+  };
+  t("превью: при rc 0 полоса видна, при rc 8 её нет — файл в этом случае не пишется",
+    bandSeen(0, { fill: "", edge: "" }) > 0, true);
+  t("превью: на отказе rc 8 полоса не рисуется", bandSeen(-600, { fill: "", edge: "" }), 0);
+  /* Поля и образцы: панель показывает РАЗРЕШЁННЫЕ цвета, а правка человека
+     важнее расчёта. Нечитаемое значение в команду не попадает — CLI посчитает
+     сам, и это ровно то, что значит «auto». */
+  t("полоса: поля показывают цвета, правка читается, auto возвращает расчёт",
+    typeof onBand !== "function" || typeof bandAuto !== "function" ? "нет onBand/bandAuto"
+    : (() => { const bA = S.band, cA = S.colors, imgA = S.img, viewA = S.view, elA = S.el;
+      const inp = id => document.getElementById(id);
+      S.el = srcCanvas(f, "#ff00aa"); S.img = f; S.view = at(coverMpp(f));
+      S.colors = { fill: "#0a141e", edge: "#c80a0a", distinct: true };
+      S.band = { fill: "", edge: "" };
+      renderRead(summary(S.view, S.img));
+      const autoFill = inp("bandFill").value, autoEdge = inp("bandEdge").value;
+      onBand("fill", "#AB12CD");
+      const typed = inp("bandFill").value;
+      const sw = getComputedStyle(inp("swFill")).backgroundColor;
+      const cmd = fitLine(document.getElementById("cmd").value);
+      bandAuto();
+      const back = inp("bandFill").value;
+      onBand("edge", "не hex");
+      const badCls = inp("bandEdge").className, cmdBad = fitLine(document.getElementById("cmd").value);
+      const swBad = getComputedStyle(inp("swEdge")).backgroundColor;
+      bandAuto();
+      S.el = elA; S.img = imgA; S.view = viewA; S.band = bA; S.colors = cA;
+      renderRead(summary(S.view, S.img));
+      return [autoFill, autoEdge, typed, sw, /--band-color "#ab12cd"/.test(cmd), back,
+              /bad/.test(badCls), /--band-color "#0a141e"/.test(cmdBad),
+              /--band-edge-color/.test(cmdBad), swBad,
+              cmd.split(/\s+/).filter(w => w.startsWith("--"))]; })(),
+    ["#0a141e", "#c80a0a", "#AB12CD", "rgb(171, 18, 205)", true, "#0a141e",
+     true, true, true, "rgb(200, 10, 10)",
+     ["--mm-per-px", "--focus", "--shift", "--band-mm", "--band-color", "--band-edge-color"]]);
+  /* Подпись блока обязана называть пиксели, а не только миллиметры: пользователь
+     сверяет полосу с тем, что реально лёгло в файл, и отсутствие второго цвета
+     — это факт, который надо сказать словами, а не спрятать за одинаковыми
+     образцами. */
+  t("полоса: подпись называет толщину в пикселях и отсутствие второго цвета",
+    (() => { const bA = S.band, cA = S.colors, imgA = S.img, viewA = S.view, elA = S.el;
+      const note = () => { const e = document.getElementById("bandNote");
+        return e ? e.textContent : "нет #bandNote"; };
+      S.el = srcCanvas(f, "#ff00aa"); S.img = f; S.view = at(coverMpp(f));
+      S.band = { fill: "", edge: "" };
+      S.colors = { fill: "#0a141e", edge: "#c80a0a", distinct: true };
+      renderRead(summary(S.view, S.img)); const pair = note();
+      S.colors = { fill: "#787878", edge: "#787878", distinct: false };
+      renderRead(summary(S.view, S.img)); const flatNote = note();
+      S.el = elA; S.img = imgA; S.view = viewA; S.band = bA; S.colors = cA;
+      return [/40 мм = 128 px/.test(pair), /2 мм = 6 px/.test(pair), /DP-2/.test(pair),
+              /второго цвета/.test(flatNote), /DP-2/.test(flatNote)]; })(),
+    [true, true, true, true, true]);
+  /* Нечитаемое поле ИГНОРИРИРУЕТСЯ: в команде остаётся посчитанный с кадра
+     цвет, а не то, что набрал человек, и поле подкрашивается красной рамкой.
+     Прежняя редакция этой проверки ждала обратного («флага нет»), но
+     разрываться на два разных смысла пустого и битого поля незачем: файл
+     обязан совпасть с превью, а превью рисует посчитанный цвет. */
+  t("полоса: json рецепта несёт разрешённые цвета и ширину",
+    (() => { const bA = S.band, cA = S.colors, imgA = S.img, viewA = S.view, elA = S.el;
+      S.el = srcCanvas(f, "#ff00aa"); S.img = { w: f.w, h: f.h, name: "IMG_2.png" };
+      S.view = at(coverMpp(f)); S.band = { fill: "", edge: "" };
+      S.colors = { fill: "#0a141e", edge: "#c80a0a", distinct: true };
+      renderRead(summary(S.view, S.img));
+      const b = JSON.parse(document.getElementById("json").value).band;
+      S.el = elA; S.img = imgA; S.view = viewA; S.band = bA; S.colors = cA;
+      renderRead(summary(S.view, S.img));
+      return b; })(),
+    { mm: 40, edge_mm: 2, fill: "#0a141e", edge: "#c80a0a", panel: "DP-2" });
   const wfBtn = document.getElementById("wfSave");
   t("WallFit: кнопка названа WallFit и стоит в левом рельсе",
     [wfBtn && wfBtn.textContent.trim(), !!wfBtn && !!wfBtn.closest("#railL")], ["WallFit", true]);
@@ -1534,6 +2027,15 @@ function runSelftest() {
   t("самопроверка: без кадра статус не обещает файл",
     [rcEl.textContent, rcEl.className, szEl.textContent], [RC_EMPTY, "", ""]);
   t("WallFit: без кадра кнопка выключена", wfBtn.disabled, true);
+  /* Тот же класс дефекта, что лечил `renderStatus(null)` в R160: проверки
+     подменяют цвета кадра, а без кадра блок обязан показать не их, а «считать
+     нечего». Снимок пустого состояния 15.11 ловил ровно это: в полях после
+     самопроверки оставалась фикстура `#0a141e`. */
+  t("полоса: после самопроверки без кадра поля пусты, подписывает это словами",
+    [document.getElementById("bandFill").value, document.getElementById("bandEdge").value,
+     /кадр не загружен/.test(document.getElementById("bandNote").textContent),
+     document.getElementById("swFill").style.background],
+    ["", "", true, "transparent"]);
   document.getElementById("st").textContent = out.join("\n") + `\n${pass}/${pass + fail} PASS`;
   /* Отчёт свёрнут, поэтому число проверок живёт в его заголовке. */
   document.getElementById("stSum").textContent = `${pass}/${pass + fail} PASS` +
