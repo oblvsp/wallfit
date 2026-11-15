@@ -17,8 +17,8 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{seam_source, stripe_source};
-use image::RgbaImage;
+use common::{seam_source, stripe_source, Fixture};
+use image::{Rgba, RgbaImage};
 use wallfit::{plan, render_one, Render};
 
 fn dark_columns(img: &RgbaImage, x0: u32, x1: u32, y: u32) -> u32 {
@@ -137,6 +137,61 @@ fn a_crop_at_an_explicit_scale_splits_the_object_at_the_dead_gap() {
         "по краям шва видно {hdmi_mm} + {dp2_mm} мм, а не 25 мм"
     );
     std::fs::remove_file(&path).ok();
+}
+
+/// Три панели — три плотности, и третий монитор обязан подчиниться тому же
+/// правилу, что и первые два (R166).
+///
+/// Явный масштаб 0.2 мм/px и `--focus 0,0`: окно кадрирования = 6406x1774 px
+/// источника, 1 px источника = 0.2 мм стола, поэтому чёрная колонка шириной
+/// 500 px — это ровно 100 мм стола. Колонки поставлены так, чтобы каждая
+/// целиком легла в свою панель: 300..800 — HDMI-0 (0..270 мм), 2400..2900 —
+/// DP-2 (315..913 мм), 4900..5400 — LG (925..1301.32 мм).
+///
+/// Числа сняты прогоном этой же фикстуры: 379 px = 99.9316 мм, 321 px =
+/// 99.9781 мм, 340 px = 99.96 мм. Само равенство числа пикселей между
+/// панелями и есть контроль: наивная склейка дала бы 379 на всех трёх, то
+/// есть 100.2 / 118.4 / 111.5 мм — разброс 18 мм против 0.0465 мм здесь.
+#[test]
+fn same_100mm_object_measures_379_321_and_340_px_on_the_three_panels() {
+    let mut im = RgbaImage::from_pixel(6500, 1800, Rgba([255, 255, 255, 255]));
+    for x0 in [300u32, 2400, 4900] {
+        for x in x0..x0 + 500 {
+            for y in 0..1800u32 {
+                im.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+            }
+        }
+    }
+    let src = Fixture::write("mm3", &im);
+    let layout = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/three-monitors-l1933s.json");
+    let opts = Render {
+        monitors: layout,
+        mm_per_px: Some(0.2),
+        ..Render::authors_default()
+    };
+    let out = render_one(src.path(), &opts).expect("стол накрывается кадром 6500x1800");
+    assert_eq!((out.width(), out.height()), (4224, 1280), "канвас = bbox трёх панелей");
+
+    let hdmi = dark_columns(&out, 0, 1024, 640);
+    let dp2 = dark_columns(&out, 1024, 2944, 640);
+    let lg = dark_columns(&out, 2944, 4224, 640);
+    assert!((378..=381).contains(&hdmi), "HDMI-0 обязан показать 100 мм как 379 px, вышло {hdmi}");
+    assert!((320..=323).contains(&dp2), "DP-2 обязан показать 100 мм как 321 px, вышло {dp2}");
+    assert!((339..=342).contains(&lg), "LG обязан показать 100 мм как 340 px, вышло {lg}");
+    assert!(hdmi != dp2 && dp2 != lg, "три плотности не могли дать одинаковое число пикселей");
+
+    // Обратный пересчёт на свою плотность: физический размер одного и того же
+    // объекта на трёх панелях обязан сходиться с расхождением не больше
+    // половины миллиметра.
+    let mm = |px: u32, panel: (f64, f64)| px as f64 * panel.0 / panel.1;
+    let (a, b, c) = (
+        mm(hdmi, (270.0, 1024.0)),
+        mm(dp2, (598.0, 1920.0)),
+        mm(lg, (376.32, 1280.0)),
+    );
+    let spread = a.max(b).max(c) - a.min(b).min(c);
+    assert!(spread < 0.5, "100 мм на трёх панелях: {a}, {b}, {c} мм, разброс {spread} мм");
 }
 
 /// Отказ вместо полосы. Три сдвига, которые до 15.11 давали три разных

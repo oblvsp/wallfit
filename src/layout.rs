@@ -484,6 +484,28 @@ mod tests {
         assert!(layout_from_lines("xrandr: Failed to get size of gamma for output default", &BTreeMap::new()).is_none());
     }
 
+    /// Автообнаружение третьего монитора (R166): `xrandr --listmonitors`
+    /// перечисляет ВСЁ подключённое, поэтому движку неоткуда знать про
+    /// «два экрана» — но канвас обязан вырасти по bbox, а не по первому или
+    /// последнему монитору.
+    ///
+    /// Числа — живой формат вывода для стола автора плюс LG Flatron L1933S
+    /// справа от DP-2 и на 203 px ниже его верха. Миллиметры здесь целые
+    /// (`376x301`), потому что EDID отдаёт целые: паспортные 376.32x301.06 в
+    /// `--monitors` и целые из xrandr — это два разных входа, и оба живые.
+    #[test]
+    fn layout_from_lines_grows_the_canvas_to_three_monitors_on_the_right() {
+        let out = " 0: +*HDMI-0 1024/340x1280/270+0+0        HDMI-0\n\
+                   1: +DP-2 1920/598x1080/336+1024+200   DP-2\n\
+                   2: +DP-0 1280/376x1024/301+2944+203   DP-0";
+        let l = layout_from_lines(out, &BTreeMap::new()).expect("три монитора");
+        assert_eq!((l.width, l.height), (4224, 1280), "канвас = bbox трёх панелей");
+        assert_eq!(l.monitors.len(), 3);
+        let lg = &l.monitors[2];
+        assert_eq!((lg.name.as_str(), lg.x, lg.y, lg.w, lg.h), ("DP-0", 2944, 203, 1280, 1024));
+        assert_eq!((lg.mm_w, lg.mm_h), (376.0, 301.0));
+    }
+
     #[test]
     fn bezels_land_on_monitors_by_name_with_star_fallback() {
         let mut b = BTreeMap::new();

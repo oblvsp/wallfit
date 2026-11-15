@@ -300,6 +300,56 @@ fn explicit_colors_replace_the_dominant_pair() {
     assert_eq!(out.get_pixel(2000, 330).0, [250, 250, 250, 255]);
 }
 
+/// Третья панель обязана менять только список кандидатов: самая широкая по мм
+/// остаётся DP-2 (598 мм против 376.32 у LG и 270 у HDMI-0).
+///
+/// Числа сняты прогоном этой же фикстуры: канвас 4224x1280, верх DP-2 — y 200,
+/// полоса 40 мм при 3.2107 px/мм = 128 px, линия 2 мм = 6 px. Мутант «полоса по
+/// последней панели» дал бы на LG 136 px и правый край 4224, а «полоса по
+/// канвасу» залил бы верхнюю строку LG — обе ловятся побайтовой сверкой с
+/// прогоном без полосы.
+#[test]
+fn band_target_stays_the_widest_panel_when_a_third_one_is_added() {
+    let layout = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/three-monitors-l1933s.json");
+    let src = common::Fixture::write("band3", &img(2600, 800, [30, 40, 50]));
+    let render = |band: Band| {
+        render_one(
+            src.path(),
+            &Render { monitors: layout.clone(), band, ..Render::authors_default() },
+        )
+        .expect("кадр 2600x800 накрывает стол 1281.3x355 мм")
+    };
+    let on = render(Band { fill: Some([1, 2, 3]), edge: Some([4, 5, 6]), ..Band::auto() });
+    let off = render(Band::disabled());
+    assert_eq!((on.width(), on.height()), (4224, 1280), "канвас = bbox трёх панелей");
+
+    for y in 200..328 {
+        for x in 1024..2944 {
+            assert_eq!(on.get_pixel(x, y).0, [1, 2, 3, 255], "заливка съехала ({x},{y})");
+        }
+    }
+    for y in 328..334 {
+        for x in 1024..2944 {
+            assert_eq!(on.get_pixel(x, y).0, [4, 5, 6, 255], "линия цвета 2 съехала ({x},{y})");
+        }
+    }
+    for y in 0..1280 {
+        for x in 0..4224 {
+            if (200..334).contains(&y) && (1024..2944).contains(&x) {
+                continue;
+            }
+            assert_eq!(on.get_pixel(x, y), off.get_pixel(x, y),
+                "полоса тронула пиксель ({x},{y}) вне своей панели");
+        }
+    }
+    // Отрицательный контроль по верхней строке LG: без неё «не тронута» была
+    // бы сверкой двух одинаковых чисел, если бы цвет полосы случайно совпал с
+    // содержимым кадра.
+    assert_ne!(off.get_pixel(3000, 210).0, [1, 2, 3, 255]);
+    assert_ne!(off.get_pixel(3000, 210).0, [4, 5, 6, 255]);
+}
+
 #[test]
 fn zero_band_mm_changes_nothing() {
     let fix = common::Fixture::write("bandzero", &wide_source());

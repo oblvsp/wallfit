@@ -352,6 +352,78 @@ fn bezels_flag_overrides_the_monitor_field_on_the_monitors_path() {
 
 // ------------------------------------------------------------------ rc 4, геометрия
 
+/// Белый вход 4465x1700 = ровно в 2.5 раза больше `white` по обеим осям.
+/// Размер не на глаз: на столе из трёх панелей (1281.3x355.0 мм) вход
+/// `white` даёт отказ двери апскейла «need 2.72x», а тесты двери холста
+/// обязаны доходить до неё, а не спотыкаться о размер кадра. С 2.5-кратным
+/// запасом апскейл выходит 1.09x — под потолком 2.00, но не впритык.
+fn white_wide(s: &Sandbox, name: &str) -> PathBuf {
+    let p = s.path(name);
+    RgbaImage::from_pixel(4465, 1700, Rgba([255, 255, 255, 255])).save(&p).expect("save");
+    p
+}
+
+/// Раскладка стола с добавленным справа LG Flatron L1933S: 1280x1024 в
+/// (2944, 203), рамка 7 мм. `y = 203` — не круглое число, а ближайшее целое,
+/// дающее 50 мм ниже DP-2 (плотность эталона 1280/340 px/mm).
+fn three_monitors(s: &Sandbox, width: u32) -> PathBuf {
+    let text = std::fs::read_to_string(fixture("three-monitors-l1933s.json")).expect("читается");
+    let from = "\"width\": 4224";
+    assert!(text.contains(from), "фикстура изменилась, тест надо переписать");
+    let file = s.path(&format!("three-{width}.json"));
+    std::fs::write(&file, text.replace(from, &format!("\"width\": {width}"))).expect("save");
+    file
+}
+
+/// Панель вылезает за заявленный холст — это отказ, а не молчаливый обрез.
+/// До двери `--monitors` с `width: 3000` писал PNG 3000x1280, в котором из
+/// третьего монитора оставалось 56 пикселей из 1280, и rc был 0.
+#[test]
+fn monitors_file_clipping_a_panel_exits_4_and_writes_no_file() {
+    let s = Sandbox::new("clip-4");
+    let src = white_wide(&s, "src.png");
+    let layout = three_monitors(&s, 3000);
+    let out = s.path("out.png");
+    let o = run(&s)
+        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&out)])
+        .assert()
+        .code(4);
+    assert!(!out.exists(), "при rc 4 обрезанного файла быть не должно");
+    assert!(stderr(&o).contains("4224"), "в отказе обязан быть нужный холст: {}", stderr(&o));
+}
+
+/// Позитивный контроль к двери выше: та же раскладка с честным холстом
+/// обязана отдавать картинку размером с объединение панелей.
+#[test]
+fn three_monitor_layout_renders_the_whole_union() {
+    let s = Sandbox::new("three-ok");
+    let src = white_wide(&s, "src.png");
+    let layout = three_monitors(&s, 4224);
+    let out = s.path("out.png");
+    run(&s)
+        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&out)])
+        .assert()
+        .code(0);
+    assert_eq!(dims(&out), (4224, 1280));
+}
+
+/// Стол стал шире на 388 мм, и прежний вход перестаёт его покрыть: тот же
+/// `white` (1786x680, под стол 893 мм) на трёх панелях обязан отказываться
+/// дверью апскейла с числом 2.72, а не тихо растягивать кадр.
+#[test]
+fn three_monitor_desk_refuses_the_two_monitor_source_by_upscale() {
+    let s = Sandbox::new("three-ups");
+    let src = white(&s, "src.png");
+    let layout = three_monitors(&s, 4224);
+    let out = s.path("out.png");
+    let o = run(&s)
+        .args(["fit", "-i", a(&src), "--monitors", a(&layout), "--out", a(&out)])
+        .assert()
+        .code(8);
+    assert!(stderr(&o).contains("2.72"), "число апскейла обязано быть в отказе: {}", stderr(&o));
+    assert!(!out.exists(), "при rc 8 файла быть не должно");
+}
+
 // ------------------------------------------------------------------ rc 5, декод
 
 /// Битый растр — это `ImageDecode` (rc 5), а не «нет файла» (rc 6): коды

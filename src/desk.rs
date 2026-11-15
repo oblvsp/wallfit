@@ -63,6 +63,33 @@ pub fn px_per_mm(p: &DeskPanel) -> Option<(f64, f64)> {
     ))
 }
 
+/// Габарит холста обязан вмещать каждую панель. `renderer::canvas` берёт
+/// размер прямо из `layout.width`/`layout.height`, а не из прямоугольников
+/// панелей, поэтому вылезшая панель раньше просто не дорисовывалась: прогон с
+/// `width: 3000` при панелях до 4224 px писал PNG, в котором от третьего
+/// монитора оставалось 56 колонок из 1280, и rc был 0.
+///
+/// Арифметика — через `u64` (спека §4 про `checked_*`): `u32 + u32` на
+/// смещении из `--monitors` завернулся бы именно там, где отказ нужнее всего,
+/// а в `u64` переполнение недостижимо, и сравнение с холстом остаётся честным.
+fn canvas_too_small(
+    names: &[String],
+    layout: &Layout,
+    need_w: u64,
+    need_h: u64,
+) -> Error {
+    Error::GeometryUnavailable {
+        reason: format!(
+            "canvas {}x{} cannot hold the panels placed on it: {} reach \
+             {need_w}x{need_h} px; raise `width`/`height` in --monitors to at \
+             least that, or let xrandr report the screen",
+            layout.width,
+            layout.height,
+            names.join(", ")
+        ),
+    }
+}
+
 /// Монитор на время расчёта: он же плюс его место в мм, которое по вертикали
 /// ещё не известно — `top_mm` проставляется вторым проходом, как `raw` у
 /// апстрима.
@@ -171,6 +198,26 @@ pub fn desk_geometry(layout: &Layout) -> Result<Desk, Error> {
                 h: p.m.h,
             },
         });
+    }
+
+    // Заявленный холст обязан покрывать каждую панель: ниже этот же габарит
+    // уходит в `renderer::canvas`, и панель за его краем исчезает молча.
+    let mut need_w = 0u64;
+    let mut need_h = 0u64;
+    for p in &panels {
+        need_w = need_w.max(u64::from(p.dst.x) + u64::from(p.dst.w));
+        need_h = need_h.max(u64::from(p.dst.y) + u64::from(p.dst.h));
+    }
+    let outside: Vec<String> = panels
+        .iter()
+        .filter(|p| {
+            u64::from(p.dst.x) + u64::from(p.dst.w) > u64::from(layout.width)
+                || u64::from(p.dst.y) + u64::from(p.dst.h) > u64::from(layout.height)
+        })
+        .map(|p| p.name.clone())
+        .collect();
+    if !outside.is_empty() {
+        return Err(canvas_too_small(&outside, layout, need_w, need_h));
     }
 
     let left = panels.iter().map(|p| p.left_mm).fold(f64::INFINITY, f64::min);
@@ -429,6 +476,114 @@ mod tests {
         let e = desk_geometry(&l).expect_err("пустить пустую раскладку нельзя");
         assert_eq!(e.rc(), 4);
         assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
+    }
+
+    /// Раскладка стола из трёх панелей, у которой холст меньше, чем панель.
+    /// Числа — живой стол с добавленным справа LG Flatron L1933S.
+    fn three_panel_layout(width: u32, height: u32) -> Layout {
+        Layout {
+            width,
+            height,
+            monitors: vec![
+                mon("HDMI-0", 0, 0, 1024, 1280, (270.0, 340.0), 20.0),
+                mon("DP-2", 1024, 200, 1920, 1080, (598.0, 336.0), 5.0),
+                mon("DP-0", 2944, 203, 1280, 1024, (376.32, 301.06), 7.0),
+            ],
+            bezels: BTreeMap::new(),
+        }
+    }
+
+    /// Стол автора плюс LG Flatron L1933S справа: 1280x1024, рамка 7 мм,
+    /// верхний край на 50 мм ниже верха DP-2. Числа взяты из файла-рецепта,
+    /// который человек правит руками, — если он разъедется с тем, что
+    /// считает движок, тест обязан покраснеть здесь, а не в README.
+    #[test]
+    fn three_monitor_desk_fixture_is_1281_by_355_mm_with_12_mm_gap() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/three-monitors-l1933s.json");
+        let l = crate::config::read_monitors(&path).expect("фикстура читается");
+        let d = desk_geometry(&l).expect("desk");
+        assert_eq!(d.panels.len(), 3);
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(near(d.width_mm, 1281.32), "ширина стола {}", d.width_mm);
+        assert!(near(d.height_mm, 354.981_875), "высота стола {}", d.height_mm);
+        let (a, b, c) = (&d.panels[0], &d.panels[1], &d.panels[2]);
+        assert_eq!((a.left_mm, b.left_mm, c.left_mm), (20.0, 315.0, 925.0));
+        // зазор DP-2..LG = правая рамка DP-2 плюс левая рамка LG: 5 + 7
+        assert!(near(b.left_mm - (a.left_mm + a.width_mm), 25.0));
+        assert!(near(c.left_mm - (b.left_mm + b.width_mm), 12.0));
+        // 50 мм ниже DP-2 целым числом пикселей не выражаются: `y = 203` при
+        // плотности эталона 1280/340 px/mm даёт 49.92 мм. Это свойство
+        // пересчёта, а не баг рецепта, и оно заперто числом.
+        assert!(near(c.top_mm, 53.921_875), "верх LG {}", c.top_mm);
+        assert!(near(c.top_mm - b.top_mm, 49.921_875), "смещение LG вниз");
+        assert!(c.top_mm - b.top_mm < 50.0, "203 px — нижняя целая граница");
+        assert!(near(c.width_mm, 376.32) && near(c.height_mm, 301.06));
+        assert_eq!(c.dst, RectPx { x: 2944, y: 203, w: 1280, h: 1024 });
+    }
+
+    #[test]
+    fn panel_wider_than_declared_canvas_is_geometry_unavailable_not_silent_clip() {
+        let e = desk_geometry(&three_panel_layout(3000, 1280))
+            .expect_err("панель за правым краем холста — отказ, а не обрез");
+        assert_eq!(e.rc(), 4);
+        assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
+        let msg = e.to_string();
+        assert!(msg.contains("DP-0"), "в отказе обязан быть виноватый: {msg}");
+        assert!(
+            !msg.contains("HDMI-0") && !msg.contains("DP-2"),
+            "отказ обязан называть только вылезшую панель: {msg}"
+        );
+        // Человек, правящий файл, обязан увидеть, до чего именно надо
+        // расставить `width`: 2944 + 1280, а не «что-то не так».
+        assert!(msg.contains("4224"), "в отказе обязан быть минимальный холст: {msg}");
+    }
+
+    #[test]
+    fn panel_lower_than_declared_canvas_is_geometry_unavailable_not_silent_clip() {
+        // Классическая ошибка ручной раскладки: панель передвинули, а `height`
+        // забыли поднять. y 260 + 1024 = 1284 при заявленных 1280 — HDMI-0 и
+        // DP-2 в холст влезают, поэтому виноват обязан быть ровно один.
+        let mut l = three_panel_layout(4224, 1280);
+        l.monitors[2].y = 260;
+        let e = desk_geometry(&l).expect_err("панель за нижним краем холста — отказ, а не обрез");
+        assert_eq!(e.rc(), 4);
+        let msg = e.to_string();
+        assert!(msg.contains("DP-0"), "в отказе обязан быть виноватый: {msg}");
+        assert!(msg.contains("1284"), "в отказе обязан быть минимальный холст: {msg}");
+    }
+
+    #[test]
+    fn canvas_exactly_covering_the_panels_is_accepted() {
+        // Позитивный контроль к обоим отказам выше: дверь не должна
+        // срабатывать на впритык, иначе живой `xrandr` (холст == экран ==
+        // объединение панелей) стал бы rc 4.
+        let d = desk_geometry(&three_panel_layout(4224, 1280)).expect("впритык влезает");
+        assert_eq!(d.panels.len(), 3);
+    }
+
+    #[test]
+    fn canvas_reach_beyond_u32_is_a_refusal_not_an_overflow() {
+        // Дверь складывает `x + w` в u64. Оба числа читаются из `--monitors`
+        // как есть: `x` — i32, `w` — u32, и их сумма перелезает через u32 при
+        // x = 2_147_483_647 и w = 2_147_483_649. В u32-арифметике это паника
+        // «attempt to add with overflow» в отладочном профиле и молча
+        // НЕВЕРНОЕ число в релизном сообщении, а продукт на пользовательском
+        // вводе не паникует (спека §4 про `checked_*`). Числа синтетические:
+        // панель в 2,1 млрд px физически не существует, но ровно так же
+        // синтетичен и отрицательный `x` выше — правка файла руками.
+        let mut l = three_panel_layout(4224, 1280);
+        l.monitors[2].x = 2_147_483_647;
+        l.monitors[2].w = 2_147_483_649;
+        let e = desk_geometry(&l).expect_err("сумма за u32 обязана быть отказом");
+        assert_eq!(e.rc(), 4);
+        assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
+        let msg = e.to_string();
+        assert!(msg.contains("DP-0"), "виноватый обязан быть назван: {msg}");
+        assert!(
+            msg.contains("4294967296"),
+            "минимальный холст обязан быть честным числом, а не заворотом: {msg}"
+        );
     }
 
     #[test]

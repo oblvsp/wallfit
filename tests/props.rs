@@ -363,6 +363,13 @@ proptest! {
             m.x += dx;
             m.y += dy;
         }
+        // Канвас едет вместе с панелями: bounding box смещается ровно на
+        // (dx, dy). Без этого «сдвинутая раскладка» была бы экраном, на
+        // котором панель висит за правым краем, и дверь холста (R166)
+        // отвергла бы её rc 4 — сравнение двух отказов вместо свойства.
+        let shift = |v: u32, d: i32| -> u32 { (i64::from(v) + i64::from(d)).max(1) as u32 };
+        moved.width = shift(layout.width, dx);
+        moved.height = shift(layout.height, dy);
         let a = desk_of(&layout);
         let b = desk_of(&moved);
         prop_assert_eq!(
