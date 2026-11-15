@@ -13,20 +13,38 @@
            gap:14px; align-items:baseline; flex-wrap:wrap; }
   header b { font-size:15px; }
   header code { color:var(--dim); }
-  /* Высота main — остаток окна, а не `100vh - 45px`: шапка переносится на две
-     строки на узком окне, и магическая константа уходила в прокрутку. */
-  main { flex:1 1 auto; min-height:0; display:grid; grid-template-rows:minmax(180px,1fr) minmax(0,46vh);
-         gap:0; }
-  #wrap { overflow:hidden; position:relative; border-bottom:1px solid var(--line); }
+  /* Компоновка A (выбрана 15.11): холст — средняя и самая широкая колонка,
+     настройки — два боковых рельса. Высота main — остаток окна, а не
+     `100vh - 45px`: шапка переносится на две строки на узком окне, и
+     магическая константа уходила в прокрутку.
+     Строка задана явно: неявная auto-строка грида считается по содержимому, а
+     canvas с CSS height:100% даёт в этот расчёт собственный атрибутный размер
+     (draw() ставит его по клиентской высоте). На живом кадре ряд вырастал до
+     895+58 px и уезжал за окно на 29 px — самопроверка «живой кадр не
+     растягивает страницу». Проверено: этого ряда достаточно, дублировать
+     тот же запрет через min-height у #stage/#wrap не требуется. */
+  main { flex:1 1 auto; min-height:0; display:grid; grid-template-rows:minmax(0,1fr);
+         grid-template-columns:268px minmax(0,1fr) 300px; gap:0; }
+  #stage { min-width:0; display:grid; grid-template-rows:minmax(180px,1fr) auto; }
+  #wrap { overflow:hidden; position:relative; }
   canvas { display:block; width:100%; height:100%; cursor:grab; }
   canvas.drag { cursor:grabbing; }
-  /* Панель настроек — под холстом и в несколько колонок: вертикальный список
-     на всю ширину окна читался бы хуже, чем прежняя правая колонка. */
-  aside { overflow:auto; max-height:46vh; padding:10px 14px 24px; display:grid;
-          grid-template-columns:repeat(auto-fit,minmax(258px,1fr)); gap:0 22px;
-          align-items:start; }
+  /* Рельсы скроллятся сами, а не растягивают страницу: иначе статус-бар
+     уезжал бы за нижний край окна. */
+  aside { overflow:auto; min-width:0; padding:10px 12px 20px; }
+  #railL { border-right:1px solid var(--line); }
+  #railR { border-left:1px solid var(--line); }
+  @media (max-width:1080px) {
+    /* Складка: левый рельс, холст, правый рельс — тремя тянущимися полосами,
+       холст берёт двойную долю. `auto` в полосе рельса съедал свободное
+       пространство, и 1fr доставался не холсту: на 980x900 кадр сжимался до
+       150 px (самопроверка «складка <1080 px»). */
+    main { grid-template-columns:minmax(0,1fr);
+           grid-template-rows:minmax(0,1fr) minmax(0,2fr) minmax(0,1fr); }
+    #railL { border-right:0; }
+    #railR { border-left:0; border-top:1px solid var(--line); }
+  }
   aside section { min-width:0; }
-  aside section.wide { grid-column:1/-1; }
   h2 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim);
        margin:16px 0 6px; }
   h2:first-child { margin-top:0; }
@@ -52,6 +70,14 @@
   #drop { position:absolute; inset:0; display:none; place-items:center; background:#000a;
           color:#fff; font-size:18px; }
   #st { white-space:pre; font:11px/1.5 ui-monospace,monospace; color:var(--dim); }
+  /* Статус-бар: код возврата — то, ради чего страница вообще печатает команду,
+     поэтому он всегда виден, а не прячется под холстом. Бюджет здесь — числа
+     из README, перемеренные 15.11 на release-бинаре; редактор их не считает. */
+  #status { display:flex; gap:12px; align-items:baseline; flex-wrap:wrap; padding:6px 12px;
+            border-top:1px solid var(--line); background:#11141a;
+            font:11px/1.5 ui-monospace,monospace; }
+  #status .k { color:var(--dim); }
+  #budget { margin-left:auto; color:var(--dim); }
 </style>
 </head>
 <body>
@@ -62,25 +88,7 @@
   <code id="src">источник раскладки: встроенный дамп живого стола</code>
 </header>
 <main>
-  <div id="wrap"><canvas id="cv"></canvas><div id="drop">отпустите — картинку</div></div>
-  <aside>
-    <section>
-      <h2>масштаб</h2>
-      <div class="row">
-        <button id="pCover" onclick="preset('cover')">cover</button>
-        <button id="pContain" onclick="preset('contain')">contain</button>
-        <button id="pOne" onclick="preset('one')">1:1</button>
-        <input type="range" id="zoom" min="0.05" max="2" step="0.0005" oninput="onZoom(this.value)">
-      </div>
-      <div class="row"><span class="k">мм на пиксель источника</span>
-        <input type="number" id="mpp" step="0.0001" oninput="onMpp(this.value)"></div>
-    </section>
-
-    <section>
-      <h2>что видно</h2>
-      <table id="read"></table>
-    </section>
-
+  <aside id="railL">
     <section>
       <h2>панели</h2>
       <table id="panels"></table>
@@ -96,7 +104,7 @@
     </section>
 
     <section>
-      <h2>экспорт</h2>
+      <h2>вывод</h2>
       <div class="row"><span class="k">куда</span>
         <input type="text" id="out" spellcheck="false" placeholder="~/Изображения/wallfit/wallpaper.png"
           oninput="setPath('out', this.value)"></div>
@@ -104,13 +112,41 @@
         <input type="text" id="srcDir" spellcheck="false" placeholder="~/Изображения"
           oninput="setPath('srcDir', this.value)"></div>
       <div id="tip"></div>
+    </section>
+  </aside>
+  <div id="stage">
+    <div id="wrap"><canvas id="cv"></canvas><div id="drop">отпустите — картинку</div></div>
+    <div id="status"><span id="rc">rc — кадр не загружен</span>
+      <span class="k" id="dsize"></span>
+      <span id="budget">замер CLI: 0.68 с · ~305 МиБ (release, 15.11.2026)</span></div>
+  </div>
+  <aside id="railR">
+    <section>
+      <h2>масштаб</h2>
+      <div class="row">
+        <button id="pCover" onclick="preset('cover')">cover</button>
+        <button id="pContain" onclick="preset('contain')">contain</button>
+        <button id="pOne" onclick="preset('one')">1:1</button>
+      </div>
+      <div class="row"><input type="range" id="zoom" min="0.05" max="2" step="0.0005" oninput="onZoom(this.value)"></div>
+      <div class="row"><span class="k">мм на пиксель источника</span>
+        <input type="number" id="mpp" step="0.0001" oninput="onMpp(this.value)"></div>
+    </section>
+
+    <section>
+      <h2>что видно</h2>
+      <table id="read"></table>
+    </section>
+
+    <section>
+      <h2>экспорт</h2>
       <div class="row"><button onclick="copyText(document.getElementById('cmd'))">скопировать команды</button>
         <button onclick="copyText(document.getElementById('json'))">скопировать json</button></div>
       <textarea id="cmd" readonly></textarea>
       <textarea id="json" readonly style="height:96px"></textarea>
     </section>
 
-    <section class="wide">
+    <section>
       <h2>самитест геометрии</h2>
       <div class="row"><button onclick="runSelftest()">?selftest=1</button></div>
       <div id="st"></div>
@@ -241,7 +277,7 @@ function summary(v, img) {
   const deskPx = area(deskRect), shownPx = area(shown);
   const cutPx = area(photo) - shownPx;
   return { plan, deskRect, photo,
-    upscale: upscale(v),
+    upscale: upscale(v), mmPerPx: v.mmPerPx,
     outsideShare: deskPx ? (deskPx - shownPx) / deskPx : 0,
     cutShare: area(photo) ? cutPx / area(photo) : 0,
     sides: (() => { const m = {}; for (const p of plan) for (const [s, mm] of p.missing)
@@ -252,6 +288,9 @@ function summary(v, img) {
 
 /* ------------------------------------------------------------------ рендер */
 const cv = document.getElementById("cv"), g = cv.getContext("2d");
+/* Эталон пустой строки состояния берётся из разметки до первого рендера:
+   переписывать ту же фразу вторым литералом в JS — способ разъехаться. */
+const RC_EMPTY = document.getElementById("rc").textContent;
 let world = { k: 1, ox: 0, oy: 0 };   // mm -> css px
 const X = mm => world.ox + mm * world.k, Y = mm => world.oy + mm * world.k;
 
@@ -305,7 +344,10 @@ function draw() {
   world = { k, ox: (W - d.width_mm * k) / 2 - d.left_mm * k,
             oy: (H - d.height_mm * k) / 2 - d.top_mm * k };
   if (!S.img) { g.fillStyle = "#7d8697"; g.font = "15px system-ui";
-    g.fillText("перетащите изображение на эту страницу", 24, 40); return; }
+    g.fillText("перетащите изображение на эту страницу", 24, 40);
+    /* Пустое состояние тоже должно назвать статус: без этого здесь оставался
+       текст последнего кадра, и редактор обещал файл, которого нет. */
+    renderStatus(null); return; }
 
   const v = S.view, img = S.img, sum = summary(v, img);
   /* Всё ниже в АБСОЛЮТНЫХ миллиметрах: `mm_rect` из probe --json уже несёт
@@ -360,7 +402,36 @@ function draw() {
   renderRead(sum);
 }
 
+/* Статус-бар говорит кодом возврата, а не настроением: та же пара фактов, что
+   печатает CLI — `rc 8` и отсутствие файла. Дверей две, как в `fit`: стол не
+   накрыт (полпикселя окна допуска) и источник мал (--allow-upscale 2.0 по
+   умолчанию). Третьей двери — «дорисуем полосу» — в продукте с 15.11 нет. */
+function statusText(sum) {
+  const uncovered = sum.plan.filter(p => !p.covered);
+  const gap = {};
+  for (const p of uncovered) for (const [s, mm] of p.missing) gap[s] = Math.max(gap[s] || 0, mm);
+  const sides = Object.entries(gap).map(([s, mm]) => `${s} ${mm.toFixed(1)} мм`).join(", ");
+  const overUp = sum.upscale > 2.0001;
+  const why = uncovered.length ? `стол вне кадра: ${sides}`
+            : overUp ? `апскейл ${sum.upscale.toFixed(2)}× > 2.00× (--allow-upscale)`
+            : "стол накрыт";
+  const rc = uncovered.length || overUp ? 8 : 0;
+  return `rc ${rc} · ${rc ? "файла на диске нет" : "файл пишется"} · ${why}` +
+         ` · вне кадра ${(sum.outsideShare * 100).toFixed(1)} % · ${sum.mmPerPx.toFixed(6)} мм/px`;
+}
+
+function renderStatus(sum) {
+  const el = document.getElementById("rc"), d = desk(), c = S.layout.canvas || {};
+  const sz = document.getElementById("dsize");
+  if (!sum) { el.textContent = RC_EMPTY; el.className = ""; sz.textContent = ""; return; }
+  el.textContent = statusText(sum);
+  el.className = /^rc 0/.test(el.textContent) ? "good" : "bad";
+  sz.textContent = `стол ${d.width_mm}×${d.height_mm} мм` +
+    (c.w ? ` · холст ${c.w}×${c.h}` : "");
+}
+
 function renderRead(sum) {
+  renderStatus(sum);
   const bad = sum.upscale > 1.0001, uncovered = sum.plan.filter(p => !p.covered);
   const rows = [
     ["апскейл", `<span class="${bad ? "bad" : "good"}">${sum.upscale.toFixed(3)}</span>` +
@@ -511,6 +582,18 @@ function renderExport(sum) {
 }
 
 /* ------------------------------------------------------------- события */
+/* Копируется ровно то, что уже напечатано в поле, и без разрешений:
+   `execCommand('copy')` берёт текущее выделение, тогда как
+   `navigator.clipboard.writeText` для этого file://-источника означал бы
+   permission-промпт и расширение области доступа. Функции под этими кнопками
+   не было ни в одном коммите — клик бросал ReferenceError. */
+function copyText(el) {
+  el.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+  getSelection().removeAllRanges();
+  return ok;
+}
 function pick() { document.getElementById("file").click(); }
 function onFile(f) {
   if (!f) return;
@@ -606,6 +689,10 @@ function runSelftest() {
     ok ? pass++ : fail++; out.push(`${ok ? "ok  " : "FAIL"} ${name}: ${JSON.stringify(got)}` + (ok ? "" : ` != ${JSON.stringify(want)}`));
   };
   const d = desk();
+  /* Узлы строки состояния: самопроверка рендерит свои кадры, и без возврата к
+     пустому состоянию через сам путь приложения она оставила бы в интерфейсе
+     «rc 0 · файл пишется», когда файла нет. */
+  const rcEl = document.getElementById("rc"), szEl = document.getElementById("dsize");
   t("панели в мм (desk.rs:243)", d.panels.map(p => p.mm_rect), [[20, 0, 270, 340], [315, 4, 598, 336]]);
   t("щель = сумма рамок", d.panels[1].mm_rect[0] - (d.panels[0].mm_rect[0] + d.panels[0].mm_rect[2]), 25);
   t("габарит стола", [d.width_mm, d.height_mm], [893, 340]);
@@ -638,18 +725,86 @@ function runSelftest() {
   t("по y далеко — не липнет", [sn1.yPx, sn1.marks.length], [100, 1]);
   const sn2 = snap({ mmPerPx: 0.1574, xPx: 1900, yPx: 100 }, f);
   t("вне допуска — позиция целая", [sn2.xPx, sn2.yPx, sn2.marks.length], [1900, 100, 0]);
-  /* Порядок блоков меряется живым макетом, а не грепом CSS: панель настроек
-     обязана лежать ПОД холстом и тянуться на его ширину. */
-  const wr = document.getElementById("wrap").getBoundingClientRect();
-  const ar = document.querySelector("aside").getBoundingClientRect();
-  t("панель настроек под холстом", ar.top >= wr.bottom - 1, true);
-  t("панель на всю ширину холста", ar.width >= wr.width - 1, true);
-  /* Панель снизу не должна выталкивать холст из окна: при высоте окна < 600 px
-     минимальные 180 px холста и 46 vh панели физически не помещаются, поэтому
-     случай заявляется только на взрослом окне — иначе проверка была бы вечной. */
+  /* Порядок блоков меряется живым макетом, а не грепом CSS: по выбранной
+     компоновке настройки стоят ДВУМ боковыми рельсами, а холст — между ними и
+     остаётся самой широкой колонкой. Прежняя проверка «панель под холстом»
+     снята вместе с той раскладкой (15.11, выбор макета A). */
+  const wrap0 = document.getElementById("wrap").getBoundingClientRect();
+  const rl = document.getElementById("railL").getBoundingClientRect();
+  const rr = document.getElementById("railR").getBoundingClientRect();
+  /* Узкое окно (<1080 px) переходит на складку: рельсы уходят под холст, и
+     проверять там соседство колонок бессмысленно — тот же приём, что и с
+     «окно ≥600 px» ниже. */
+  if (innerWidth >= 1080) {
+    t("колонки A: левый рельс до холста, правый после",
+      [rl.right <= wrap0.left + 1, rr.left >= wrap0.right - 1], [true, true]);
+    t("колонки A: рельсы в одном ряду с холстом, а не под ним",
+      [rl.top < wrap0.bottom, rr.top < wrap0.bottom], [true, true]);
+    t("колонки A: холст шире любого рельса и не вылезает за окно",
+      [wrap0.width > rl.width && wrap0.width > rr.width, wrap0.left >= 0,
+       wrap0.right <= document.documentElement.clientWidth + 1], [true, true, true]);
+  } else {
+    /* Складка (<1080 px): рельсы уходят в свои полосы над и под холстом, но
+       холст обязан остаться самой высокой из трёх — иначе `1fr` доставался
+       рельсу, а кадр сжимался до 150 px на окне 980x900 (15.11). */
+    const w1 = document.getElementById("wrap").getBoundingClientRect();
+    const l1 = document.getElementById("railL").getBoundingClientRect();
+    const r1 = document.getElementById("railR").getBoundingClientRect();
+    t("складка <1080 px: холст остаётся самой высокой полосой",
+      [w1.height >= l1.height, w1.height >= r1.height,
+       w1.width >= document.documentElement.clientWidth - 1], [true, true, true]);
+  }
+  /* Статус-бар — единственное место, где редактор называет код возврата, и
+     называет его так же, как CLI: не «плохо», а rc 8 и без файла на диске. */
+  const stCover = statusText(summary(at(coverMpp(f)), f));
+  t("статус: cover -> rc 0, файл пишется, стол накрыт",
+    [stCover.startsWith("rc 0"), /файл пишется/.test(stCover), /стол накрыт/.test(stCover)],
+    [true, true, true]);
+  const stGap = statusText(summary({ mmPerPx: coverMpp(f), xPx: -600, yPx: 0 }, f));
+  t("статус: незакрытый стол -> rc 8, файла нет, названа сторона",
+    [stGap.startsWith("rc 8"), /файла на диске нет/.test(stGap), /left \d+\.\d мм/.test(stGap)],
+    [true, true, true]);
+  const stUp = statusText(summary(at(0.6), f));
+  t("статус: апскейл сверх --allow-upscale -> rc 8 с числом",
+    /апскейл 2\.28× > 2\.00×/.test(stUp), true);
+  t("статус: #rc и #budget есть в разметке",
+    ["rc", "budget"].filter(id => !document.getElementById(id)), []);
+  t("статус: бюджет — те же числа, что мерялись в README",
+    [/0\.68 с/.test(document.getElementById("budget").textContent),
+     /305 МиБ/.test(document.getElementById("budget").textContent)], [true, true]);
+  /* Кнопки копирования живут с 6e23dfb, но функции под ними не было ни в одном
+     коммите (`git log -S"function copyText"` — пусто): клик бросал
+     ReferenceError. Меряем живым вызовом, а не грепом: буфер обмена в
+     headless-прогоне недоступен, зато «не бросает» проверяется честно. */
+  t("копирование: copyText определена", typeof copyText, "function");
+  t("копирование: живой вызов возвращает boolean, не бросает",
+    (() => { try { return typeof copyText(document.getElementById("cmd")); }
+      catch (e) { return "throw " + e.message; } })(), "boolean");
+  /* Прокрутка осталась только внутри рельсов: страница как целая не должна
+     вылезать за окно, иначе статус-бар уедет под нижний край. Случай заявляется
+     только на взрослом окне — на коротком он был бы вечным. */
   if (innerHeight >= 600)
     t("окно ≥600 px: страница без прокрутки",
       [document.documentElement.scrollHeight <= innerHeight + 1, innerHeight], [true, innerHeight]);
+  /* Тот же замер, но с живым кадром на холсте. Без картинки `#drop` закрыт,
+     статус в одну строку, и авто-строка грида не видит будущего размера; с
+     кадром статус-бар переносится на две строки, ряд `minmax(180px,1fr)`
+     считается по содержимому, а canvas с CSS height:100% даёт в этот расчёт
+     собственный атрибутный размер. На кадре 2560x1440 это стоило 29 px:
+     статус-бар уехал за нижний край окна. Рендер синтетический (canvas вместо
+     Image), чтобы самопроверка осталась синхронной и без сети. */
+  if (innerHeight >= 600) {
+    const elA = S.el, imgA = S.img;
+    const probe = document.createElement("canvas");
+    probe.width = 2560; probe.height = 1440;
+    S.el = probe; S.img = { w: 2560, h: 1440, name: "probe.jpg" };
+    preset("cover");
+    const grew = document.documentElement.scrollHeight > innerHeight + 1;
+    const lines = document.getElementById("status").getBoundingClientRect().height;
+    S.el = elA; S.img = imgA; draw();
+    t("окно ≥600 px: живой кадр не растягивает страницу",
+      [grew, lines > 40], [false, true]);
+  }
   /* Рецепт собирается на настоящем renderExport, а не грепом файла. Проверяем
      не текст шагов, а то, что физически уйдёт в CLI: масштаб и окно. Именно их
      расхождение и давало дефект — редактор обещал одно, а команда делала
@@ -765,6 +920,10 @@ function runSelftest() {
     [/rc 8/.test(document.getElementById("cmd").value), jsC.panels.every(p => p.covered)], [false, true]);
   S.img = img0; S.view = view0;
   draw();
+  /* Проверка не сравнивает себя с собой: возвращает состояние сам путь
+     приложения (draw -> renderStatus), а не присваивание в самопроверке. */
+  t("самопроверка: без кадра статус не обещает файл",
+    [rcEl.textContent, rcEl.className, szEl.textContent], [RC_EMPTY, "", ""]);
   document.getElementById("st").textContent = out.join("\n") + `\n${pass}/${pass + fail} PASS`;
   document.title = fail ? `selftest FAIL ${fail}` : `selftest ${pass}/${pass + fail}`;
   return { pass, fail, out };
