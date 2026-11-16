@@ -160,7 +160,8 @@
       <div class="row"><span class="sw" id="swEdge"></span>
         <input type="text" id="bandEdge" spellcheck="false" oninput="onBand('edge', this.value)">
         <span class="k">цвет 2</span></div>
-      <div class="row"><button id="bandAuto" onclick="bandAuto()">auto</button></div>
+      <div class="row"><button id="tBand" onclick="togBand()">полоса</button>
+        <button id="bandAuto" onclick="bandAuto()">auto</button></div>
       <div id="bandNote" class="note"></div>
     </section>
 
@@ -260,8 +261,12 @@ const S = {
   lastSave: "",              // чем закончился последний нажатый WallFit
   /* Полоса (R165): `band` — то, что набрал человек (пусто = «считать с кадра»),
      `colors` — пара преобладающих цветов последнего кадра. Цвета считаются по
-     ВСЕМУ кадру, поэтому тяга и зум их не меняют. */
+     ВСЕМУ кадру, поэтому тяга и зум их не меняют. `bandOn` (R180) — само
+     заявление «полоса есть»: оно живёт ОТДЕЛЬНО от цветов, потому что проверки
+     присваивают `S.band` целиком и, поселись флаг внутри, молча выключали бы
+     полосу. По умолчанию выключена (слово пользователя от 16.11). */
   band: { fill: "", edge: "" },
+  bandOn: false,
   colors: null,              // {fill, edge, distinct} | null
 };
 
@@ -409,8 +414,10 @@ function bandTarget(plan) {
 
 /* Геометрия полосы в пикселях ХОЛСТА (не кадра): панель, её габарит и две
    толщины. Общее место для превью на экране и для PNG кнопки WallFit, чтобы
-   одно не расходилось с другим. */
+   одно не расходилось с другим. Переключатель (R180) живёт здесь одной дверью:
+   у выключенной полосы геометрии нет, и оба потребителя молчат сами. */
 function bandGeom(plan) {
+  if (!S.bandOn) return null;
   const i = bandTarget(plan);
   if (i < 0) return null;
   const p = plan[i];
@@ -514,9 +521,13 @@ function frameColors(el, w, h) {
 
 function onBand(which, text) { S.band[which] = text; draw(); }
 function bandAuto() { S.band = { fill: "", edge: "" }; draw(); }
+function togBand() { S.bandOn = !S.bandOn; draw(); }
 
 function renderBand(sum) {
   const c = bandColors(), g = sum && bandGeom(sum.plan);
+  /* Подсветка кнопки пишется здесь, а не только в обработчике: состояние меняют
+     и прескалы самопроверки, и разметка не должна отставать от него. */
+  document.getElementById("tBand").classList.toggle("on", S.bandOn);
   for (const [id, sw, val, raw, bad] of [
     ["bandFill", "swFill", c.fill, S.band.fill, c.bad.fill],
     ["bandEdge", "swEdge", c.edge, S.band.edge, c.bad.edge]]) {
@@ -526,11 +537,17 @@ function renderBand(sum) {
     document.getElementById(sw).style.background = val || "transparent";
   }
   const note = [];
-  if (g) note.push(`${BAND_MM} мм = ${g.bandH} px · линия ${BAND_EDGE_MM} мм = ${g.edgeH} px · ${g.name}`);
+  /* У выключенной полосы нет геометрии, и это надо сказать словами: молчание
+     подписи неотличимо от «кадра нет». Про «при rc 8» при выключенной не
+     говорим — она объясняла бы отсутствие полосы не той причиной. */
+  if (!S.bandOn) note.push("полосы нет");
+  else {
+    if (g) note.push(`${BAND_MM} мм = ${g.bandH} px · линия ${BAND_EDGE_MM} мм = ${g.edgeH} px · ${g.name}`);
+    if (sum && rcOf(sum)) note.push("при rc 8 файла нет, поэтому и полосы нет");
+  }
   if (!c.has) note.push("кадр не загружен — цвета посчитаются сами");
   else if (!c.distinct) note.push("второго цвета кадр не даёт — поля равны");
   if (c.bad.fill || c.bad.edge) note.push("нечитаемое поле проигнорировано, взят посчитанный цвет");
-  if (sum && rcOf(sum)) note.push("при rc 8 файла нет, поэтому и полосы нет");
   document.getElementById("bandNote").textContent = note.join(" · ");
 }
 
@@ -885,8 +902,14 @@ function syncFiles() {
    а hex'ы — РАЗРЕШЁННЫЕ, то есть посчитанные с кадра, если человек ничего не
    вводил. Нечитаемое поле в команду не попадает: без флага CLI посчитает этот
    цвет сам, что и означает «auto». Кавычки двойные — значение прошло
-   `normHex`, другой символ в него не попадёт. */
+   `normHex`, другой символ в него не попадёт.
+
+   Выключенная полоса (R180) — то же число, которым её выключает CLI:
+   `--band-mm 0` (src/band.rs:214 выходит до единого пикселя). Цвета при этом
+   не печатаются: на нулевой ширине их никто не читает, а напечатать флаг,
+   ни на что не влияющий, — ровно то обещание, от которого отказались в R165. */
 function bandArgs() {
+  if (!S.bandOn) return " --band-mm 0";
   const bc = bandColors();
   return ` --band-mm ${BAND_MM}` + (bc.fill ? ` --band-color "${bc.fill}"` : "") +
          (bc.edge ? ` --band-edge-color "${bc.edge}"` : "");
@@ -956,8 +979,12 @@ function renderExport(sum) {
     outside_share: +sum.outsideShare.toFixed(4), cropped_share: +sum.cutShare.toFixed(4),
     stamp_px: [sw, sh], crop_px: [c.w, c.h, c.x, c.y],
     covered: uncovered.length === 0,
-    band: (() => { const bc = bandColors(), bg = bandGeom(sum.plan);
-      return { mm: BAND_MM, edge_mm: BAND_EDGE_MM, fill: bc.fill, edge: bc.edge,
+    /* `band.mm = 0` означает «выключено» здесь ровно так же, как в CLI: нового
+       ключа для переключателя нет, а цвета при нулевой ширине были бы
+       описанием того, чего в файле не лежит. */
+    band: (() => { const bc = bandColors(), bg = bandGeom(sum.plan), on = S.bandOn;
+      return { mm: on ? BAND_MM : 0, edge_mm: BAND_EDGE_MM,
+               fill: on ? bc.fill : null, edge: on ? bc.edge : null,
                panel: bg ? bg.name : null }; })(),
     panels: sum.plan.map(q => ({ name: q.name, covered: q.covered, src: q.src, missing: q.missing })),
   }, null, 1);
@@ -1419,6 +1446,14 @@ function runSelftest() {
   t("в рельсе ровно два текстовых поля — цвета 1 и 2 полосы",
     [...document.querySelectorAll("#railL input[type=text]")].map(i => i.id),
     ["bandFill", "bandEdge"]);
+  /* Переключатель полосы (R180). Меряется здесь, а не в блоке полосы ниже:
+     ниже фикстуры включают её явно, и «по умолчанию» проверялось бы поверх
+     собственного щелчка. Кнопки ещё нет — `getElementById` возвращает null, и
+     проверка обязана это пережить, а не уронить всю самопроверку. */
+  t("переключатель полосы: по умолчанию выключен, кнопка без подсветки",
+    [typeof S.bandOn, S.bandOn, !!document.getElementById("tBand"),
+     document.getElementById("tBand") ? document.getElementById("tBand").classList.contains("on") : null],
+    ["boolean", false, true, false]);
   /* Подсказка над командой осталась, но переехала в тот блок, о котором и
      говорит: в «экспорт», и обязательно вне <details> — закрытый свороток её бы
      спрятал, а смысл подсказки в том, чтобы её видели до копирования. */
@@ -1619,9 +1654,10 @@ function runSelftest() {
      выделяется мышью, а сам прогон идёт при загрузке страницы. Меряется живым
      DOM и точным списком кнопок — он ловит и возвращение ярлыка, и лишнюю
      кнопку, и то, что выбор файла снова уехал в шапку. */
-  t("кнопки рельса: три источника кадра, переключатель стола, два слоя, три прескала, auto полосы и WallFit",
+  t("кнопки рельса: три источника кадра, переключатель стола, два слоя, три прескала, полоса с auto и WallFit",
     [...document.querySelectorAll("aside button")].map(b => b.textContent.trim()),
-    ["Source", "Prev", "Next", "+ LG 1933S", "обрезать", "подписи", "cover", "contain", "1:1", "auto", "WallFit"]);
+    ["Source", "Prev", "Next", "+ LG 1933S", "обрезать", "подписи", "cover", "contain", "1:1",
+     "полоса", "auto", "WallFit"]);
   t("выбор файла переехал в рельс: в шапке кликабельных ссылок нет",
     [...document.querySelectorAll("header .btn, header button")].length, 0);
   /* Прокрутка осталась только внутри рельсов: страница как целая не должна
@@ -1901,12 +1937,12 @@ function runSelftest() {
      краями одного и того же вызова `draw()`. */
   t("пустое состояние чистит блок полосы: снос кадра через draw не оставляет hex и геометрию",
     (() => {
-      const elA = S.el, imgA = S.img, viewA = S.view, colA = S.colors, bandA = S.band;
+      const elA = S.el, imgA = S.img, viewA = S.view, colA = S.colors, bandA = S.band, onA = S.bandOn;
       S.el = srcCanvas(f, "#ff00aa"); S.img = f; S.view = at(coverMpp(f));
       S.colors = { fill: "#0a141e", edge: "#c80a0a", distinct: true };
       /* Поля «вручную» обнулены: они переживают снос кадра по замыслу, и
          иначе проверка меряла бы не посчитанный цвет, а чужой ввод. */
-      S.band = { fill: "", edge: "" };
+      S.band = { fill: "", edge: "" }; S.bandOn = true;
       draw();
       const withFrame = [document.getElementById("bandFill").value,
                          document.getElementById("bandEdge").value,
@@ -1915,7 +1951,7 @@ function runSelftest() {
       const r = [...withFrame, document.getElementById("bandFill").value,
                  document.getElementById("bandEdge").value,
                  document.getElementById("bandNote").textContent];
-      S.el = elA; S.img = imgA; S.view = viewA; S.colors = colA; S.band = bandA;
+      S.el = elA; S.img = imgA; S.view = viewA; S.colors = colA; S.band = bandA; S.bandOn = onA;
       return r;
     })(), ["#0a141e", "#c80a0a", true, "", "", "кадр не загружен — цвета посчитаются сами"]);
   t("covered убран из рельса: таблицы панелей нет и слова в рельсе нет",
@@ -1987,14 +2023,15 @@ function runSelftest() {
   /* Живой рендер здесь один на три проверки: габарит, заполненная панель и
      полоса ниже. Стол 2944x1280 из кадра 3840x2160 зеркало считает около
      секунды, а повторный вызов с теми же аргументами удвоил бы время
-     самопроверки ради тех же байтов. Полоса включена состоянием: точки проб
-     (500, 600) на HDMI-0 и (2500, 50) над DP-2 лежат вне её строк, поэтому
-     первые две проверки видят ровно то, что видели без неё. */
-  const liveWall = (() => { const bA = S.band, cA = S.colors;
-    S.band = { fill: "", edge: "#040506" };
+     самопроверки ради тех же байтов. Полоса включена состоянием явно, потому
+     что с R180 по умолчанию она выключена. Точки проб (500, 600) на HDMI-0 и
+     (2500, 50) над DP-2 лежат вне её строк, поэтому первые две проверки видят
+     ровно то, что видели без неё. */
+  const liveWall = (() => { const bA = S.band, cA = S.colors, onA = S.bandOn;
+    S.band = { fill: "", edge: "#040506" }; S.bandOn = true;
     S.colors = { fill: "#010203", edge: "#040506", distinct: true };
     const c = wallpaperCanvas(at(coverMpp(f)), f, srcCanvas(f, "#ff00aa"));
-    S.band = bA; S.colors = cA; return c; })();
+    S.band = bA; S.colors = cA; S.bandOn = onA; return c; })();
   t("WallFit: габаритом рендер = холст раскладки", [liveWall.width, liveWall.height], [2944, 1280]);
   t("WallFit: панель залита кадром, мёртвая полоса над DP-2 остаётся чёрной",
     [pxOf(liveWall, 500, 600).slice(0, 3), pxOf(liveWall, 2500, 50)],
@@ -2267,7 +2304,9 @@ function runSelftest() {
     [2, "DP-2", 0, 0, -1]);
   t("полоса: на живом столе это 128 px заливки плюс 6 px линии сверху DP-2",
     typeof bandGeom === "function"
-      ? (() => { const g = bandGeom(panelPlan(at(coverMpp(f)), f));
+      ? (() => { const onA = S.bandOn; S.bandOn = true;
+          const g = bandGeom(panelPlan(at(coverMpp(f)), f));
+          S.bandOn = onA;
           return [g.name, g.x, g.y, g.w, g.bandH, g.edgeH]; })()
       : "нет bandGeom",
     ["DP-2", 1024, 200, 1920, 128, 6]);
@@ -2289,7 +2328,7 @@ function runSelftest() {
      строкой заливки (y 40), и строкой линии (y 82): это разные строки, и
      мутант «разлить только линию по всему канвасу» ловится именно y 82. */
   t("WallFit: узкая правая панель не замазывается полосой широкой левой",
-    (() => { const lay0 = S.layout, bA = S.band, cA = S.colors, imgA = S.img, viewA = S.view;
+    (() => { const lay0 = S.layout, bA = S.band, cA = S.colors, imgA = S.img, viewA = S.view, onA = S.bandOn;
       /* Раскладка подменяется полем состояния, а не `useLayout`: тот зовёт
          draw(), а на этом шаге самопроверки S.img уже задан, S.el — ещё нет, и
          drawImage бросается (тот же класс дефекта, что поймала R162). */
@@ -2304,13 +2343,13 @@ function runSelftest() {
       const g = { w: 2400, h: 600, name: "s" };
       const v = { mmPerPx: coverMpp(g),
                   xPx: (g.w - 800 / coverMpp(g)) / 2, yPx: (g.h - 200 / coverMpp(g)) / 2 };
-      S.band = { fill: "#010203", edge: "#040506" }; S.colors = null;
+      S.band = { fill: "#010203", edge: "#040506" }; S.colors = null; S.bandOn = true;
       const c = wallpaperCanvas(v, g, srcCanvas(g, "#ff00aa"));
       const r = [pxOf(c, 600, 40).slice(0, 3), pxOf(c, 600, 82).slice(0, 3),
                  pxOf(c, 600, 90).slice(0, 3), pxOf(c, 1500, 40).slice(0, 3),
                  pxOf(c, 1500, 82).slice(0, 3),
                  typeof bandGeom === "function" ? bandGeom(panelPlan(v, g)).bandH : "нет bandGeom"];
-      S.layout = lay0; S.band = bA; S.colors = cA; S.img = imgA; S.view = viewA;
+      S.layout = lay0; S.band = bA; S.colors = cA; S.img = imgA; S.view = viewA; S.bandOn = onA;
       return r; })(),
     [[1, 2, 3], [4, 5, 6], [255, 0, 170], [255, 0, 170], [255, 0, 170], 80]);
   /* -------------------------------------------------- заглушка третьего монитора
@@ -2322,10 +2361,12 @@ function runSelftest() {
   const deskBtn = () => [...document.querySelectorAll("aside button")]
     .find(b => b.textContent.trim() === "+ LG 1933S");
   const withDesk = fn => {
-    const lay0 = S.layout, img0 = S.img, el0 = S.el, view0 = S.view, band0 = S.band, col0 = S.colors;
+    const lay0 = S.layout, img0 = S.img, el0 = S.el, view0 = S.view, band0 = S.band, col0 = S.colors,
+          on0 = S.bandOn;
     S.el = srcCanvas(f, "#204060"); S.img = f; S.view = at(coverMpp(f));
     try { return fn(); } finally {
-      S.layout = lay0; S.img = img0; S.el = el0; S.view = view0; S.band = band0; S.colors = col0; }
+      S.layout = lay0; S.img = img0; S.el = el0; S.view = view0; S.band = band0; S.colors = col0;
+      S.bandOn = on0; }
   };
   t("стол: по умолчанию живой, заглушка выключена",
     [S.layout === LIVE, !!deskBtn(), deskBtn() ? deskBtn().classList.contains("on") : null],
@@ -2353,6 +2394,7 @@ function runSelftest() {
     [true, false, false]);
   t("стол: переключатель не меняет цель полосы — та же самая широкая по мм",
     withDesk(() => { const b = deskBtn(); if (!b) return "нет кнопки";
+      S.bandOn = true;
       b.click(); const g = bandGeom(panelPlan(at(coverMpp(f)), f));
       b.click(); return [g.name, g.bandH, g.edgeH]; }), ["DP-2", 128, 6]);
   /* Третья панель (R166) считается по `THREE` из области приложения — там же
@@ -2361,10 +2403,11 @@ function runSelftest() {
      состояния, а не `useLayout`: тот зовёт draw(), а здесь `S.img` может быть
      ещё не задан — тот же класс дефекта, что поймала R162. */
   const withThree = fn => {
-    const lay0 = S.layout, img0 = S.img, view0 = S.view, band0 = S.band, col0 = S.colors;
+    const lay0 = S.layout, img0 = S.img, view0 = S.view, band0 = S.band, col0 = S.colors, on0 = S.bandOn;
     S.layout = THREE;
     try { return fn(); } finally {
-      S.layout = lay0; S.img = img0; S.view = view0; S.band = band0; S.colors = col0; }
+      S.layout = lay0; S.img = img0; S.view = view0; S.band = band0; S.colors = col0;
+      S.bandOn = on0; }
   };
   const G3 = { w: 6500, h: 1800, name: "s" };
   const at3 = mpp => ({ mmPerPx: mpp, xPx: (G3.w - desk().width_mm / mpp) / 2,
@@ -2403,7 +2446,7 @@ function runSelftest() {
      «полоса по канвасу» (залила бы верх HDMI-0). */
   t("три панели: полоса остаётся на DP-2, LG и HDMI-0 не замазаны",
     withThree(() => {
-      S.band = { fill: "#010203", edge: "#040506" }; S.colors = null;
+      S.band = { fill: "#010203", edge: "#040506" }; S.colors = null; S.bandOn = true;
       const g = bandGeom(panelPlan(at3(coverMpp(G3)), G3));
       const c = wallpaperCanvas(at3(coverMpp(G3)), G3, srcCanvas(G3, "#ff00aa"));
       return [g.name, g.bandH, g.edgeH, [c.width, c.height],
@@ -2416,34 +2459,84 @@ function runSelftest() {
   /* Превью на холсте обязано молчать там, где молчит CLI: при rc 8 файла нет,
      поэтому и полосы на экране нет — иначе редактор обещал бы то, что команда
      не пишет. */
-  const bandSeen = (dx, cfg) => {
-    const elA = S.el, imgA = S.img, viewA = S.view, showA = S.show, bA = S.band, cA = S.colors;
+  const bandSeen = (dx, cfg, on) => {
+    const elA = S.el, imgA = S.img, viewA = S.view, showA = S.show, bA = S.band, cA = S.colors,
+          onA = S.bandOn;
     S.el = srcCanvas(f, "#ff00aa"); S.img = f;
     S.view = { mmPerPx: coverMpp(f), xPx: dx, yPx: 0 };
     S.show = { cut: false, labels: false };
     S.band = cfg; S.colors = { fill: "#010203", edge: "#040506", distinct: true };
+    /* Переключатель полоса читает сама, поэтому третьим аргументом он задан
+       явно: без него проверка «при rc 0 полоса видна» меряла бы не отказ, а
+       выключенный флаг. */
+    S.bandOn = on;
     draw();
     const d = cv.getContext("2d").getImageData(0, 0, cv.width, cv.height).data;
     let n = 0;
     for (let i = 0; i < d.length; i += 4)
       if (d[i] === 1 && d[i + 1] === 2 && d[i + 2] === 3) n++;
     S.el = elA; S.img = imgA; S.view = viewA; S.show = showA; S.band = bA; S.colors = cA;
+    S.bandOn = onA;
     if (S.el) draw();
     return n;
   };
   t("превью: при rc 0 полоса видна, при rc 8 её нет — файл в этом случае не пишется",
-    bandSeen(0, { fill: "", edge: "" }) > 0, true);
-  t("превью: на отказе rc 8 полоса не рисуется", bandSeen(-600, { fill: "", edge: "" }), 0);
+    bandSeen(0, { fill: "", edge: "" }, true) > 0, true);
+  t("превью: на отказе rc 8 полоса не рисуется", bandSeen(-600, { fill: "", edge: "" }, true), 0);
+  /* ------------------------------------------------- переключатель полосы (R180)
+     Полоса управляется ОДНОЙ дверью: `bandGeom` отдаёт null, и через него
+     выключаются превью и PNG, а команда и json говорят то же число. Щёлкает
+     проверка живой кнопкой, а не присваиванием: присваивание не увидело бы,
+     что разметка и состояние разошлись. */
+  const wallBandPx = on => {
+    const bA = S.band, cA = S.colors, imgA = S.img, elA = S.el, viewA = S.view, onA = S.bandOn;
+    S.el = srcCanvas(f, "#ff00aa"); S.img = f; S.view = at(coverMpp(f));
+    S.band = { fill: "#010203", edge: "#040506" }; S.colors = null; S.bandOn = on;
+    const r = pxOf(wallpaperCanvas(S.view, f, S.el), 2000, 300).slice(0, 3);
+    S.band = bA; S.colors = cA; S.img = imgA; S.el = elA; S.view = viewA; S.bandOn = onA;
+    if (S.el) draw();
+    return r;
+  };
+  t("переключатель полосы: щелчок меняет команду, json, подпись, кнопку и геометрию разом",
+    (() => { const bA = S.band, cA = S.colors, imgA = S.img, elA = S.el, viewA = S.view, onA = S.bandOn;
+      S.el = srcCanvas(f, "#ff00aa"); S.img = f; S.view = at(coverMpp(f));
+      S.band = { fill: "", edge: "" };
+      S.colors = { fill: "#0a141e", edge: "#c80a0a", distinct: true };
+      const btn = document.getElementById("tBand");
+      const snap = () => {
+        renderRead(summary(S.view, S.img));
+        const cmd = fitLine(document.getElementById("cmd").value);
+        const g = bandGeom(panelPlan(S.view, S.img));
+        return [/--band-mm 0(\s|$)/.test(cmd), /--band-(edge-)?color/.test(cmd),
+                JSON.parse(document.getElementById("json").value).band,
+                /полосы нет/.test(document.getElementById("bandNote").textContent),
+                !!(btn && btn.classList.contains("on")),
+                g ? [g.name, g.bandH, g.edgeH] : null];
+      };
+      S.bandOn = false; const off = snap();
+      if (btn) btn.click(); const on = snap();
+      if (btn) btn.click(); const back = snap();
+      S.bandOn = onA; S.band = bA; S.colors = cA; S.img = imgA; S.el = elA; S.view = viewA;
+      if (S.el) draw();
+      return [off, on, back]; })(),
+    [[true, false, { mm: 0, edge_mm: 2, fill: null, edge: null, panel: null }, true, false, null],
+     [false, true, { mm: 40, edge_mm: 2, fill: "#0a141e", edge: "#c80a0a", panel: "DP-2" }, false, true,
+      ["DP-2", 128, 6]],
+     [true, false, { mm: 0, edge_mm: 2, fill: null, edge: null, panel: null }, true, false, null]]);
+  t("переключатель полосы: выключенная не красит ни превью, ни PNG кнопки",
+    [bandSeen(0, { fill: "", edge: "" }, false), bandSeen(0, { fill: "", edge: "" }, true) > 0,
+     wallBandPx(false), wallBandPx(true)],
+    [0, true, [255, 0, 170], [1, 2, 3]]);
   /* Поля и образцы: панель показывает РАЗРЕШЁННЫЕ цвета, а правка человека
      важнее расчёта. Нечитаемое значение в команду не попадает — CLI посчитает
      сам, и это ровно то, что значит «auto». */
   t("полоса: поля показывают цвета, правка читается, auto возвращает расчёт",
     typeof onBand !== "function" || typeof bandAuto !== "function" ? "нет onBand/bandAuto"
-    : (() => { const bA = S.band, cA = S.colors, imgA = S.img, viewA = S.view, elA = S.el;
+    : (() => { const bA = S.band, cA = S.colors, imgA = S.img, viewA = S.view, elA = S.el, onA = S.bandOn;
       const inp = id => document.getElementById(id);
       S.el = srcCanvas(f, "#ff00aa"); S.img = f; S.view = at(coverMpp(f));
       S.colors = { fill: "#0a141e", edge: "#c80a0a", distinct: true };
-      S.band = { fill: "", edge: "" };
+      S.band = { fill: "", edge: "" }; S.bandOn = true;
       renderRead(summary(S.view, S.img));
       const autoFill = inp("bandFill").value, autoEdge = inp("bandEdge").value;
       onBand("fill", "#AB12CD");
@@ -2456,7 +2549,7 @@ function runSelftest() {
       const badCls = inp("bandEdge").className, cmdBad = fitLine(document.getElementById("cmd").value);
       const swBad = getComputedStyle(inp("swEdge")).backgroundColor;
       bandAuto();
-      S.el = elA; S.img = imgA; S.view = viewA; S.band = bA; S.colors = cA;
+      S.el = elA; S.img = imgA; S.view = viewA; S.band = bA; S.colors = cA; S.bandOn = onA;
       renderRead(summary(S.view, S.img));
       return [autoFill, autoEdge, typed, sw, /--band-color "#ab12cd"/.test(cmd), back,
               /bad/.test(badCls), /--band-color "#0a141e"/.test(cmdBad),
@@ -2470,16 +2563,16 @@ function runSelftest() {
      — это факт, который надо сказать словами, а не спрятать за одинаковыми
      образцами. */
   t("полоса: подпись называет толщину в пикселях и отсутствие второго цвета",
-    (() => { const bA = S.band, cA = S.colors, imgA = S.img, viewA = S.view, elA = S.el;
+    (() => { const bA = S.band, cA = S.colors, imgA = S.img, viewA = S.view, elA = S.el, onA = S.bandOn;
       const note = () => { const e = document.getElementById("bandNote");
         return e ? e.textContent : "нет #bandNote"; };
       S.el = srcCanvas(f, "#ff00aa"); S.img = f; S.view = at(coverMpp(f));
-      S.band = { fill: "", edge: "" };
+      S.band = { fill: "", edge: "" }; S.bandOn = true;
       S.colors = { fill: "#0a141e", edge: "#c80a0a", distinct: true };
       renderRead(summary(S.view, S.img)); const pair = note();
       S.colors = { fill: "#787878", edge: "#787878", distinct: false };
       renderRead(summary(S.view, S.img)); const flatNote = note();
-      S.el = elA; S.img = imgA; S.view = viewA; S.band = bA; S.colors = cA;
+      S.el = elA; S.img = imgA; S.view = viewA; S.band = bA; S.colors = cA; S.bandOn = onA;
       return [/40 мм = 128 px/.test(pair), /2 мм = 6 px/.test(pair), /DP-2/.test(pair),
               /второго цвета/.test(flatNote), /DP-2/.test(flatNote)]; })(),
     [true, true, true, true, true]);
@@ -2489,13 +2582,13 @@ function runSelftest() {
      разрываться на два разных смысла пустого и битого поля незачем: файл
      обязан совпасть с превью, а превью рисует посчитанный цвет. */
   t("полоса: json рецепта несёт разрешённые цвета и ширину",
-    (() => { const bA = S.band, cA = S.colors, imgA = S.img, viewA = S.view, elA = S.el;
+    (() => { const bA = S.band, cA = S.colors, imgA = S.img, viewA = S.view, elA = S.el, onA = S.bandOn;
       S.el = srcCanvas(f, "#ff00aa"); S.img = { w: f.w, h: f.h, name: "IMG_2.png" };
-      S.view = at(coverMpp(f)); S.band = { fill: "", edge: "" };
+      S.view = at(coverMpp(f)); S.band = { fill: "", edge: "" }; S.bandOn = true;
       S.colors = { fill: "#0a141e", edge: "#c80a0a", distinct: true };
       renderRead(summary(S.view, S.img));
       const b = JSON.parse(document.getElementById("json").value).band;
-      S.el = elA; S.img = imgA; S.view = viewA; S.band = bA; S.colors = cA;
+      S.el = elA; S.img = imgA; S.view = viewA; S.band = bA; S.colors = cA; S.bandOn = onA;
       renderRead(summary(S.view, S.img));
       return b; })(),
     { mm: 40, edge_mm: 2, fill: "#0a141e", edge: "#c80a0a", panel: "DP-2" });
