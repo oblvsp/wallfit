@@ -946,6 +946,48 @@ fn bezel_flag_on_the_live_path_adds_to_config_instead_of_replacing_it() {
     );
 }
 
+/// Живой путь за `top_mm`: стол обязан собираться из измеренных верхов
+/// `config.json`, а не из совпадения нижних краёв канваса. Заглушка даёт HDMI-0
+/// 340 мм и DP-2 336 мм при `y = 200`; нижние края канваса совпадают, поэтому
+/// без измерения стол ровно 340 мм, а с `DP-2: 20.0` — 356 мм. Третья проверка —
+/// частичная карта: один измеренный верх на живом пути обязан быть rc 4 с
+/// именем панели без замера.
+#[test]
+fn measured_tops_from_config_reach_the_desk_on_the_live_path() {
+    let s = Sandbox::new("tops-live");
+    let dir = s.xdg().join("wallgen-app");
+    std::fs::create_dir_all(&dir).expect("wallgen-app");
+    let probe = |config: &str| -> serde_json::Value {
+        std::fs::write(dir.join("config.json"), config).expect("config записан");
+        let got = run(&s)
+            .args(["probe", "--json"])
+            .env("PATH", stub_bin())
+            .env("XRANDR_STUB", "list")
+            .assert()
+            .code(0);
+        serde_json::from_str::<serde_json::Value>(&stdout(&got)).expect("probe json")
+    };
+    let no_tops = probe(r#"{"bezels":{"HDMI-0":0.0,"DP-2":0.0}}"#);
+    assert_eq!(
+        no_tops["desk"]["height_mm"], 340.0,
+        "без `top_mm` стол считается из строк канваса: {no_tops}"
+    );
+    let measured = probe(r#"{"bezels":{"HDMI-0":0.0,"DP-2":0.0},"top_mm":{"HDMI-0":0.0,"DP-2":20.0}}"#);
+    assert_eq!(
+        measured["desk"]["height_mm"], 356.0,
+        "стол обязан взять измеренный верх DP-2: {measured}"
+    );
+    assert_eq!(measured["monitors"][1]["top_mm"], 20.0, "верх обязан печататься: {measured}");
+    std::fs::write(dir.join("config.json"), r#"{"top_mm":{"HDMI-0":0.0}}"#).expect("config");
+    let got = run(&s)
+        .args(["probe", "--json"])
+        .env("PATH", stub_bin())
+        .env("XRANDR_STUB", "list")
+        .assert()
+        .code(4);
+    assert!(stderr(&got).contains("DP-2"), "отказ называет панель без верха: {}", stderr(&got));
+}
+
 /// Парный контроль к тесту выше: `*` остаётся заявлением про весь стол и
 /// перекрывает именованные рамки конфигурации. Без него слияние из R179
 /// молча обесценило бы общий ключ — README именно так его и описывает.

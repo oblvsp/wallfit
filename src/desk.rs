@@ -116,8 +116,83 @@ fn negative_offset(m: &Monitor) -> Error {
     }
 }
 
+/// Разброс измеренных верхов правдоподобен, пока влезает в десять метров:
+/// стол больше — это опечатка в `config.json`, а не геометрия.
+const MAX_TOP_SPAN_MM: f64 = 10_000.0;
+
+/// Измеренные верха панелей, приведённые к нулю самой верхней из них.
+///
+/// `Ok(None)` — верха не заданы ни у одной панели, и стол считается из строк
+/// канваса, как его считал апстрим. `Ok(Some(_))` — заданы у всех, и вывод не
+/// используется вовсе: он делит смещение строк канваса плотностью эталонного
+/// монитора, а на столе из панелей разной высоты и разного масштаба это даёт
+/// 33 мм видимого расхождения там, где линейка показывает одно.
+///
+/// Частичная карта отвергается, а не дополняется выводом: смесь измеренного
+/// верха одной панели и выведенного у соседней не описывает ни один реальный
+/// стол, и заметить это по готовому кадру нельзя.
+///
+/// Система отсчёта произвольная — вычитание минимума снимает любой датаум, —
+/// но направление одно: вниз. Высота верха панели над столешницей даёт тот же
+/// набор чисел с обратным знаком, то есть зеркальный стол, который ничем не
+/// отличается от правильного, пока не приложишь линейку к готовому кадру.
+fn measured_tops(mons: &[Monitor]) -> Result<Option<Vec<f64>>, Error> {
+    let given = mons.iter().filter(|m| m.top_mm.is_some()).count();
+    if given == 0 {
+        return Ok(None);
+    }
+    if given != mons.len() {
+        let missing: Vec<&str> = mons
+            .iter()
+            .filter(|m| m.top_mm.is_none())
+            .map(|m| m.name.as_str())
+            .collect();
+        return Err(Error::GeometryUnavailable {
+            reason: format!(
+                "top_mm is measured for {given} of {} monitors but not for `{}`; \
+                 measured tops are all-or-nothing — pass top_mm for every monitor \
+                 or for none",
+                mons.len(),
+                missing.join("`, `")
+            ),
+        });
+    }
+    let mut tops: Vec<f64> = Vec::with_capacity(mons.len());
+    for m in mons {
+        // `1e400` в JSON проходит serde и приходит уже бесконечностью, поэтому
+        // проверка на `is_finite` здесь — не косметика.
+        match m.top_mm {
+            Some(v) if v.is_finite() => tops.push(v),
+            _ => {
+                return Err(Error::GeometryUnavailable {
+                    reason: format!(
+                        "monitor `{}` has top_mm {:?}; measured tops must be plain \
+                         millimetre numbers",
+                        m.name, m.top_mm
+                    ),
+                })
+            }
+        }
+    }
+    let span = tops
+        .iter()
+        .fold(f64::NEG_INFINITY, |a, &b| a.max(b))
+        - tops.iter().fold(f64::INFINITY, |a, &b| a.min(b));
+    if span > MAX_TOP_SPAN_MM {
+        return Err(Error::GeometryUnavailable {
+            reason: format!(
+                "measured tops span {span} mm, which is more than {MAX_TOP_SPAN_MM} \
+                 mm; check top_mm in the layout or config"
+            ),
+        });
+    }
+    let floor = tops.iter().fold(f64::INFINITY, |a, &b| a.min(b));
+    Ok(Some(tops.into_iter().map(|v| v - floor).collect()))
+}
+
 /// Панели в мм: корпуса стоят вплотную, зазор между видимыми картинками —
-/// сумма рамок соседей, вертикаль берётся из совпадения краёв канваса.
+/// сумма рамок соседей, вертикаль — из измеренных верхов (`Monitor::top_mm`),
+/// а если их нет — из совпадения краёв канваса.
 ///
 /// Порядок обхода — по канвасу `(x, y)`, как `sorted` у апстрима: у первой
 /// панели корпус слева даёт отступ `left_mm = bezel`, дальше курсор идёт на
@@ -164,20 +239,29 @@ pub fn desk_geometry(layout: &Layout) -> Result<Desk, Error> {
 
     // у первой панели верхний край принят за ноль отсчёта, остальные тянутся от
     // него — `raw[0][2]` у апстрима, читаем до цикла, пока `acc` занят `iter_mut`
-    let ref_top_mm = acc[0].top_mm;
-    for p in acc.iter_mut().skip(1) {
-        let own_bottom = i64::from(p.m.y) + i64::from(p.m.h);
-        let own_top = i64::from(p.m.y);
-        if (own_bottom - ref_bottom).abs() <= 1 {
-            // нижние края канваса совпали -> совпадают нижние края панелей
-            p.top_mm = reference.mm_h - p.m.mm_h;
-        } else if (own_top - ref_top).abs() <= 1 {
-            // совпали верхние края канваса -> совпадают верхние края панелей
-            p.top_mm = ref_top_mm;
-        } else {
-            // ни того, ни другого: сдвиг канваса пересчитывается в мм
-            // плотностью эталонного монитора
-            p.top_mm = ref_top_mm + (own_top - ref_top) as f64 / ref_px_y;
+    match measured_tops(&mons)? {
+        Some(tops) => {
+            for (p, top) in acc.iter_mut().zip(tops) {
+                p.top_mm = top;
+            }
+        }
+        None => {
+            let ref_top_mm = acc[0].top_mm;
+            for p in acc.iter_mut().skip(1) {
+                let own_bottom = i64::from(p.m.y) + i64::from(p.m.h);
+                let own_top = i64::from(p.m.y);
+                if (own_bottom - ref_bottom).abs() <= 1 {
+                    // нижние края канваса совпали -> совпадают нижние края панелей
+                    p.top_mm = reference.mm_h - p.m.mm_h;
+                } else if (own_top - ref_top).abs() <= 1 {
+                    // совпали верхние края канваса -> совпадают верхние края панелей
+                    p.top_mm = ref_top_mm;
+                } else {
+                    // ни того, ни другого: сдвиг канваса пересчитывается в мм
+                    // плотностью эталонного монитора
+                    p.top_mm = ref_top_mm + (own_top - ref_top) as f64 / ref_px_y;
+                }
+            }
         }
     }
 
@@ -265,7 +349,7 @@ mod tests {
     /// аргументов, поэтому физические миллиметры едут в фикстуру одной парой.
     fn mon(name: &str, x: i32, y: i32, w: u32, h: u32, mm: (f64, f64), bezel: f64) -> Monitor {
         let (mm_w, mm_h) = mm;
-        Monitor { name: name.to_string(), x, y, w, h, mm_w, mm_h, bezel_mm: bezel }
+        Monitor { name: name.to_string(), x, y, w, h, mm_w, mm_h, bezel_mm: bezel, top_mm: None }
     }
 
     fn authors_layout() -> Layout {
@@ -493,14 +577,19 @@ mod tests {
         }
     }
 
-    /// Стол автора плюс LG Flatron L1933S справа: 1280x1024, рамка 7 мм, верх
-    /// на 50 мм ниже верха DP-2. С 16.11 это не прогноз, а живой стол: монитор
-    /// подключён к `DP-5`, `xrandr` даёт EDID 376x301 мм, раскладка — `+197`.
-    /// Числа ниже сняты прогоном `fit --json` на настоящем столе, поэтому
-    /// фикстура обязана сходиться с ними бит-в-бит: разъедется — тест краснеет
-    /// здесь, а не в README.
+    /// Стол автора плюс LG Flatron L1933S справа: 1280x1024, рамка 7 мм. С
+    /// 16.11 вертикаль здесь НЕ выводится из строк канваса: `top_mm` в фикстуре
+    /// — измеренные линейкой смещения верхов видимых областей, снятые с
+    /// живого стола пробником `probe3lines.png` (три линии на 100 / 194.82 /
+    /// 330 мм от верха стола сошлись на всех трёх панелях). Числа: низы
+    /// панелей над столешницей 141.448 / 138.467 / 89.808 мм, то есть
+    /// DP-2 на 4.980 мм и DP-5 на 88.639 мм ниже верха HDMI-0.
+    ///
+    /// Прежняя версия этого теста утверждала 353.0203125 мм высоты и
+    /// 50.0203125 мм смещения LG — это был вывод из `y = 197` плотностью
+    /// эталона, и он расходился с линейкой на 36.6 мм.
     #[test]
-    fn three_monitor_desk_fixture_is_1281_by_353_mm_with_12_mm_gap() {
+    fn three_monitor_desk_fixture_is_1281_by_389_639_mm_with_12_mm_gap() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/three-monitors-l1933s.json");
         let l = crate::config::read_monitors(&path).expect("фикстура читается");
@@ -508,7 +597,7 @@ mod tests {
         assert_eq!(d.panels.len(), 3);
         let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
         assert!(near(d.width_mm, 1281.0), "ширина стола {}", d.width_mm);
-        assert!(near(d.height_mm, 353.0203125), "высота стола {}", d.height_mm);
+        assert!(near(d.height_mm, 389.639), "высота стола {}", d.height_mm);
         let (a, b, c) = (&d.panels[0], &d.panels[1], &d.panels[2]);
         assert_eq!((a.left_mm, b.left_mm, c.left_mm), (20.0, 315.0, 925.0));
         assert_eq!(a.name, "HDMI-0");
@@ -516,16 +605,90 @@ mod tests {
         // зазор DP-2..LG = правая рамка DP-2 плюс левая рамка LG: 5 + 7
         assert!(near(b.left_mm - (a.left_mm + a.width_mm), 25.0));
         assert!(near(c.left_mm - (b.left_mm + b.width_mm), 12.0));
-        // 50 мм ниже DP-2 целым числом пикселей не выражаются: плотность
-        // эталона 1280/338 px/mm, `y = 197` даёт 52.0203125 мм от верха
-        // HDMI-0, а DP-2 сидит на 2.0 мм — остаётся 50.0203125 мм. `196`
-        // дало бы 49.76 мм. Это свойство пересчёта, а не баг рецепта, и оно
-        // заперто числом.
-        assert!(near(c.top_mm, 52.0203125), "верх LG {}", c.top_mm);
-        assert!(near(c.top_mm - b.top_mm, 50.0203125), "смещение LG вниз");
-        assert!(c.top_mm - b.top_mm > 50.0, "197 px — верхняя целая граница");
+        // вертикаль — измеренные числа, а не 197 px / 3.786982 px/mm
+        assert!(near(a.top_mm, 0.0), "верх HDMI-0 {}", a.top_mm);
+        assert!(near(b.top_mm, 4.98), "верх DP-2 {}", b.top_mm);
+        assert!(near(c.top_mm, 88.639), "верх DP-5 {}", c.top_mm);
+        assert!(near(c.top_mm - b.top_mm, 83.659), "смещение LG вниз");
+        assert!(near(a.height_mm + a.top_mm, 338.0));
+        assert!(near(c.top_mm + c.height_mm, 389.639), "низ LG — самое низкое место");
         assert!(near(c.width_mm, 376.0) && near(c.height_mm, 301.0));
         assert_eq!(c.dst, RectPx { x: 2944, y: 197, w: 1280, h: 1024 });
+    }
+
+    /// Два измеренных верха из трёх панелей — это не «один вывод, два замера»,
+    /// а стол, у которого соседние панели отсчитаны разными способами:
+    /// разница в 33 мм, из-за которой `top_mm` вообще появился. Отказ обязан
+    /// назвать панель без верха, иначе правка `config.json` превращается в
+    /// перебор имён.
+    #[test]
+    fn partial_measured_tops_refuse_and_name_the_panel_without_one() {
+        let mut l = three_panel_layout(4224, 1280);
+        l.monitors[0].top_mm = Some(0.0);
+        l.monitors[2].top_mm = Some(88.639);
+        let e = desk_geometry(&l).expect_err("два верха из трёх — отказ");
+        assert_eq!(e.rc(), 4);
+        assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
+        let msg = e.to_string();
+        assert!(msg.contains("`DP-2`"), "отказ называет панель без верха: {msg}");
+        assert!(msg.contains("2 of 3"), "отказ называет, сколько измерено: {msg}");
+        assert!(
+            !msg.contains("`HDMI-0`") && !msg.contains("`DP-5`"),
+            "виноват ровно один: {msg}"
+        );
+    }
+
+    /// Датаум снят вычитанием минимума: смещения вниз от потолка дают тот же
+    /// стол, что и смещения вниз от верха верхней панели. Без нормализации
+    /// `probe --json` показал бы верх HDMI-0 на 1200 мм и высоту стола за
+    /// потолок, а кроп `panel_fits` поехал бы по каждой панели.
+    #[test]
+    fn measured_tops_from_any_downward_datum_give_the_same_desk() {
+        let mut l = three_panel_layout(4224, 1280);
+        for (m, top) in l.monitors.iter_mut().zip([1200.0, 1204.98, 1288.639]) {
+            m.top_mm = Some(top);
+        }
+        let d = desk_geometry(&l).expect("desk");
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let (a, b, c) = (&d.panels[0], &d.panels[1], &d.panels[2]);
+        assert!(near(a.top_mm, 0.0), "верх HDMI-0 {}", a.top_mm);
+        assert!(near(b.top_mm, 4.98), "верх DP-2 {}", b.top_mm);
+        assert!(near(c.top_mm, 88.639), "верх DP-5 {}", c.top_mm);
+        assert!(near(d.top_mm, 0.0), "начало отсчёта стола {}", d.top_mm);
+        assert!(near(d.height_mm, 389.639), "высота стола {}", d.height_mm);
+    }
+
+    /// Разброс верхов больше десяти метров — это не стол, а опечатка в
+    /// `config.json` (метры вместо миллиметров). Отказ обязан назвать и разброс,
+    /// и границу: без чисел правка превращается в угадывание, какая из трёх
+    /// панелей записана не в тех единицах.
+    #[test]
+    fn measured_tops_over_ten_metres_are_refused_with_both_numbers() {
+        let mut l = three_panel_layout(4224, 1280);
+        for (m, top) in l.monitors.iter_mut().zip([0.0, 4.98, 12088.639]) {
+            m.top_mm = Some(top);
+        }
+        let e = desk_geometry(&l).expect_err("разброс 12 м — отказ");
+        assert_eq!(e.rc(), 4);
+        let msg = e.to_string();
+        assert!(msg.contains("12088.639"), "в отказе обязан быть измеренный разброс: {msg}");
+        assert!(msg.contains("10000"), "в отказе обязана быть граница: {msg}");
+    }
+
+    /// Бесконечность приходит извне (`1e400` в JSON serde отдаёт уже `inf`), а
+    /// `inf - inf` — это NaN: стол с нулевым габаритом либо с NaN в `probe
+    /// --json`. Проверка конечности обязана стоять до нормализации.
+    #[test]
+    fn non_finite_measured_top_is_refused_not_normalized_to_nan() {
+        let mut l = three_panel_layout(4224, 1280);
+        for (m, top) in l.monitors.iter_mut().zip([0.0, 4.98, f64::INFINITY]) {
+            m.top_mm = Some(top);
+        }
+        let e = desk_geometry(&l).expect_err("inf — отказ, а не NaN");
+        assert_eq!(e.rc(), 4);
+        let msg = e.to_string();
+        assert!(msg.contains("DP-5"), "отказ называет панель: {msg}");
+        assert!(msg.contains("inf"), "отказ называет значение: {msg}");
     }
 
     #[test]

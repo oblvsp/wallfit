@@ -305,6 +305,7 @@ mod tests {
                     mm_w: 100.4,
                     mm_h: 100.4,
                     bezel_mm: 0.0,
+                    top_mm: None,
                 },
                 crate::layout::Monitor {
                     name: "B".to_string(),
@@ -315,6 +316,7 @@ mod tests {
                     mm_w: 100.4,
                     mm_h: 100.4,
                     bezel_mm: 0.0,
+                    top_mm: None,
                 },
             ],
             bezels: std::collections::BTreeMap::new(),

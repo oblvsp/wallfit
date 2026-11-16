@@ -30,6 +30,8 @@ struct MonitorDto {
     mm_h: f64,
     #[serde(default)]
     bezel_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    top_mm: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -109,6 +111,7 @@ fn to_dto(layout: &Layout) -> LayoutDto {
                 mm_w: m.mm_w,
                 mm_h: m.mm_h,
                 bezel_mm: m.bezel_mm,
+                top_mm: m.top_mm,
             })
             .collect(),
         bezels: layout.bezels.clone(),
@@ -132,6 +135,7 @@ fn from_dto(dto: LayoutDto) -> Layout {
                 mm_w: m.mm_w,
                 mm_h: m.mm_h,
                 bezel_mm: m.bezel_mm,
+                top_mm: m.top_mm,
             })
             .collect(),
         bezels: dto.bezels,
@@ -171,12 +175,35 @@ pub fn bezels_from_config(path: &Path) -> Result<BTreeMap<String, f64>, Error> {
     let text = std::fs::read_to_string(path)?;
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| config_invalid(path, e.to_string()))?;
-    let raw = match value.get("bezels") {
+    let mut out = number_map(&value, path, "bezels", "bezel")?;
+    // legacy: скаляр `bezel_mm` апстрим превращает в {"*": значение}, но только
+    // когда словарь `bezels` пуст (`settings.py:130-131`). Непустой словарь
+    // перекрывает скаляр: иначе wildcard доживает до `bezel_for` и меняет
+    // рамку панелям, у которых она уже задана по имени.
+    if out.is_empty() {
+        let legacy = value.get("bezel_mm").and_then(|v| v.as_f64());
+        out.extend(legacy.map(|v| ("*".to_string(), v)));
+    }
+    check_bezels(&out)?;
+    Ok(out)
+}
+
+/// Ключ-в-число из уже разобранного JSON: `{"DP-2": 5.0}`. Строка, массив или
+/// число вместо словаря и не-число внутри — `ConfigInvalid` (rc 3), а не
+/// молчаливый пропуск: половина прочитанной карты была бы хуже отказа.
+/// `label` участвует только в сообщении про отдельную запись.
+fn number_map(
+    value: &serde_json::Value,
+    path: &Path,
+    key: &str,
+    label: &str,
+) -> Result<BTreeMap<String, f64>, Error> {
+    let raw = match value.get(key) {
         Some(serde_json::Value::Object(map)) => Some(map.clone()),
         Some(other) => {
             return Err(config_invalid(
                 path,
-                format!("`bezels` must be an object, found {other}"),
+                format!("`{key}` must be an object, found {other}"),
             ))
         }
         None => None,
@@ -191,22 +218,23 @@ pub fn bezels_from_config(path: &Path) -> Result<BTreeMap<String, f64>, Error> {
                 None => {
                     return Err(config_invalid(
                         path,
-                        format!("bezel `{k}` is not a number"),
+                        format!("{label} `{k}` is not a number"),
                     ))
                 }
             }
         }
     }
-    // legacy: скаляр `bezel_mm` апстрим превращает в {"*": значение}, но только
-    // когда словарь `bezels` пуст (`settings.py:130-131`). Непустой словарь
-    // перекрывает скаляр: иначе wildcard доживает до `bezel_for` и меняет
-    // рамку панелям, у которых она уже задана по имени.
-    if out.is_empty() {
-        let legacy = value.get("bezel_mm").and_then(|v| v.as_f64());
-        out.extend(legacy.map(|v| ("*".to_string(), v)));
-    }
-    check_bezels(&out)?;
     Ok(out)
+}
+
+/// `top_mm` из конфига Python-приложения: карта имён панели на её измеренный
+/// верх в мм. Ключа нет — карты нет, и стол считается по-старому из строк
+/// канваса; смысл поля в том, что его заполняет человек с линейкой.
+pub fn tops_from_config(path: &Path) -> Result<BTreeMap<String, f64>, Error> {
+    let text = std::fs::read_to_string(path)?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| config_invalid(path, e.to_string()))?;
+    number_map(&value, path, "top_mm", "top_mm")
 }
 
 /// Вся карта рамок целиком через тот же `check_bezel` (0..=40 мм, §4).
@@ -243,6 +271,21 @@ pub fn apply_bezels(layout: &mut Layout, bezels: &BTreeMap<String, f64>) -> Resu
     }
     layout.bezels = bezels.clone();
     Ok(())
+}
+
+/// Измеренные верха по имени панели ([`tops_from_config`]) — в поле
+/// `Monitor::top_mm`, откуда их читает `desk::desk_geometry`.
+///
+/// Применяется только то, что названо: правило «всё или ничего» живёт там, где
+/// видно число панелей стола, а не здесь. Имя, которого нет среди мониторов,
+/// проходит молча — ровно как имя вне карты рамок; отсутствующий верх той или
+/// иной панели всё равно заметит `desk_geometry` и назовёт его.
+pub fn apply_tops(layout: &mut Layout, tops: &BTreeMap<String, f64>) {
+    for m in &mut layout.monitors {
+        if let Some(value) = tops.get(&m.name) {
+            m.top_mm = Some(*value);
+        }
+    }
 }
 
 /// `$XDG_CONFIG_HOME/wallgen-app/config.json`, иначе `$HOME/.config/...`.
@@ -291,6 +334,7 @@ mod tests {
                 mm_w: 270.0,
                 mm_h: 340.0,
                 bezel_mm: 20.0,
+                top_mm: None,
             }
         );
         assert_eq!(
@@ -304,6 +348,7 @@ mod tests {
                 mm_w: 598.0,
                 mm_h: 336.0,
                 bezel_mm: 5.0,
+                top_mm: None,
             }
         );
         let mut bezels = BTreeMap::new();
@@ -347,6 +392,55 @@ mod tests {
             serde_json::to_string(&to_dto(&read_monitors_from_str(&a, "memory").expect("re-read")))
                 .expect("to json");
         assert_eq!(a, b);
+    }
+
+    /// `top_mm` обязан переживать запись и чтение: `wallfit probe -o FILE`
+    /// пишет раскладку, а `--monitors FILE` читает её обратно. Потеря поля по
+    /// дороге молча вернула бы стол к выводу из строк канваса — ровно тот
+    /// дефект на 33 мм, из-за которого поле появилось.
+    #[test]
+    fn round_trip_keeps_measured_tops() {
+        let l = read_monitors(&fixture("three-monitors-l1933s.json")).expect("reads");
+        let a = serde_json::to_string(&to_dto(&l)).expect("to json");
+        let back = read_monitors_from_str(&a, "memory").expect("re-read");
+        let tops: Vec<Option<f64>> = back.monitors.iter().map(|m| m.top_mm).collect();
+        assert_eq!(tops, vec![Some(0.0), Some(4.98), Some(88.639)]);
+        let b = serde_json::to_string(&to_dto(&back)).expect("to json");
+        assert_eq!(a, b, "повторный дамп обязан совпасть побайтно");
+        assert!(a.contains("88.639"), "верх записан в текст: {a}");
+    }
+
+    /// Ключа `top_mm` в чужом конфиге чаще всего нет — и это не ошибка, а «нет
+    /// измерений, считай по канвасу». Отказ здесь означал бы, что любой стол
+    /// ломается из-за файла приложения, которое про верха не слыхивало.
+    #[test]
+    fn config_without_tops_is_empty_map() {
+        let t = tops_from_config(&fixture("bezels-and-legacy-config.json")).expect("читается");
+        assert!(t.is_empty(), "ключа нет — верхов нет: {t:?}");
+    }
+
+    /// Живой путь: карта из `config.json` ложится в поле по имени панели.
+    /// Имя, которого нет среди мониторов, проходит молча — правило «всё или
+    /// ничего» считает `desk_geometry`, только там видно число панелей.
+    #[test]
+    fn tops_from_config_apply_by_name_and_reach_the_desk() {
+        let t = tops_from_config(&fixture("top-mm-config.json")).expect("читается");
+        assert_eq!(t.get("DP-5"), Some(&88.639));
+        let mut l = read_monitors(&fixture("layout.json")).expect("reads");
+        assert_eq!(l.monitors[0].top_mm, None, "в фикстуре верхов нет");
+        apply_tops(&mut l, &t);
+        let tops: Vec<Option<f64>> = l.monitors.iter().map(|m| m.top_mm).collect();
+        assert_eq!(tops, vec![Some(0.0), Some(4.98)], "DP-5 в карте не имеет монитора: {tops:?}");
+        let d = crate::desk::desk_geometry(&l).expect("обе панели с измеренным верхом");
+        assert!(
+            (d.panels[1].top_mm - 4.98).abs() < 1e-9,
+            "стол считает измеренный верх, а не 200 px плотностью HDMI-0: {}",
+            d.panels[1].top_mm
+        );
+        l.monitors[1].top_mm = None;
+        let e = crate::desk::desk_geometry(&l).expect_err("один верх из двух");
+        assert_eq!(e.rc(), 4);
+        assert!(e.to_string().contains("`DP-2`"), "отказ называет виноватого: {e}");
     }
 
     #[test]

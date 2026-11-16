@@ -386,8 +386,8 @@ mod tests {
             width: 2944,
             height: 1280,
             monitors: vec![
-                Monitor { name: "HDMI-0".into(), x: 0, y: 0, w: 1024, h: 1280, mm_w: 270.0, mm_h: 340.0, bezel_mm: 20.0 },
-                Monitor { name: "DP-2".into(), x: 1024, y: 200, w: 1920, h: 1080, mm_w: 598.0, mm_h: 336.0, bezel_mm: 5.0 },
+                Monitor { name: "HDMI-0".into(), x: 0, y: 0, w: 1024, h: 1280, mm_w: 270.0, mm_h: 340.0, bezel_mm: 20.0, top_mm: None },
+                Monitor { name: "DP-2".into(), x: 1024, y: 200, w: 1920, h: 1080, mm_w: 598.0, mm_h: 336.0, bezel_mm: 5.0, top_mm: None },
             ],
             bezels: BTreeMap::new(),
         })

@@ -341,7 +341,16 @@ pub fn resolve_layout(
     // `--bezels DP-5=7` на живом `xrandr` приносил с собой нули вместо 20 мм
     // HDMI-0 и 5 мм DP-2, и стол молча съезжал на 18 мм.
     bezels_map.extend(explicit);
-    crate::layout::detect(&bezels_map)
+    let mut layout = crate::layout::detect(&bezels_map)?;
+    // Измеренные верха панелей приходят из того же чужого `config.json`, что и
+    // рамки, и с тем же молчанием: ключа `top_mm` нет — стол считается из строк
+    // канваса. Флаг для них свой — только файл `--monitors`, который уже несёт
+    // `top_mm` у каждого монитора.
+    if let Some(p) = config.cloned().or_else(crate::config::default_config_path) {
+        let tops = crate::config::tops_from_config(&p)?;
+        crate::config::apply_tops(&mut layout, &tops);
+    }
+    Ok(layout)
 }
 
 /// `writeln!` в строку не может упасть, но пишет мы в неё, а не
@@ -531,6 +540,9 @@ struct JProbeMonitor {
     /// тоже оттуда), значение поля — фолбэк монитора без записи
     bezel_mm: f64,
     px_per_mm: (Option<f64>, Option<f64>),
+    /// измеренный верх, мм; `null` — стол выведен из строк канваса. Ключ тот
+    /// же, что у `--monitors`-файла, поэтому дамп можно отдать редактору как есть.
+    top_mm: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -577,6 +589,7 @@ pub fn print_probe_json(
                 h: m.h,
                 mm: (m.mm_w, m.mm_h),
                 px_per_mm: (density(m.w, m.mm_w), density(m.h, m.mm_h)),
+                top_mm: m.top_mm,
             })
             .collect(),
     };

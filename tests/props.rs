@@ -130,6 +130,7 @@ fn build(raw: Vec<Raw>, bezel: f64) -> Layout {
                 mm_w,
                 mm_h,
                 bezel_mm: bezel,
+                top_mm: None,
             }
         })
         .collect::<Vec<_>>();

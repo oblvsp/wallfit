@@ -198,6 +198,7 @@ mod tests {
                     mm_w: 270.0,
                     mm_h: 340.0,
                     bezel_mm: 20.0,
+                    top_mm: None,
                 },
                 crate::layout::Monitor {
                     name: "DP-2".into(),
@@ -208,6 +209,7 @@ mod tests {
                     mm_w: 598.0,
                     mm_h: 336.0,
                     bezel_mm: 5.0,
+                    top_mm: None,
                 },
             ],
             bezels: std::collections::BTreeMap::new(),
