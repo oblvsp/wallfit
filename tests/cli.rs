@@ -364,8 +364,8 @@ fn white_wide(s: &Sandbox, name: &str) -> PathBuf {
 }
 
 /// Раскладка стола с добавленным справа LG Flatron L1933S: 1280x1024 в
-/// (2944, 203), рамка 7 мм. `y = 203` — не круглое число, а ближайшее целое,
-/// дающее 50 мм ниже DP-2 (плотность эталона 1280/340 px/mm).
+/// (2944, 197), рамка 7 мм. `y = 197` — не круглое число, а ближайшее целое,
+/// дающее 50 мм ниже DP-2 (плотность эталона 1280/338 px/mm).
 fn three_monitors(s: &Sandbox, width: u32) -> PathBuf {
     let text = std::fs::read_to_string(fixture("three-monitors-l1933s.json")).expect("читается");
     let from = "\"width\": 4224";
@@ -899,6 +899,73 @@ fn bezel_above_forty_is_out_of_range_on_the_live_xrandr_path() {
     let text = std::fs::read_to_string(&overridden).expect("записано");
     let w: serde_json::Value = serde_json::from_str(&text).expect("читается");
     assert_eq!(w["monitors"][0]["bezel_mm"], 0.0, "в файл легла рамка из карты: {text}");
+}
+
+/// Живой путь обязан дополнять `config.json`, а не менять его целиком на флаг.
+/// Замерено 16.11 на настоящем трёхпанельном столе: `probe --bezels DP-5=7`
+/// отдавал `HDMI-0 bezel 0.0` и `DP-2 bezel 0.0`, потому что явная карта
+/// подставлялась вместо конфигурации целиком. Молчаливая потеря 20 мм и 5 мм
+/// сдвигает весь стол, а пользователю неоткуда об этом узнать — он видел
+/// совет «рамку давать только по имени».
+#[test]
+fn bezel_flag_on_the_live_path_adds_to_config_instead_of_replacing_it() {
+    let s = Sandbox::new("bezel-live-merge");
+    let dir = s.xdg().join("wallgen-app");
+    std::fs::create_dir_all(&dir).expect("wallgen-app");
+    std::fs::write(
+        dir.join("config.json"),
+        r#"{"bezels":{"HDMI-0":20.0,"DP-2":5.0}}"#,
+    )
+    .expect("config записан");
+    let probe = |extra: &[&str]| -> serde_json::Value {
+        let mut args: Vec<&str> = vec!["probe", "--json"];
+        args.extend(extra);
+        let got = run(&s)
+            .args(&args)
+            .env("PATH", stub_bin())
+            .env("XRANDR_STUB", "list")
+            .assert()
+            .code(0);
+        serde_json::from_str::<serde_json::Value>(&stdout(&got)).expect("probe json")
+    };
+    // Заглушка даёт HDMI-0 270 мм и DP-2 598 мм при рамках 20 и 5: стол
+    // 20 + 270 + 5 + 598 = 893 мм — та же пара чисел, что в тесте выше.
+    assert_eq!(probe(&[])["desk"]["width_mm"], 893.0, "конфиг без флага");
+    let got = probe(&["--bezels", "DP-2=7"]);
+    assert_eq!(
+        got["monitors"][0]["bezel_mm"], 20.0,
+        "рамка HDMI-0 обязана остаться из config.json: {got}"
+    );
+    assert_eq!(
+        got["monitors"][1]["bezel_mm"], 7.0,
+        "именованный монитор обязан взяться из флага: {got}"
+    );
+    assert_eq!(
+        got["desk"]["width_mm"], 895.0,
+        "стол обязан сдвинуться на 2 мм, а не на 18: {got}"
+    );
+}
+
+/// Парный контроль к тесту выше: `*` остаётся заявлением про весь стол и
+/// перекрывает именованные рамки конфигурации. Без него слияние из R179
+/// молча обесценило бы общий ключ — README именно так его и описывает.
+#[test]
+fn wildcard_bezel_on_the_live_path_overrides_the_whole_config() {
+    let s = Sandbox::new("bezel-live-star");
+    let dir = s.xdg().join("wallgen-app");
+    std::fs::create_dir_all(&dir).expect("wallgen-app");
+    std::fs::write(dir.join("config.json"), r#"{"bezels":{"HDMI-0":20.0,"DP-2":5.0}}"#)
+        .expect("config записан");
+    let got = run(&s)
+        .args(["probe", "--json", "--bezels", "*=7"])
+        .env("PATH", stub_bin())
+        .env("XRANDR_STUB", "list")
+        .assert()
+        .code(0);
+    let v: serde_json::Value = serde_json::from_str(&stdout(&got)).expect("probe json");
+    assert_eq!(v["monitors"][0]["bezel_mm"], 7.0, "общий ключ обязан снять 20 мм: {v}");
+    assert_eq!(v["monitors"][1]["bezel_mm"], 7.0, "общий ключ обязан снять 5 мм: {v}");
+    assert_eq!(v["desk"]["width_mm"], 882.0, "7 + 270 + 7 + 598 = 882 мм: {v}");
 }
 
 /// Битое значение структурированного флага — rc 3 с именем флага в

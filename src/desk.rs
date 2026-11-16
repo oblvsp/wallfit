@@ -485,41 +485,47 @@ mod tests {
             width,
             height,
             monitors: vec![
-                mon("HDMI-0", 0, 0, 1024, 1280, (270.0, 340.0), 20.0),
+                mon("HDMI-0", 0, 0, 1024, 1280, (270.0, 338.0), 20.0),
                 mon("DP-2", 1024, 200, 1920, 1080, (598.0, 336.0), 5.0),
-                mon("DP-0", 2944, 203, 1280, 1024, (376.32, 301.06), 7.0),
+                mon("DP-5", 2944, 197, 1280, 1024, (376.0, 301.0), 7.0),
             ],
             bezels: BTreeMap::new(),
         }
     }
 
-    /// Стол автора плюс LG Flatron L1933S справа: 1280x1024, рамка 7 мм,
-    /// верхний край на 50 мм ниже верха DP-2. Числа взяты из файла-рецепта,
-    /// который человек правит руками, — если он разъедется с тем, что
-    /// считает движок, тест обязан покраснеть здесь, а не в README.
+    /// Стол автора плюс LG Flatron L1933S справа: 1280x1024, рамка 7 мм, верх
+    /// на 50 мм ниже верха DP-2. С 16.11 это не прогноз, а живой стол: монитор
+    /// подключён к `DP-5`, `xrandr` даёт EDID 376x301 мм, раскладка — `+197`.
+    /// Числа ниже сняты прогоном `fit --json` на настоящем столе, поэтому
+    /// фикстура обязана сходиться с ними бит-в-бит: разъедется — тест краснеет
+    /// здесь, а не в README.
     #[test]
-    fn three_monitor_desk_fixture_is_1281_by_355_mm_with_12_mm_gap() {
+    fn three_monitor_desk_fixture_is_1281_by_353_mm_with_12_mm_gap() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/three-monitors-l1933s.json");
         let l = crate::config::read_monitors(&path).expect("фикстура читается");
         let d = desk_geometry(&l).expect("desk");
         assert_eq!(d.panels.len(), 3);
         let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
-        assert!(near(d.width_mm, 1281.32), "ширина стола {}", d.width_mm);
-        assert!(near(d.height_mm, 354.981_875), "высота стола {}", d.height_mm);
+        assert!(near(d.width_mm, 1281.0), "ширина стола {}", d.width_mm);
+        assert!(near(d.height_mm, 353.0203125), "высота стола {}", d.height_mm);
         let (a, b, c) = (&d.panels[0], &d.panels[1], &d.panels[2]);
         assert_eq!((a.left_mm, b.left_mm, c.left_mm), (20.0, 315.0, 925.0));
+        assert_eq!(a.name, "HDMI-0");
+        assert_eq!(c.name, "DP-5", "живой коннектор LG, а не предполагаемый DP-0");
         // зазор DP-2..LG = правая рамка DP-2 плюс левая рамка LG: 5 + 7
         assert!(near(b.left_mm - (a.left_mm + a.width_mm), 25.0));
         assert!(near(c.left_mm - (b.left_mm + b.width_mm), 12.0));
-        // 50 мм ниже DP-2 целым числом пикселей не выражаются: `y = 203` при
-        // плотности эталона 1280/340 px/mm даёт 49.92 мм. Это свойство
-        // пересчёта, а не баг рецепта, и оно заперто числом.
-        assert!(near(c.top_mm, 53.921_875), "верх LG {}", c.top_mm);
-        assert!(near(c.top_mm - b.top_mm, 49.921_875), "смещение LG вниз");
-        assert!(c.top_mm - b.top_mm < 50.0, "203 px — нижняя целая граница");
-        assert!(near(c.width_mm, 376.32) && near(c.height_mm, 301.06));
-        assert_eq!(c.dst, RectPx { x: 2944, y: 203, w: 1280, h: 1024 });
+        // 50 мм ниже DP-2 целым числом пикселей не выражаются: плотность
+        // эталона 1280/338 px/mm, `y = 197` даёт 52.0203125 мм от верха
+        // HDMI-0, а DP-2 сидит на 2.0 мм — остаётся 50.0203125 мм. `196`
+        // дало бы 49.76 мм. Это свойство пересчёта, а не баг рецепта, и оно
+        // заперто числом.
+        assert!(near(c.top_mm, 52.0203125), "верх LG {}", c.top_mm);
+        assert!(near(c.top_mm - b.top_mm, 50.0203125), "смещение LG вниз");
+        assert!(c.top_mm - b.top_mm > 50.0, "197 px — верхняя целая граница");
+        assert!(near(c.width_mm, 376.0) && near(c.height_mm, 301.0));
+        assert_eq!(c.dst, RectPx { x: 2944, y: 197, w: 1280, h: 1024 });
     }
 
     #[test]
@@ -529,7 +535,7 @@ mod tests {
         assert_eq!(e.rc(), 4);
         assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
         let msg = e.to_string();
-        assert!(msg.contains("DP-0"), "в отказе обязан быть виноватый: {msg}");
+        assert!(msg.contains("DP-5"), "в отказе обязан быть виноватый: {msg}");
         assert!(
             !msg.contains("HDMI-0") && !msg.contains("DP-2"),
             "отказ обязан называть только вылезшую панель: {msg}"
@@ -549,7 +555,7 @@ mod tests {
         let e = desk_geometry(&l).expect_err("панель за нижним краем холста — отказ, а не обрез");
         assert_eq!(e.rc(), 4);
         let msg = e.to_string();
-        assert!(msg.contains("DP-0"), "в отказе обязан быть виноватый: {msg}");
+        assert!(msg.contains("DP-5"), "в отказе обязан быть виноватый: {msg}");
         assert!(msg.contains("1284"), "в отказе обязан быть минимальный холст: {msg}");
     }
 
@@ -579,7 +585,7 @@ mod tests {
         assert_eq!(e.rc(), 4);
         assert!(matches!(e, Error::GeometryUnavailable { .. }), "{e}");
         let msg = e.to_string();
-        assert!(msg.contains("DP-0"), "виноватый обязан быть назван: {msg}");
+        assert!(msg.contains("DP-5"), "виноватый обязан быть назван: {msg}");
         assert!(
             msg.contains("4294967296"),
             "минимальный холст обязан быть честным числом, а не заворотом: {msg}"

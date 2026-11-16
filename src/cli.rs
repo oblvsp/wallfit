@@ -278,7 +278,10 @@ pub fn check_number(flag: &str, value: f64, positive: bool) -> Result<(), Error>
 }
 
 /// Приоритет §7: `--monitors` > живой `xrandr`; `--bezels` > `config.json`
-/// апстрима > ничего.
+/// апстрима > ничего. На живом пути `>` означает разное для двух форм флага:
+/// именованный ключ (`DP-5=7`) кладёт своё значение поверх конфигурации,
+/// оставляя соседям их рамки, а общий (`'*=7'`) заменяет карту целиком, потому
+/// что это заявление про весь стол.
 ///
 /// Два молчания здесь на виду, оба по §7:
 /// при `--monitors` файл-раскладка уже несёт свои рамки, поэтому `--config`
@@ -324,14 +327,20 @@ pub fn resolve_layout(
         }
         return Ok(layout);
     }
-    let bezels_map = if !explicit.is_empty() {
-        explicit
+    let mut bezels_map = if explicit.contains_key("*") {
+        // Общий ключ — заявление «на всём столе», он и вправду перекрывает
+        // именованные рамки из `config.json` (README §«Непрерывность в мм»).
+        BTreeMap::new()
     } else {
         match config.cloned().or_else(crate::config::default_config_path) {
             Some(p) => crate::config::bezels_from_config(&p)?,
             None => BTreeMap::new(),
         }
     };
+    // Именованный ключ флага дополняет конфигурацию, а не заменяет её: раньше
+    // `--bezels DP-5=7` на живом `xrandr` приносил с собой нули вместо 20 мм
+    // HDMI-0 и 5 мм DP-2, и стол молча съезжал на 18 мм.
+    bezels_map.extend(explicit);
     crate::layout::detect(&bezels_map)
 }
 
