@@ -34,8 +34,8 @@ def styles_for(mode: str) -> dict[str, tuple[str, str]]:
 
 
 def layout_for(cfg: Config) -> Layout:
-    """Полотно мониторов с учётом ширины физических рамок."""
-    return Layout.detect(cfg.bezels)
+    """Полотно мониторов с учётом рамок и измеренных верхов панелей."""
+    return Layout.detect(cfg.bezels, cfg.top_mm)
 
 
 @dataclass
@@ -138,6 +138,7 @@ def generate(
     layout: Layout | None = None,
 ) -> dict:
     cfg.generated_path.mkdir(parents=True, exist_ok=True)
+    layout = layout or layout_for(cfg)
     use_seed = seed_for(style, seed)
     path = cfg.generated_path / f"{style}-{use_seed:08x}.png"
     if cfg.mode == "classic":
@@ -169,6 +170,7 @@ def generate_many(
     if not styles:
         raise ValueError("нет стилей для генерации")
     count = max(1, min(MAX_BATCH, int(count)))
+    layout = layout or layout_for(cfg)
     out = []
     for i in range(count):
         slug = styles[i % len(styles)]

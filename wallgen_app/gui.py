@@ -41,6 +41,36 @@ def _bezel_summary(cfg) -> str:
         return "не заданы"
     return ", ".join(f"{name} {value:g} мм" for name, value in sorted(bezels.items()))
 
+
+def _tops_summary(cfg) -> str:
+    """Как задан верх панелей: измеренные числа или признание, что не мерили."""
+    tops = cfg.top_mm or {}
+    if not tops:
+        return "не измерен — стол считается по строкам канвы"
+    return ", ".join(f"{name} {value:g} мм" for name, value in sorted(tops.items()))
+
+
+def _schedule_info_text(sch, last_result, legacy, last_tick, cfg) -> str:
+    """Страница расписания: таймер, последняя смена и принятая геометрия стола."""
+    return (
+        "юнит: {unit}\nсостояние: {state} (активен: {act})\nследующий запуск: {nxt}\n"
+        "последний результат: {res}\nстарые таймеры: {legacy}\n"
+        "последняя смена: {last}\nрамки: {bezel}\nверх панелей: {tops}".format(
+            unit=sch["unit"],
+            state=sch["state"],
+            act="да" if sch["active"] else "нет",
+            nxt=sch["next_run"] or "—",
+            res=last_result or "—",
+            legacy=", ".join(legacy) if legacy else "отключены",
+            last=time.strftime("%Y-%m-%d %H:%M", time.localtime(last_tick))
+            if last_tick
+            else "—",
+            bezel=_bezel_summary(cfg),
+            tops=_tops_summary(cfg),
+        )
+    )
+
+
 CSS_TEMPLATE = """
 window, .background {{ background-color: {bg}; color: {text}; }}
 headerbar {{ background-color: {surface}; border-bottom: 1px solid {line}; }}
@@ -873,8 +903,13 @@ class MainWindow(Gtk.ApplicationWindow):
     # Настройки
 
     def _open_settings(self, *_):
+        try:
+            layout = service.layout_for(self.cfg)
+        except Exception as exc:
+            self._say(f"настройки не открыты: {exc}")
+            return
         dlg = Gtk.Dialog(title="Настройки WallGen", transient_for=self, modal=True)
-        dlg.set_default_size(560, -1)
+        dlg.set_default_size(660, -1)
         dlg.add_button("Отмена", Gtk.ResponseType.CANCEL)
         dlg.add_button("Применить", Gtk.ResponseType.APPLY)
         dlg.set_default_response(Gtk.ResponseType.APPLY)
@@ -890,10 +925,12 @@ class MainWindow(Gtk.ApplicationWindow):
         grid.attach(pal_combo, 1, 0, 1, 1)
 
         row = 1
-        grid.attach(Gtk.Label(label="Рамки мониторов, мм", xalign=0), 0, row, 1, 1)
+        grid.attach(Gtk.Label(label="Мониторы", xalign=0), 0, row, 1, 1)
+        grid.attach(Gtk.Label(label="рамка, мм", xalign=0), 1, row, 1, 1)
+        grid.attach(Gtk.Label(label="верх панели, мм", xalign=0), 2, row, 1, 1)
         row += 1
-        layout = service.layout_for(self.cfg)
         bezels = {}
+        tops = {}
         for mon in sorted(layout.monitors, key=lambda m: m.x):
             label = Gtk.Label(label=f"{mon.name} · {mon.w}×{mon.h}", xalign=0)
             label.set_margin_start(12)
@@ -904,6 +941,25 @@ class MainWindow(Gtk.ApplicationWindow):
             spin.set_tooltip_text("ширина физической рамки этого монитора")
             grid.attach(spin, 1, row, 1, 1)
             bezels[mon.name] = spin
+            measured = mon.name in self.cfg.top_mm
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            check = Gtk.CheckButton()
+            check.set_active(measured)
+            check.set_tooltip_text(
+                "верх панели измерен линейкой вниз от самой высокой кромки стола"
+            )
+            top_spin = Gtk.SpinButton.new_with_range(0, 4000, 1.0)
+            top_spin.set_digits(2)
+            top_spin.set_width_chars(8)
+            top_spin.set_value(self.cfg.top_mm.get(mon.name, 0.0))
+            top_spin.set_sensitive(measured)
+            check.connect(
+                "toggled", lambda chk, sp: sp.set_sensitive(chk.get_active()), top_spin
+            )
+            box.pack_start(check, False, False, 0)
+            box.pack_start(top_spin, False, False, 0)
+            grid.attach(box, 2, row, 1, 1)
+            tops[mon.name] = (check, top_spin)
             row += 1
 
         grid.attach(Gtk.Label(label="Комфорт", xalign=0), 0, row, 1, 1)
@@ -924,13 +980,26 @@ class MainWindow(Gtk.ApplicationWindow):
             label="Палитра меняет тему окна и акцент современных стилей. "
             "Классические пресеты сохраняют свои ретро-палитры.\n"
             "Рамка не закрывает пиксели экрана — она задаёт зазор между корпусами. "
-            "Картинка пишется в миллиметрах, поэтому на обоих мониторах она "
-            "одного масштаба, а стык не рвётся."
+            "Картинка пишется в миллиметрах, поэтому на всех мониторах она "
+            "одного масштаба, а стык не рвётся.\n"
+            "Верх панели меряют линейкой вниз от самой высокой кромки стола. "
+            "Без него стол считается по строкам канвы и ошибается на десятки "
+            "миллиметров; задавать его надо сразу у всех мониторов."
         )
         hint.set_xalign(0)
         hint.set_line_wrap(True)
         hint.get_style_context().add_class("hint")
-        grid.attach(hint, 0, row, 2, 1)
+        grid.attach(hint, 0, row, 3, 1)
+
+        def sync_apply(*_):
+            given = sum(1 for check, _ in tops.values() if check.get_active())
+            dlg.set_response_sensitive(
+                Gtk.ResponseType.APPLY, given in (0, len(tops))
+            )
+
+        for check, _ in tops.values():
+            check.connect("toggled", sync_apply)
+        sync_apply()
 
         dlg.get_content_area().add(grid)
         dlg.show_all()
@@ -938,6 +1007,11 @@ class MainWindow(Gtk.ApplicationWindow):
         if response == Gtk.ResponseType.APPLY:
             self.cfg.palette = pal_combo.get_active_id() or self.cfg.palette
             self.cfg.bezels = {name: spin.get_value() for name, spin in bezels.items()}
+            self.cfg.top_mm = {
+                name: spin.get_value()
+                for name, (check, spin) in tops.items()
+                if check.get_active()
+            }
             self.cfg.comfort = comfort.get_active()
             self.cfg.interval_minutes = int(interval.get_active_id() or self.cfg.interval_minutes)
             save_config(self.cfg)
@@ -1042,19 +1116,8 @@ class MainWindow(Gtk.ApplicationWindow):
             f"таймер: {sch['state']} · след. запуск: {sch['next_run'] or '—'}"
         )
         self.schedule_info.set_text(
-            "юнит: {unit}\nсостояние: {state} (активен: {act})\nследующий запуск: {nxt}\n"
-            "последний результат: {res}\nстарые таймеры: {legacy}\n"
-            "последняя смена: {last}\nрамки: {bezel}".format(
-                unit=sch["unit"],
-                state=sch["state"],
-                act="да" if sch["active"] else "нет",
-                nxt=sch["next_run"] or "—",
-                res=desktop.last_run_result() or "—",
-                legacy=", ".join(legacy) if legacy else "отключены",
-                last=time.strftime("%Y-%m-%d %H:%M", time.localtime(state.last_tick))
-                if state.last_tick
-                else "—",
-                bezel=_bezel_summary(cfg),
+            _schedule_info_text(
+                sch, desktop.last_run_result(), legacy, state.last_tick, cfg
             )
         )
         self.syncing = True

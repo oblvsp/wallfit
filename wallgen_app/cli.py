@@ -252,7 +252,12 @@ def main(argv=None) -> int:
     bo.set_defaults(func=lambda a: (print(json.dumps(_bench_one(a.style, service.layout_for(load_config()), a.tmp))), 0)[1])
 
     args = ap.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (ValueError, RuntimeError) as exc:
+        # отказ по геометрии и прочие ошибки пользователя: строка и код, а не трейсбек
+        print(f"ошибка: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

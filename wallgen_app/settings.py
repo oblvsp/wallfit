@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import time
 from dataclasses import dataclass, field, asdict
@@ -64,6 +65,9 @@ class Config:
     palette: str = "v1"
     # ширина физической рамки по имени монитора, мм; «*» — для всех мониторов
     bezels: dict[str, float] = field(default_factory=dict)
+    # измеренный линейкой верх панели по имени монитора, мм вниз от самой
+    # высокой кромки стола; задавать либо у всех мониторов, либо ни у кого
+    top_mm: dict[str, float] = field(default_factory=dict)
 
     @property
     def wall_path(self) -> Path:
@@ -104,6 +108,24 @@ class State:
         return asdict(self)
 
 
+def _tops(raw) -> dict[str, float]:
+    """Измеренные верха панелей: словарь «имя монитора» → миллиметры."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("top_mm должен быть словарём «имя монитора»: миллиметры")
+    out: dict[str, float] = {}
+    for name, value in raw.items():
+        try:
+            mm = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"top_mm: {name} — не число ({value!r})") from None
+        if not math.isfinite(mm):
+            raise ValueError(f"top_mm: {name} — не конечное число ({value!r})")
+        out[str(name)] = mm
+    return out
+
+
 def load_config() -> Config:
     try:
         data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -132,6 +154,7 @@ def load_config() -> Config:
     cfg.bezels = {
         str(k): max(0.0, min(40.0, float(v))) for k, v in cfg.bezels.items()
     }
+    cfg.top_mm = _tops(cfg.top_mm)
     cfg.version = Config.version
     return cfg
 

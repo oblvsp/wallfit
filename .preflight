@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Проверки WallGen, которые не выводятся из стека: тесты и сходимость стола с wallfit.
+# Запускается scripts/preflight.sh как хук проекта; rc 3 у сверки — «не проверено», а не падение.
+set -uo pipefail
+cd "$(dirname "$0")"
+
+fail=0
+
+echo "==> python3 -m unittest discover -s tests -t ."
+if python3 -m unittest discover -s tests -t .; then
+  echo "    ok"
+else
+  echo "    FAILED"
+  fail=1
+fi
+
+echo "==> python3 scripts/verify-geometry.py"
+python3 scripts/verify-geometry.py
+case $? in
+  0) ;;
+  3) echo "    геометрия с wallfit НЕ ПРОВЕРЕНА — бинарь wallfit не найден" ;;
+  *) echo "    FAILED"; fail=1 ;;
+esac
+
+exit $fail
