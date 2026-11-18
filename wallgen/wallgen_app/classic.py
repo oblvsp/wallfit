@@ -17,6 +17,7 @@ from pathlib import Path
 
 from PIL import Image, PngImagePlugin
 
+from . import palettes
 from .engine import DeskGeometryError
 
 TAU = 2.0 * math.pi
@@ -970,6 +971,35 @@ CLASSIC_STYLES: dict[str, tuple[str, str, list]] = {
 CLASSIC_TITLES: dict[str, str] = {slug: title for slug, title, _t, _p in PRESETS}
 
 
+# Утверждённая таблица задачи 8 (docs/superpowers/tables/2026-11-18-accent-roles.json),
+# ключи — индексы во встроенном списке. 02-raster здесь нет по слову пользователя на
+# утверждённую таблицу: его чернила — перестановка по всему списку
+# (`pal[order[(b + shift) % len(order)]]`), поэтому подмена одного индекса даёт не
+# точечный акцент, а переокрашивание полос там, куда перестановка их занесёт.
+ACCENT_ROLES: dict[str, dict[int, str]] = {
+    "09-glenz": {15: "accent"},
+    "15-petscii": {14: "accent", 0: "bg"},
+    "17-vu": {15: "accent", 8: "muted"},
+    "18-palette": {3: "accent"},
+    "19-zx-clash": {0: "bg"},
+}
+
+
+def ink_palette(pal: list, variant, slug: str) -> list:
+    """Чернила объявленного пресета берутся из варианта палитры.
+
+    Длина и порядок списка не меняются: `ramp()` интерполирует по индексу,
+    поэтому перестановка или доводка размера перекрасила бы весь кадр.
+    """
+    roles = ACCENT_ROLES.get(slug)
+    if variant is None or not roles:
+        return list(pal)
+    out = list(pal)
+    for idx, token in roles.items():
+        out[idx] = variant.rgb(token)
+    return out
+
+
 # --------------------------------------------------------------------------
 # Сборка через Pillow
 
@@ -1022,6 +1052,7 @@ def render_classic(
     out_path: Path,
     layout=None,
     scanlines: bool = True,
+    variant=None,
 ) -> dict:
     if slug not in CLASSIC_STYLES:
         raise ValueError(f"неизвестный классический пресет: {slug}")
@@ -1033,7 +1064,10 @@ def render_classic(
             "полотно без миллиметров: Layout собран не из wallfit.probe"
         )
     geo = Geometry.from_desk(layout.desk)
-    title, tech, pal = CLASSIC_STYLES[slug]
+    _title, tech, pal = CLASSIC_STYLES[slug]
+    if variant is None:
+        variant = palettes.get(None)
+    pal = ink_palette(pal, variant, slug)
     t0 = time.time()
     tiles = [
         TECH[tech](*geo.low(i), seed, i, pal, geo)
@@ -1048,7 +1082,7 @@ def render_classic(
     info.add_text("wallgen.mode", "classic")
     info.add_text("wallgen.seed", str(seed))
     info.add_text("wallgen.canvas", f"{geo.canvas_w}x{geo.canvas_h}")
-    info.add_text("wallgen.palette", title)
+    info.add_text("wallgen.palette", variant.title)
     im.save(tmp, "PNG", compress_level=6, pnginfo=info)
     tmp.replace(out_path)
     from .engine import measure
@@ -1063,7 +1097,7 @@ def render_classic(
         "height": geo.canvas_h,
         "elapsed": round(time.time() - t0, 3),
         "size": out_path.stat().st_size,
-        "palette": title,
+        "palette": variant.title,
         "metrics": metrics,
         "metrics_before": metrics,
         "comforted": False,
