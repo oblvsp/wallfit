@@ -2,3 +2,5 @@
 *.png
 !tests/fixtures/*.png
 /.worktrees
+app/target/
+__pycache__/
