@@ -80,50 +80,15 @@ def cmd_status(args):
         "всего обоев: %d (современных %d, классических %d)"
         % (st["total"], st["modern"], st["classic"])
     )
-    sch = st["schedule"]
-    print(f"расписание: {sch['state']} / {sch['unit']} (следующий запуск: {sch['next_run'] or '—'})")
-    if st["legacy_active"]:
-        print("старые таймеры ещё активны:", ", ".join(st["legacy_active"]))
     print("последние показы:")
     for h in st["history"][-5:]:
         print("  ", time.strftime("%Y-%m-%d %H:%M", time.localtime(h.get("ts", 0))), h.get("file"))
     return 0
 
 
-def cmd_schedule(args):
-    cfg = load_config()
-    if args.action == "enable":
-        cfg.schedule_enabled = True
-        save_config(cfg)
-        desktop.ensure_launchers()
-        _print(desktop.enable_schedule(cfg.interval_minutes))
-    elif args.action == "disable":
-        cfg.schedule_enabled = False
-        save_config(cfg)
-        _print(desktop.disable_schedule())
-    elif args.action == "set":
-        cfg.interval_minutes = max(5, args.interval)
-        save_config(cfg)
-        if cfg.schedule_enabled:
-            desktop.ensure_launchers()
-            _print(desktop.enable_schedule(cfg.interval_minutes))
-        else:
-            desktop.write_units(cfg.interval_minutes)
-            _print(desktop.schedule_status())
-    else:
-        _print(desktop.schedule_status())
-    return 0
-
-
 def cmd_restore(args):
     uri = service.restore_original()
     print("восстановлено:", uri)
-    return 0
-
-
-def cmd_migrate(args):
-    moved = desktop.migrate_legacy()
-    print("отключено и убрано:", ", ".join(moved) if moved else "ничего")
     return 0
 
 
@@ -224,16 +189,8 @@ def main(argv=None) -> int:
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_status)
 
-    sc = sub.add_parser("schedule", help="расписание systemd")
-    sc.add_argument("action", nargs="?", default="status", choices=["status", "enable", "disable", "set"])
-    sc.add_argument("--interval", type=int, default=360, help="минут между сменами")
-    sc.set_defaults(func=cmd_schedule)
-
     r = sub.add_parser("restore", help="вернуть исходный фон")
     r.set_defaults(func=cmd_restore)
-
-    m = sub.add_parser("migrate-legacy", help="отключить старые таймеры wallgen-rotate/verify")
-    m.set_defaults(func=cmd_migrate)
 
     p = sub.add_parser("prune", help="почистить старые сгенерированные обои")
     p.add_argument("--keep", type=int, default=None)

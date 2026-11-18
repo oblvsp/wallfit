@@ -55,12 +55,10 @@ class Config:
     version: int = 3
     wall_dir: str = str(DEFAULT_WALL_DIR)
     generated_subdir: str = GENERATED_SUBDIR
-    interval_minutes: int = 360
     regenerate: bool = True
     keep: int = 24
     styles: list[str] = field(default_factory=lambda: list(ALL_STYLES))
     comfort: bool = True
-    schedule_enabled: bool = False
     mode: str = "modern"
     palette: str = "v1"
     # ширина физической рамки по имени монитора, мм; «*» — для всех мониторов
@@ -102,7 +100,6 @@ class State:
     original_uri: str | None = None
     last_tick: float = 0.0
     rotation_index: int = 0
-    legacy_migrated: bool = False
 
     def as_dict(self):
         return asdict(self)
@@ -143,7 +140,6 @@ def load_config() -> Config:
     cfg.styles = [s for s in cfg.styles if s in valid]
     if not cfg.styles:
         cfg.styles = list(ALL_STYLES)
-    cfg.interval_minutes = max(5, int(cfg.interval_minutes))
     cfg.keep = max(1, int(cfg.keep))
     if not isinstance(cfg.bezels, dict):
         cfg.bezels = {}
