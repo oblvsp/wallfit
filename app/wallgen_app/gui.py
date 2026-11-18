@@ -21,17 +21,6 @@ MODES = [
     ("classic", "Classic — демосцена"),
 ]
 
-INTERVALS = [
-    ("30", "каждые 30 минут"),
-    ("60", "каждый час"),
-    ("120", "каждые 2 часа"),
-    ("180", "каждые 3 часа"),
-    ("360", "каждые 6 часов"),
-    ("720", "каждые 12 часов"),
-    ("1440", "раз в сутки"),
-]
-
-
 def _bezel_summary(cfg) -> str:
     """Человеческое описание ширины рамок: по мониторам или сразу для всех."""
     bezels = cfg.bezels or {}
@@ -48,27 +37,6 @@ def _tops_summary(cfg) -> str:
     if not tops:
         return "не измерен — стол считается по строкам канвы"
     return ", ".join(f"{name} {value:g} мм" for name, value in sorted(tops.items()))
-
-
-def _schedule_info_text(sch, last_result, legacy, last_tick, cfg) -> str:
-    """Страница расписания: таймер, последняя смена и принятая геометрия стола."""
-    return (
-        "юнит: {unit}\nсостояние: {state} (активен: {act})\nследующий запуск: {nxt}\n"
-        "последний результат: {res}\nстарые таймеры: {legacy}\n"
-        "последняя смена: {last}\nрамки: {bezel}\nверх панелей: {tops}".format(
-            unit=sch["unit"],
-            state=sch["state"],
-            act="да" if sch["active"] else "нет",
-            nxt=sch["next_run"] or "—",
-            res=last_result or "—",
-            legacy=", ".join(legacy) if legacy else "отключены",
-            last=time.strftime("%Y-%m-%d %H:%M", time.localtime(last_tick))
-            if last_tick
-            else "—",
-            bezel=_bezel_summary(cfg),
-            tops=_tops_summary(cfg),
-        )
-    )
 
 
 CSS_TEMPLATE = """
@@ -200,7 +168,6 @@ class MainWindow(Gtk.ApplicationWindow):
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.stack.add_titled(self._build_library(), "library", "Библиотека")
         self.stack.add_titled(self._build_generate(), "generate", "Генерация")
-        self.stack.add_titled(self._build_schedule(), "schedule", "Расписание")
         # Заголовок окна — сам HeaderBar: иначе Cinnamon рисует вторую полосу поверх.
         self.set_titlebar(self._build_header())
         root.pack_start(self.stack, True, True, 0)
@@ -244,11 +211,6 @@ class MainWindow(Gtk.ApplicationWindow):
         menu.add(image)
         menu_menu = Gtk.Menu()
 
-        self.autostart_item = Gtk.CheckMenuItem(label="Автозапуск по таймеру")
-        self.autostart_item.connect("toggled", self._on_autostart_toggled)
-        menu_menu.append(self.autostart_item)
-        menu_menu.append(Gtk.SeparatorMenuItem())
-
         for label, handler in (
             ("Сгенерировать по всем стилям", self._generate_all),
             ("Настройки…", self._open_settings),
@@ -277,9 +239,6 @@ class MainWindow(Gtk.ApplicationWindow):
         self.status_label.set_xalign(0)
         self.status_label.set_ellipsize(Pango.EllipsizeMode.END)
         bar.pack_start(self.status_label, True, True, 0)
-        self.schedule_label = Gtk.Label(label="расписание: —")
-        self.schedule_label.get_style_context().add_class("mono")
-        bar.pack_end(self.schedule_label, False, False, 0)
         return bar
 
     # ------------------------------------------------------------------
@@ -579,6 +538,46 @@ class MainWindow(Gtk.ApplicationWindow):
         self.gen_preview = Gtk.Image()
         self.gen_preview.set_size_request(900, 392)
         outer.pack_start(card, False, False, 0)
+
+        оборот = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        оборот.get_style_context().add_class("card")
+        otitle = Gtk.Label(label="ОБОРОТ")
+        otitle.get_style_context().add_class("card-title")
+        otitle.set_xalign(0)
+        оборот.pack_start(otitle, False, False, 0)
+
+        grid2 = Gtk.Grid(column_spacing=12, row_spacing=10)
+        grid2.attach(Gtk.Label(label="Хранить файлов", xalign=0), 0, 0, 1, 1)
+        self.keep_spin = Gtk.SpinButton.new_with_range(1, 200, 1)
+        self.keep_spin.set_value(self.cfg.keep)
+        grid2.attach(self.keep_spin, 1, 0, 1, 1)
+        оборот.pack_start(grid2, False, False, 0)
+
+        self.regen_check = Gtk.CheckButton(label="Перегенерировать обои при каждой смене")
+        self.regen_check.set_active(self.cfg.regenerate)
+        оборот.pack_start(self.regen_check, False, False, 0)
+
+        self.style_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        style_scroll = Gtk.ScrolledWindow()
+        style_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        style_scroll.set_size_request(-1, 210)
+        style_scroll.add(self.style_box)
+        оборот.pack_start(style_scroll, False, False, 0)
+        self.style_checks = {}
+        self._rebuild_style_checks()
+
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        save = Gtk.Button(label="Сохранить оборот")
+        save.get_style_context().add_class("suggested-action")
+        save.connect("clicked", self._save_generation)
+        buttons.pack_start(save, True, True, 0)
+        now = Gtk.Button(label="Сменить сейчас")
+        now.set_tooltip_text("сгенерировать и поставить следующий кадр вручную")
+        now.connect("clicked", self._tick_now)
+        buttons.pack_start(now, True, True, 0)
+        оборот.pack_start(buttons, False, False, 0)
+        outer.pack_start(оборот, False, False, 0)
+
         outer.pack_start(self.gen_preview, True, True, 0)
 
         self._rebuild_style_combo()
@@ -724,97 +723,6 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh_status()
         return False
 
-    # ------------------------------------------------------------------
-    # Расписание
-
-    def _build_schedule(self):
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        outer.set_border_width(16)
-
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        card.get_style_context().add_class("card")
-        title = Gtk.Label(label="АВТОМАТИЧЕСКАЯ СМЕНА")
-        title.get_style_context().add_class("card-title")
-        title.set_xalign(0)
-        card.pack_start(title, False, False, 0)
-
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        self.auto_switch = Gtk.Switch()
-        self.auto_switch.set_valign(Gtk.Align.CENTER)
-        row.pack_start(self.auto_switch, False, False, 0)
-        row.pack_start(Gtk.Label(label="Менять фон по расписанию"), False, False, 0)
-        card.pack_start(row, False, False, 0)
-
-        grid = Gtk.Grid(column_spacing=12, row_spacing=10)
-        grid.attach(Gtk.Label(label="Интервал", xalign=0), 0, 0, 1, 1)
-        self.interval_combo = Gtk.ComboBoxText()
-        for value, text in INTERVALS:
-            self.interval_combo.append(value, text)
-        self.interval_combo.set_active_id("360")
-        grid.attach(self.interval_combo, 1, 0, 1, 1)
-
-        grid.attach(Gtk.Label(label="Хранить файлов", xalign=0), 0, 1, 1, 1)
-        self.keep_spin = Gtk.SpinButton.new_with_range(1, 200, 1)
-        self.keep_spin.set_value(self.cfg.keep)
-        grid.attach(self.keep_spin, 1, 1, 1, 1)
-        card.pack_start(grid, False, False, 0)
-
-        self.regen_check = Gtk.CheckButton(label="Перегенерировать обои при каждой смене")
-        self.regen_check.set_active(self.cfg.regenerate)
-        card.pack_start(self.regen_check, False, False, 0)
-
-        self.style_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.style_box.set_size_request(-1, 0)
-        style_scroll = Gtk.ScrolledWindow()
-        style_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        style_scroll.set_size_request(-1, 210)
-        style_scroll.add(self.style_box)
-        card.pack_start(style_scroll, False, False, 0)
-        self.style_checks = {}
-        self._rebuild_style_checks()
-
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        save = Gtk.Button(label="Сохранить и применить")
-        save.get_style_context().add_class("suggested-action")
-        save.connect("clicked", self._save_schedule)
-        buttons.pack_start(save, True, True, 0)
-        now = Gtk.Button(label="Сменить сейчас")
-        now.connect("clicked", self._tick_now)
-        buttons.pack_start(now, True, True, 0)
-        card.pack_start(buttons, False, False, 0)
-        outer.pack_start(card, False, False, 0)
-
-        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        info.get_style_context().add_class("card")
-        ititle = Gtk.Label(label="СОСТОЯНИЕ СИСТЕМЫ")
-        ititle.get_style_context().add_class("card-title")
-        ititle.set_xalign(0)
-        info.pack_start(ititle, False, False, 0)
-        self.schedule_info = Gtk.Label(label="—")
-        self.schedule_info.set_xalign(0)
-        self.schedule_info.set_line_wrap(True)
-        self.schedule_info.get_style_context().add_class("mono")
-        info.pack_start(self.schedule_info, False, False, 0)
-
-        self.legacy_btn = Gtk.Button(label="Отключить старые таймеры WallGen")
-        self.legacy_btn.connect("clicked", self._migrate_legacy)
-        info.pack_start(self.legacy_btn, False, False, 0)
-        outer.pack_start(info, False, False, 0)
-        self._sync_schedule_form()
-        return outer
-
-    def _sync_schedule_form(self):
-        """Заполняет форму расписания сохранённым конфигом.
-
-        Вызывается только при сборке формы и после сохранения: refresh_status()
-        не должен затирать несохранённые правки пользователя.
-        """
-        for value, _ in INTERVALS:
-            if int(value) == self.cfg.interval_minutes:
-                self.interval_combo.set_active_id(value)
-        self.keep_spin.set_value(self.cfg.keep)
-        self.regen_check.set_active(self.cfg.regenerate)
-
     def _rebuild_style_checks(self):
         for child in self.style_box.get_children():
             self.style_box.remove(child)
@@ -828,63 +736,17 @@ class MainWindow(Gtk.ApplicationWindow):
             self.style_box.add(check)
         self.style_box.show_all()
 
-    def _migrate_legacy(self, *_):
-        try:
-            moved = desktop.migrate_legacy()
-            self._say(
-                "старые таймеры отключены"
-                if moved or not desktop.legacy_active()
-                else "старые таймеры не отключились"
-            )
-        except Exception as exc:
-            self._say(f"ошибка: {exc}")
-        self.refresh_status()
-
-    def _save_schedule(self, *_):
+    def _save_generation(self, *_):
         cfg = self.cfg
-        cfg.interval_minutes = int(self.interval_combo.get_active_id() or 360)
         cfg.keep = self.keep_spin.get_value_as_int()
         cfg.regenerate = self.regen_check.get_active()
         cfg.styles = [slug for slug, chk in self.style_checks.items() if chk.get_active()]
         if not cfg.styles:
             self._say("нужен хотя бы один стиль в ротации")
             return
-        cfg.schedule_enabled = self.auto_switch.get_active()
         save_config(cfg)
-        try:
-            desktop.ensure_launchers()
-            if cfg.schedule_enabled:
-                desktop.enable_schedule(cfg.interval_minutes)
-                self._say("расписание включено")
-            else:
-                desktop.disable_schedule()
-                self._say("расписание выключено")
-        except Exception as exc:
-            self._say(f"ошибка systemd: {exc}")
         self.refresh_status()
-
-    def _on_autostart_toggled(self, item):
-        if self.syncing:
-            return
-        want = item.get_active()
-        self.cfg.schedule_enabled = want
-        try:
-            desktop.ensure_launchers()
-            if want:
-                desktop.enable_schedule(self.cfg.interval_minutes)
-                self._say("автозапуск включён")
-            else:
-                desktop.disable_schedule()
-                self._say("автозапуск выключен")
-        except Exception as exc:
-            self._say(f"ошибка systemd: {exc}")
-            self.syncing = True
-            item.set_active(not want)
-            self.syncing = False
-            self.cfg.schedule_enabled = not want
-            return
-        save_config(self.cfg)
-        self.refresh_status()
+        self._say("оборот сохранён")
 
     def _tick_now(self, *_):
         self._say("выполняю цикл…")
@@ -968,14 +830,6 @@ class MainWindow(Gtk.ApplicationWindow):
         grid.attach(comfort, 1, row, 1, 1)
         row += 1
 
-        grid.attach(Gtk.Label(label="Таймер, мин", xalign=0), 0, row, 1, 1)
-        interval = Gtk.ComboBoxText()
-        for value, text in INTERVALS:
-            interval.append(value, text)
-        interval.set_active_id(str(self.cfg.interval_minutes))
-        grid.attach(interval, 1, row, 1, 1)
-        row += 1
-
         hint = Gtk.Label(
             label="Палитра меняет тему окна и акцент современных стилей. "
             "Классические пресеты сохраняют свои ретро-палитры.\n"
@@ -1013,13 +867,11 @@ class MainWindow(Gtk.ApplicationWindow):
                 if check.get_active()
             }
             self.cfg.comfort = comfort.get_active()
-            self.cfg.interval_minutes = int(interval.get_active_id() or self.cfg.interval_minutes)
             save_config(self.cfg)
             self.variant = palettes.get(self.cfg.palette)
             apply_palette(self.variant.tokens)
             self._apply_palette(self.variant)
             self._rebuild_palette_menu()
-            self._sync_schedule_form()
             self._say("настройки сохранены")
             self.refresh_status()
         dlg.destroy()
@@ -1101,33 +953,17 @@ class MainWindow(Gtk.ApplicationWindow):
                     self.status_thumb.set_from_pixbuf(pix)
             except Exception:
                 pass
-        sch = desktop.schedule_status()
         state = load_state()
-        legacy = desktop.legacy_active()
         parts = [
             f"сейчас: {cur.name if cur else '—'}",
             f"всего: {len(self.items)}",
             f"режим: {dict(MODES).get(cfg.mode, cfg.mode)}",
         ]
-        if legacy:
-            parts.append("старые таймеры активны — отключить?")
+        parts.append(
+            "пуск: " + (time.strftime("%Y-%m-%d %H:%M", time.localtime(state.last_tick))
+                        if state.last_tick else "—")
+        )
         self.status_label.set_text("   ·   ".join(parts))
-        self.schedule_label.set_text(
-            f"таймер: {sch['state']} · след. запуск: {sch['next_run'] or '—'}"
-        )
-        self.schedule_info.set_text(
-            _schedule_info_text(
-                sch, desktop.last_run_result(), legacy, state.last_tick, cfg
-            )
-        )
-        self.syncing = True
-        self.auto_switch.set_active(sch["enabled"])
-        self.autostart_item.set_active(sch["enabled"])
-        self.syncing = False
-        self.legacy_btn.set_sensitive(bool(legacy))
-        self.legacy_btn.set_label(
-            "Отключить старые таймеры WallGen" if legacy else "Старые таймеры отключены"
-        )
 
 
 def main() -> int:
