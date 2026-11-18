@@ -144,7 +144,8 @@ def generate(
     if cfg.mode == "classic":
         if style not in classic.CLASSIC_STYLES:
             raise ValueError(f"неизвестный классический пресет: {style}")
-        res = classic.render_classic(style, use_seed, path, layout=layout)
+        res = classic.render_classic(style, use_seed, path, layout=layout,
+                                     variant=palettes.get(cfg.palette))
     else:
         if style not in STYLES:
             raise ValueError(f"неизвестный стиль: {style}")
