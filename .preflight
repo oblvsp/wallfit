@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Один гейт на слитое дерево: python-тесты, rust-тесты, rust-lint. Ветка сверки
+# геометрии удалена вместе с самой второй реализацией (спека слияния §2 и §7).
+set -uo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$root" || exit 2
+fail=0
+echo "== python: unittest"
+python3 -m unittest discover -s app/tests -t app 2>&1 | tail -4 || fail=1
+echo "== rust: nextest"
+cargo nextest run 2>&1 | tail -4 || fail=1
+echo "== rust: clippy"
+cargo clippy --all-targets -- -D warnings 2>&1 | tail -4 || fail=1
+[ "$fail" = 0 ] && echo "PASS" || echo "FAIL: смотри вывод выше"
+exit "$fail"

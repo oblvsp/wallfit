@@ -9,11 +9,9 @@ from __future__ import annotations
 
 import math
 import random
-import re
-import subprocess
 import time
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
@@ -174,18 +172,11 @@ class Monitor:
     y: int
     w: int
     h: int
-    mm_w: int = 0
-    mm_h: int = 0
+    mm_w: float = 0.0
+    mm_h: float = 0.0
     bezel_mm: float = 0.0
     # измеренный верх панели, мм вниз от самой высокой кромки стола; None — не мерили
     top_mm: float | None = None
-
-    @property
-    def dpi(self) -> float:
-        """Точек на дюйм по физической ширине; 0 — размер неизвестен."""
-        if self.mm_w <= 0:
-            return 0.0
-        return self.w / (self.mm_w / 25.4)
 
 
 def bezel_for(bezels: dict[str, float], name: str) -> float:
@@ -195,102 +186,12 @@ def bezel_for(bezels: dict[str, float], name: str) -> float:
     return float(bezels.get("*", 0.0))
 
 
-def top_for(tops: dict[str, float], name: str) -> float | None:
-    """Измеренный верх этой панели; общего ключа «*» у верха быть не может."""
-    value = tops.get(name)
-    return None if value is None else float(value)
-
-
-def panel_mm(w: int, h: int, mm_w: int, mm_h: int) -> tuple[int, int]:
-    """Физический размер панели с учётом поворота экрана.
-
-    xrandr отдаёт размер в родной ориентации панели: у повёрнутого Acer 17"
-    это 340×270 мм, а режим портретный 1024×1280, и стороны не совпадают
-    с режимом. У LCD пиксель квадратный, поэтому если с переставленными
-    сторонами масштаб по осям выравнивается — экран повёрнут и стороны
-    надо поменять местами.
-    """
-    if mm_w <= 0 or mm_h <= 0:
-        return mm_w, mm_h
-    direct = (w / mm_w) * (mm_h / h)
-    swapped = (w / mm_h) * (mm_w / h)
-    if abs(direct - 1.0) > 0.03 and abs(swapped - 1.0) <= 0.03:
-        return mm_h, mm_w
-    return mm_w, mm_h
-
-
 @dataclass(frozen=True)
 class Layout:
     width: int
     height: int
     monitors: tuple[Monitor, ...]
-    bezels: dict[str, float] = field(default_factory=dict)
-    tops: dict[str, float] = field(default_factory=dict)
     desk: "Desk | None" = None         # миллиметры из wallfit probe --json; в python они не считаются
-
-    @classmethod
-    def detect(
-        cls,
-        bezels: dict[str, float] | None = None,
-        tops: dict[str, float] | None = None,
-    ) -> "Layout":
-        bezels = {str(k): float(v) for k, v in (bezels or {}).items()}
-        tops = {str(k): float(v) for k, v in (tops or {}).items()}
-        try:
-            out = subprocess.run(
-                ["xrandr", "--listmonitors"], capture_output=True, text=True, timeout=5
-            ).stdout
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise DeskGeometryError(
-                "xrandr не ответил (%s) — полотно мониторов неизвестно"
-                % type(exc).__name__
-            ) from exc
-        mon = []
-        for line in out.splitlines():
-            m = re.search(
-                r"(\d+)/(\d+)x(\d+)/(\d+)\+(-?\d+)\+(-?\d+)", line
-            )
-            if not m:
-                continue
-            w, mm_w, h, mm_h, x, y = (int(v) for v in m.groups())
-            name = line.split()[-1]
-            mm_w, mm_h = panel_mm(w, h, mm_w, mm_h)
-            mon.append(
-                Monitor(
-                    name,
-                    x,
-                    y,
-                    w,
-                    h,
-                    mm_w,
-                    mm_h,
-                    bezel_for(bezels, name),
-                    top_for(tops, name),
-                )
-            )
-        if not mon:
-            raise DeskGeometryError(
-                "xrandr не вернул ни одного монитора — полотно неизвестно"
-            )
-        x0 = min(m.x for m in mon)
-        y0 = min(m.y for m in mon)
-        x1 = max(m.x + m.w for m in mon)
-        y1 = max(m.y + m.h for m in mon)
-        shifted = tuple(
-            Monitor(
-                m.name,
-                m.x - x0,
-                m.y - y0,
-                m.w,
-                m.h,
-                m.mm_w,
-                m.mm_h,
-                m.bezel_mm,
-                m.top_mm,
-            )
-            for m in mon
-        )
-        return cls(x1 - x0, y1 - y0, shifted, bezels, tops)
 
     @property
     def aspect(self) -> float:
@@ -312,130 +213,12 @@ class Layout:
             "width": self.width,
             "height": self.height,
             "monitors": [m.__dict__ for m in self.monitors],
-            "bezels": dict(self.bezels),
-            "tops": dict(self.tops),
             "desk": None if self.desk is None else self.desk.raw,
         }
 
 
-@dataclass(frozen=True)
-class DeskPanel:
-    """Панель монитора: физический прямоугольник в мм и её срез на канвасе."""
-
-    monitor: Monitor
-    left_mm: float
-    top_mm: float
-    width_mm: float
-    height_mm: float
-    canvas_x: int
-    canvas_y: int
-    canvas_w: int
-    canvas_h: int
-
-    @property
-    def px_per_mm_x(self) -> float:
-        return self.canvas_w / max(1e-6, self.width_mm)
-
-    @property
-    def px_per_mm_y(self) -> float:
-        return self.canvas_h / max(1e-6, self.height_mm)
-
-
-@dataclass(frozen=True)
-class Desk:
-    """Раскладка рабочего стола в миллиметрах — в этих размерах пишется картинка."""
-
-    panels: tuple[DeskPanel, ...]
-    left_mm: float
-    top_mm: float
-    width_mm: float
-    height_mm: float
-
-    @property
-    def aspect(self) -> float:
-        return self.width_mm / max(1e-6, self.height_mm)
-
-
-MAX_TOP_SPAN_MM = 10_000.0  # десять метров стола — дальше только ошибка замера
-
-
 class DeskGeometryError(ValueError):
     """Измеренные верха есть, но стола из них не получается."""
-
-
-def measured_tops(mons: tuple[Monitor, ...]) -> list[float] | None:
-    """Верха панелей из измерений, приведённые к верхней кромке стола.
-
-    None — замеров нет, вертикаль выводится из строк канвы. Правило
-    «всё или ничего»: частичный словарь смешал бы измеренную панель с
-    выведенной, а это ровно та ошибка, на которой LG отстаёт на 36.6 мм.
-    """
-    given = [m.top_mm for m in mons]
-    if all(v is None for v in given):
-        return None
-    missing = [m.name for m, v in zip(mons, given) if v is None]
-    if missing:
-        raise DeskGeometryError(
-            "top_mm: верх панели измерен не у всех мониторов — есть %d из %d, "
-            "нет у %s. Задайте его у всех или уберите совсем, тогда стол "
-            "сойдётся по строкам канвы."
-            % (len(given) - len(missing), len(given), ", ".join(missing))
-        )
-    values = [float(v) for v in given]
-    for m, v in zip(mons, values):
-        if not math.isfinite(v):
-            raise DeskGeometryError(f"top_mm: {m.name} — не миллиметры ({v!r})")
-    span = max(values) - min(values)
-    if span > MAX_TOP_SPAN_MM:
-        raise DeskGeometryError(
-            "top_mm: разброс верхов %.1f мм больше %d мм — проверьте, что мерили "
-            "вниз от самой высокой кромки стола." % (span, int(MAX_TOP_SPAN_MM))
-        )
-    base = min(values)
-    return [v - base for v in values]
-
-
-def desk_geometry(layout: Layout) -> Desk | None:
-    """Физическая раскладка мониторов: панели в мм, корпуса стоят вплотную.
-
-    Мониторы выстроены по порядку канвы, между корпусами — рамки: у первого
-    справа и у второго слева, вместе они и есть зазор между видимыми картинками.
-    Вертикаль берётся из измеренных верхов панелей (top_mm); без измерений —
-    из совпадения краёв канвы, а это догадка, и она ошибается на десятки мм.
-    None — физические размеры неизвестны, тогда картинка строится в пикселях.
-    """
-    mons = tuple(sorted(layout.monitors, key=lambda m: (m.x, m.y)))
-    if not mons or any(m.mm_w <= 0 or m.mm_h <= 0 for m in mons):
-        return None
-    ref = mons[0]
-    ref_px_y = ref.h / ref.mm_h
-    tops = measured_tops(mons)
-    left = 0.0
-    raw: list[list] = []
-    for m in mons:
-        raw.append([m, left + m.bezel_mm, 0.0, float(m.mm_w), float(m.mm_h)])
-        left += m.mm_w + 2 * m.bezel_mm
-    if tops is None:
-        for p in raw[1:]:
-            m = p[0]
-            if abs((m.y + m.h) - (ref.y + ref.h)) <= 1:
-                p[2] = raw[0][4] - p[4]  # нижние края панелей совпадают
-            elif abs(m.y - ref.y) <= 1:
-                p[2] = raw[0][2]  # верхние края панелей совпадают
-            else:
-                p[2] = raw[0][2] + (m.y - ref.y) / ref_px_y
-    else:
-        for p, top in zip(raw, tops):
-            p[2] = top
-    panels = tuple(
-        DeskPanel(p[0], p[1], p[2], p[3], p[4], p[0].x, p[0].y, p[0].w, p[0].h)
-        for p in raw
-    )
-    left_mm = min(p.left_mm for p in panels)
-    right_mm = max(p.left_mm + p.width_mm for p in panels)
-    top_mm = min(p.top_mm for p in panels)
-    bottom_mm = max(p.top_mm + p.height_mm for p in panels)
-    return Desk(panels, left_mm, top_mm, right_mm - left_mm, bottom_mm - top_mm)
 
 
 def coarse_size(layout: Layout):
@@ -1147,7 +930,7 @@ def desk_scale(desk: Desk, layout: Layout) -> float:
     Берём столько, сколько нужно мониторам, чтобы панель не растягивалась,
     но не больше бюджета по памяти.
     """
-    need = max(max(p.px_per_mm_x, p.px_per_mm_y) for p in desk.panels)
+    need = max(max(p.px_per_mm) for p in desk.panels)
     budget = math.sqrt(
         DESK_PIXEL_BUDGET * layout.width * layout.height
         / max(1e-6, desk.width_mm * desk.height_mm)
@@ -1165,15 +948,15 @@ def render_desk(style: Style, seed: int, layout: Layout, desk: Desk, k: float) -
     q = desk_scale(desk, layout)
     w = max(1, int(round(desk.width_mm * q)))
     h = max(1, int(round(desk.height_mm * q)))
-    desk_layout = Layout(w, h, layout.monitors, layout.bezels, layout.tops)
+    desk_layout = Layout(w, h, layout.monitors, desk=layout.desk)
     picture = _render_at(style, seed, desk_layout, k)
 
     canvas = Image.new("RGB", (layout.width, layout.height), BG)
     for p in desk.panels:
-        x0 = (p.left_mm - desk.left_mm) / desk.width_mm * w
-        y0 = (p.top_mm - desk.top_mm) / desk.height_mm * h
-        x1 = (p.left_mm + p.width_mm - desk.left_mm) / desk.width_mm * w
-        y1 = (p.top_mm + p.height_mm - desk.top_mm) / desk.height_mm * h
+        x0 = (p.mm_rect[0] - desk.left_mm) / desk.width_mm * w
+        y0 = (p.mm_rect[1] - desk.top_mm) / desk.height_mm * h
+        x1 = x0 + p.mm_rect[2] / desk.width_mm * w
+        y1 = y0 + p.mm_rect[3] / desk.height_mm * h
         box = (
             max(0, min(w - 1, int(x0))),
             max(0, min(h - 1, int(y0))),
@@ -1182,8 +965,8 @@ def render_desk(style: Style, seed: int, layout: Layout, desk: Desk, k: float) -
         )
         if box[2] <= box[0] or box[3] <= box[1]:
             continue
-        tile = picture.crop(box).resize((p.canvas_w, p.canvas_h), Image.Resampling.BICUBIC)
-        canvas.paste(tile, (p.canvas_x, p.canvas_y))
+        tile = picture.crop(box).resize((p.canvas[2], p.canvas[3]), Image.Resampling.BICUBIC)
+        canvas.paste(tile, (p.canvas[0], p.canvas[1]))
     return canvas
 
 
@@ -1196,16 +979,21 @@ def render(
 ) -> RenderResult:
     if style not in STYLES:
         raise ValueError(f"неизвестный стиль: {style}")
-    layout = layout or Layout.detect()
-    desk = desk_geometry(layout)
+    if layout is None:
+        raise DeskGeometryError(
+            "полотно без миллиметров: Layout собран не из wallfit.probe"
+        )
+    desk = layout.desk
+    if desk is None:
+        raise DeskGeometryError(
+            "полотно без миллиметров: Layout собран не из wallfit.probe"
+        )
     st = STYLES[style]
     t0 = time.time()
 
     k = 1.0
 
     def draw(intensity: float) -> Image.Image:
-        if desk is None:
-            return _render_at(st, seed, layout, intensity)
         return render_desk(st, seed, layout, desk, intensity)
 
     im = draw(k)

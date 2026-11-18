@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import classic, desktop, palettes
+from . import classic, desktop, palettes, wallfit
 from .engine import Layout, STYLES, apply_palette, render, seed_for
 from .settings import (
     Config,
@@ -34,8 +34,8 @@ def styles_for(mode: str) -> dict[str, tuple[str, str]]:
 
 
 def layout_for(cfg: Config) -> Layout:
-    """Полотно мониторов с учётом рамок и измеренных верхов панелей."""
-    return Layout.detect(cfg.bezels, cfg.top_mm)
+    """Полотно и миллиметры стола — из движка, единственный источник (спека §2)."""
+    return wallfit.layout()
 
 
 @dataclass
