@@ -222,12 +222,26 @@ def _is_own(uri: str) -> bool:
     return "wallgen" in uri.lower()
 
 
+def _uri_path(uri: str) -> Path | None:
+    """Путь из file://-URI; не file:// — None (проверять нечего)."""
+    from urllib.parse import unquote, urlparse
+    parsed = urlparse(uri)
+    if parsed.scheme != "file":
+        return None
+    return Path(unquote(parsed.path))
+
+
 def restore_original(cfg: Config | None = None) -> str:
     cfg = cfg or load_config()
     state = load_state()
     uri = state.original_uri or desktop.legacy_original_uri()
     if not uri:
         raise RuntimeError("не сохранён исходный фон")
+    path = _uri_path(uri)
+    if path is not None and not path.exists():
+        raise RuntimeError(
+            f"исходный фон исчез с диска: {path} — откат невозможен, "
+            "поставьте обои заново или поправьте original_uri в state.json")
     desktop.restore_uri(uri)
     state.current = None
     save_state(state)
