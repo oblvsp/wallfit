@@ -3,3 +3,4 @@
 !tests/fixtures/*.png
 /.worktrees
 __pycache__/
+docs/superpowers/tables/accent-frames/
