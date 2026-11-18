@@ -1,0 +1,75 @@
+"""38 имён из §6.1 — проверка против таблицы, а не против кода."""
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from wallgen_app import classic, engine, settings
+
+MODERN = {
+    "aurora": "СИЯНИЕ-01", "deepfield": "ПОЛЕ-07", "orbit": "ОРБИТА-12",
+    "gridhorizon": "СЕТКА-04", "dune": "ГРЯДА-09", "rain": "ОСАДКИ-02",
+    "marble": "ПРОЖИЛКИ-06", "mist": "СЛОЙ-03", "lattice": "РОМБ-08",
+    "bokeh": "ПЯТНО-05", "ridge": "ХРЕБЕТ-10", "ripple": "ВОЛНА-11",
+    "mesh": "МЕШ-13", "strata": "ПОРОДА-14",
+}
+CLASSIC = {
+    "01-copper": "Медь", "02-raster": "Растровые полосы", "03-plasma": "Плазма",
+    "04-fire": "Огонь", "05-starfield": "Звёздное поле", "06-tunnel": "Туннель",
+    "07-rotozoom": "Ротозум", "08-twister": "Вихрь", "09-glenz": "Гленц",
+    "10-boing": "Бойнг", "11-metaballs": "Метасферы", "12-xor": "Исключающее ИЛИ",
+    "13-mandelbrot": "Мандельброт", "14-mode7": "Режим 7", "15-petscii": "PETSCII",
+    "16-vectors": "Векторы", "17-vu": "Индикатор уровня",
+    "18-palette": "Лестница палитры", "19-zx-clash": "Стычка на ZX",
+    "20-copper-sky": "Медное небо",
+}
+PALETTE = {"v0": "V0 · Натив", "v1": "V1 · Мятный", "v2": "V2 · Сад", "v3": "V3 · Сумерки"}
+
+
+class Modern(unittest.TestCase):
+    def test_fourteen_titles(self):
+        self.assertEqual({s: st.title for s, st in engine.STYLES.items()}, MODERN)
+
+    def test_counts(self):
+        """`styles_for()` в дереве нет: modern = `settings.ALL_STYLES` (`:27-41`),
+        classic = `classic.CLASSIC_TITLES`, объединение = `settings.known_styles()` (`:46-50`).
+        """
+        self.assertEqual(len(settings.ALL_STYLES), 14)
+        self.assertEqual(len(classic.CLASSIC_TITLES), 20)
+        self.assertEqual(len(settings.known_styles()), 34)
+        self.assertEqual(len(MODERN) + len(CLASSIC), 34)
+
+
+class Classic(unittest.TestCase):
+    def test_twenty_titles_and_unchanged_slugs(self):
+        self.assertEqual({slug: title for slug, title, _t, _p in classic.PRESETS}, CLASSIC)
+        self.assertEqual([slug for slug, _t, _tech, _p in classic.PRESETS],
+                         sorted(CLASSIC, key=lambda s: int(s.split("-")[0])),
+                         "числовой префикс = порядок показа, сортировка не менялась")
+
+
+class PaletteFile(unittest.TestCase):
+    def test_four_variant_titles(self):
+        raw = json.loads((Path(__file__).resolve().parents[1] / "wallgen_app" / "palette.json")
+                         .read_text(encoding="utf-8"))
+        self.assertEqual({k: v["title"] for k, v in raw["variants"].items()}, PALETTE)
+        self.assertEqual(raw["recommended"], "v1")
+        for v in raw["variants"].values():          # происхождение и лицензия не тронуты
+            self.assertIn("license", v)
+
+
+class Search(unittest.TestCase):
+    def test_filter_matches_both_slug_and_title(self):
+        src = (Path(__file__).resolve().parents[1] / "wallgen_app" / "gui.py").read_text(
+            encoding="utf-8")
+        # якорь `query not in` живёт и до, и после правки; якорь по `item.path.name.lower()`
+        # из брифа исчезает вместе с самой заменяемой строкой, и тест падал бы уже зелёным
+        line = next(l for l in src.splitlines() if "hay = f" in l)
+        self.assertIn("item.style", line, "поиск не сравнивает запрос со слагом")
+
+
+if __name__ == "__main__":
+    unittest.main()

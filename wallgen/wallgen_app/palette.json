@@ -27,7 +27,7 @@
   "recommended": "v1",
   "variants": {
     "v0": {
-      "title": "V0 · Native",
+      "title": "V0 · Натив",
       "tag": "минимум риска",
       "source": "Mint-Y-Dark-Teal + Papirus-Dark + Inter / JetBrains Mono",
       "license": "GPL-3.0 / OFL-1.1",
@@ -46,7 +46,7 @@
       }
     },
     "v1": {
-      "title": "V1 · Lmintai",
+      "title": "V1 · Мятный",
       "tag": "рекомендую",
       "source": "Mint-Y-Dark, перекрашена в токены хаба + Papirus-Dark + Inter / JetBrains Mono",
       "license": "GPL-3.0 / OFL-1.1",
@@ -65,7 +65,7 @@
       }
     },
     "v2": {
-      "title": "V2 · Orchis Green",
+      "title": "V2 · Сад",
       "tag": "материал",
       "source": "Orchis Dark (green) + Papirus-Dark + Inter / JetBrains Mono",
       "license": "GPL-3.0 / OFL-1.1",
@@ -84,7 +84,7 @@
       }
     },
     "v3": {
-      "title": "V3 · Dracula",
+      "title": "V3 · Сумерки",
       "tag": "контраст",
       "source": "Dracula GTK + Papirus-Dark + Inter / JetBrains Mono",
       "license": "GPL-3.0 / OFL-1.1",
