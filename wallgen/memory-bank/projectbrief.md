@@ -1,4 +1,4 @@
-# MintRicing — краткое описание
+# WallGen — краткое описание
 
 WallGen: процедурные обои для Linux Mint / Cinnamon. Движок — Python 3 + Pillow, без сети, GPU,
 ML-моделей и numpy. Один пользователь на своей машине, два интерфейса — окно GTK3 и CLI

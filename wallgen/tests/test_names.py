@@ -71,5 +71,38 @@ class Search(unittest.TestCase):
         self.assertIn("item.style", line, "поиск не сравнивает запрос со слагом")
 
 
+class Branding(unittest.TestCase):
+    """Одно имя приложения: прежнего проекта в интерфейсе, меню и метаданных нет,
+    версия читается из одного места."""
+
+    SRC_SETS = (
+        Path(__file__).resolve().parents[1] / "wallgen_app",
+        Path(__file__).resolve().parents[1] / "tools",
+        Path(__file__).resolve().parents[1] / "memory-bank",
+    )
+    PATTERNS = ("*.py", "*.py", "*.md")
+
+    def _hits(self):
+        hits = []
+        for src, pattern in zip(self.SRC_SETS, self.PATTERNS):
+            for path in sorted(src.glob(pattern)):
+                for n, line in enumerate(
+                        path.read_text(encoding="utf-8").splitlines(), 1):
+                    if "MintRicing" in line:
+                        hits.append(f"{path.relative_to(src.parent)}:{n}")
+        return hits
+
+    def test_no_mintricing_in_the_ui(self):
+        self.assertEqual(self._hits(), [])
+
+    def test_about_version_comes_from_one_place(self):
+        from wallgen_app import __version__
+        src = (self.SRC_SETS[0] / "gui.py").read_text(encoding="utf-8")
+        self.assertIn("set_version(__version__)", src)
+        self.assertNotIn('set_version("1.1")', src)
+        self.assertEqual(__version__, "1.1",
+                         "видимая пользователю строка не должна меняться")
+
+
 if __name__ == "__main__":
     unittest.main()

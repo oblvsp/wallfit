@@ -12,7 +12,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
-from . import desktop, engine, palettes, service  # noqa: E402
+from . import __version__, desktop, engine, palettes, service  # noqa: E402
 from .engine import apply_palette  # noqa: E402
 from .settings import Config, load_config, load_state, save_config  # noqa: E402
 
@@ -197,7 +197,7 @@ class MainWindow(Gtk.ApplicationWindow):
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
         hb.props.title = "WallGen"
-        hb.props.subtitle = "процедурные обои · MintRicing"
+        hb.props.subtitle = "процедурные обои · Rust-геометрия + демосцена"
 
         switcher = Gtk.StackSwitcher()
         switcher.set_stack(self.stack)
@@ -902,12 +902,11 @@ class MainWindow(Gtk.ApplicationWindow):
     def _about(self, *_):
         dialog = Gtk.AboutDialog(transient_for=self, modal=True)
         dialog.set_program_name("WallGen")
-        dialog.set_version("1.1")
+        dialog.set_version(__version__)
         dialog.set_comments(
-            "Процедурные обои для MintRicing.\n"
-            "Modern: чистый Python + Pillow для сглаживания и PNG.\n"
-            "Classic: демосцен-техники, апскейл и PNG через Pillow.\n"
-            "Без сети, GPU и моделей."
+            "Процедурные обои для Linux Mint / Cinnamon.\n"
+            "Геометрия стола — один движок (Rust), стили — два: современный Python "
+            "и 20 демосцена-техник. Без сети, GPU и моделей.\n"
         )
         dialog.run()
         dialog.destroy()
