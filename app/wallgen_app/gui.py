@@ -322,7 +322,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.flow.remove(child)
         query = (self.filter_entry.get_text() or "").strip().lower()
         for item in self.items:
-            if query and query not in item.path.name.lower() and query not in item.title.lower():
+            hay = f"{item.path.name} {item.title} {item.style}".lower()
+            if query and query not in hay:
                 continue
             self.flow.add(self._make_child(item))
         self.flow.show_all()

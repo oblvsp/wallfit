@@ -113,13 +113,13 @@ class Ink(unittest.TestCase):
             meta = classic.render_classic("17-vu", SEED, out, layout=layout(),
                                           scanlines=False)
             with Image.open(out) as im:
-                self.assertEqual(dict(im.text)["wallgen.palette"], "V1 · Lmintai")
-            self.assertEqual(meta["palette"], "V1 · Lmintai")
+                self.assertEqual(dict(im.text)["wallgen.palette"], "V1 · Мятный")
+            self.assertEqual(meta["palette"], "V1 · Мятный")
 
     def test_metadata_names_the_variant_not_the_style(self):
         _md5, text, meta = render("17-vu", "v2")
-        self.assertEqual(text["wallgen.palette"], "V2 · Orchis Green")   # R-21: литерал с BASE
-        self.assertEqual(meta["palette"], "V2 · Orchis Green")
+        self.assertEqual(text["wallgen.palette"], "V2 · Сад")   # R-21: литерал с BASE
+        self.assertEqual(meta["palette"], "V2 · Сад")
         self.assertEqual(text["wallgen.style"], "17-vu")
 
 

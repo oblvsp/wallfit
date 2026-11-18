@@ -772,24 +772,24 @@ class Style:
 
 
 STYLES: dict[str, Style] = {
-    "aurora": Style("aurora", "Aurora", "мягкие полярные ленты", style_aurora),
+    "aurora": Style("aurora", "СИЯНИЕ-01", "мягкие полярные ленты", style_aurora),
     "deepfield": Style(
-        "deepfield", "Deep Field", "тихое звёздное поле", style_deepfield, _detail_deepfield
+        "deepfield", "ПОЛЕ-07", "тихое звёздное поле", style_deepfield, _detail_deepfield
     ),
-    "orbit": Style("orbit", "Orbit", "тонкие орбиты вокруг свечения", pipeline=orbit_pipeline),
+    "orbit": Style("orbit", "ОРБИТА-12", "тонкие орбиты вокруг свечения", pipeline=orbit_pipeline),
     "gridhorizon": Style(
-        "gridhorizon", "Grid Horizon", "перспективная сетка", style_gridhorizon, _detail_grid_stars
+        "gridhorizon", "СЕТКА-04", "перспективная сетка", style_gridhorizon, _detail_grid_stars
     ),
-    "dune": Style("dune", "Dune", "песчаные гряды", style_dune),
-    "rain": Style("rain", "Rain", "дождь по стеклу", pipeline=rain_pipeline),
-    "marble": Style("marble", "Marble", "тонкие жилки камня", style_marble),
-    "mist": Style("mist", "Mist", "слоистый туман", style_mist),
-    "lattice": Style("lattice", "Lattice", "ромбовидная сетка", pipeline=lattice_pipeline),
-    "bokeh": Style("bokeh", "Bokeh", "мягкие пятна света", pipeline=bokeh_pipeline),
-    "ridge": Style("ridge", "Ridge", "слоистые хребты", pipeline=ridge_pipeline),
-    "ripple": Style("ripple", "Ripple", "круги по воде", style_ripple),
-    "mesh": Style("mesh", "Mesh", "плавные пятна цвета", style_mesh),
-    "strata": Style("strata", "Strata", "осадочные слои", style_strata),
+    "dune": Style("dune", "ГРЯДА-09", "песчаные гряды", style_dune),
+    "rain": Style("rain", "ОСАДКИ-02", "дождь по стеклу", pipeline=rain_pipeline),
+    "marble": Style("marble", "ПРОЖИЛКИ-06", "тонкие жилки камня", style_marble),
+    "mist": Style("mist", "СЛОЙ-03", "слоистый туман", style_mist),
+    "lattice": Style("lattice", "РОМБ-08", "ромбовидная сетка", pipeline=lattice_pipeline),
+    "bokeh": Style("bokeh", "ПЯТНО-05", "мягкие пятна света", pipeline=bokeh_pipeline),
+    "ridge": Style("ridge", "ХРЕБЕТ-10", "слоистые хребты", pipeline=ridge_pipeline),
+    "ripple": Style("ripple", "ВОЛНА-11", "круги по воде", style_ripple),
+    "mesh": Style("mesh", "МЕШ-13", "плавные пятна цвета", style_mesh),
+    "strata": Style("strata", "ПОРОДА-14", "осадочные слои", style_strata),
 }
 
 
