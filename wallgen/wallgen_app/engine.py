@@ -15,7 +15,10 @@ import time
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from .wallfit import Desk
 
 from PIL import Image, ImageDraw, ImageFilter, ImageStat, PngImagePlugin
 
@@ -223,6 +226,7 @@ class Layout:
     monitors: tuple[Monitor, ...]
     bezels: dict[str, float] = field(default_factory=dict)
     tops: dict[str, float] = field(default_factory=dict)
+    desk: "Desk | None" = None         # миллиметры из wallfit probe --json; в python они не считаются
 
     @classmethod
     def detect(
@@ -310,6 +314,7 @@ class Layout:
             "monitors": [m.__dict__ for m in self.monitors],
             "bezels": dict(self.bezels),
             "tops": dict(self.tops),
+            "desk": None if self.desk is None else self.desk.raw,
         }
 
 
