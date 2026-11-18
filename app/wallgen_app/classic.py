@@ -17,6 +17,8 @@ from pathlib import Path
 
 from PIL import Image, PngImagePlugin
 
+from .engine import DeskGeometryError
+
 TAU = 2.0 * math.pi
 
 BAYER4 = (
@@ -92,69 +94,58 @@ AMIGA32 += [(0, 0, 0), (64, 64, 64), (128, 128, 128), (255, 255, 255)]
 
 
 @dataclass(frozen=True)
-class Geometry:
-    """Разбивка полотна на две панели — левая на всю высоту, правая со своим сдвигом."""
+class Panel:
+    """Одна панель на полотне: её канвас-прямоугольник и шаг низкого буфера."""
 
+    x: int
+    y: int
+    w: int
+    h: int
+    step: int
+
+    @property
+    def low(self) -> tuple[int, int]:
+        return self.w // self.step, self.h // self.step
+
+
+@dataclass(frozen=True)
+class Geometry:
     canvas_w: int
     canvas_h: int
-    left_x: int
-    left_y: int
-    left_w: int
-    left_h: int
-    right_x: int
-    right_y: int
-    right_w: int
-    right_h: int
-    left_step: int
-    right_step: int
+    panels: tuple[Panel, ...]
 
-    @property
-    def left_low(self) -> tuple[int, int]:
-        return self.left_w // self.left_step, self.left_h // self.left_step
-
-    @property
-    def right_low(self) -> tuple[int, int]:
-        return self.right_w // self.right_step, self.right_h // self.right_step
-
-    def canvas_row(self, frac: float, panel: int) -> int:
-        off = self.right_y if panel else 0
-        step = self.right_step if panel else self.left_step
-        return int((frac * self.canvas_h - off) / step)
-
-    def canvas_frac(self, y: int, panel: int) -> float:
-        off = self.right_y if panel else 0
-        step = self.right_step if panel else self.left_step
-        return max(0.0, min(1.0, (off + y * step) / self.canvas_h))
+    def low(self, panel: int) -> tuple[int, int]:
+        return self.panels[panel].low
 
     def panel_geometry(self, panel: int) -> tuple[int, int, int, int, int]:
-        """(x, y, w, h, step) для панели."""
-        if panel:
-            return self.right_x, self.right_y, self.right_w, self.right_h, self.right_step
-        return self.left_x, self.left_y, self.left_w, self.left_h, self.left_step
+        p = self.panels[panel]
+        return p.x, p.y, p.w, p.h, p.step
+
+    def canvas_row(self, frac: float, panel: int) -> int:
+        p = self.panels[panel]
+        return int((frac * self.canvas_h - p.y) / p.step)
+
+    def canvas_frac(self, y: int, panel: int) -> float:
+        p = self.panels[panel]
+        return max(0.0, min(1.0, (p.y + y * p.step) / self.canvas_h))
 
     @classmethod
-    def from_layout(cls, layout) -> "Geometry":
-        mons = sorted(layout.monitors, key=lambda m: m.x)
-        if len(mons) < 2:
-            half = layout.width // 2
-            return cls(
-                layout.width, layout.height,
-                0, 0, half, layout.height,
-                half, 0, layout.width - half, layout.height,
-                8, 6,
-            )
-        left, right = mons[0], mons[1]
-        left_w = left.w
-        left_h = layout.height
-        left_step = 6 if left_w >= left_h else 8
-        right_w = right.w
-        right_h = right.h
-        right_step = 6 if right_w >= right_h else 8
+    def from_desk(cls, desk) -> "Geometry":
+        """Панели берутся из probe --json по порядку канваса; третья — такая же, как первые две.
+
+        Правила прежней пары («левая на всю высоту полотна», `half = width // 2`)
+        здесь ломаются на самих числах: портретная панель выше всех, а её `y`
+        вообще равен нулю, так что высота каждой панели берётся из её же rect.
+        """
+        panels = sorted(desk.panels, key=lambda p: (p.canvas[0], p.canvas[1]))
         return cls(
-            layout.width, layout.height,
-            0, 0, left_w, left_h,
-            right.x, right.y, right_w, right_h,
-            left_step, right_step,
+            desk.canvas_w,
+            desk.canvas_h,
+            tuple(
+                Panel(p.canvas[0], p.canvas[1], p.canvas[2], p.canvas[3],
+                      6 if p.canvas[2] >= p.canvas[3] else 8)
+                for p in panels
+            ),
         )
 
 
@@ -626,7 +617,7 @@ def t_mandelbrot(w, h, seed, panel, pal, geo):
 def t_mode7(w, h, seed, panel, pal, geo):
     rng = random.Random(seed * 67)
     ph = rng.random() * TAU
-    ox, oy, step = geo.panel_geometry(panel)[0], geo.panel_geometry(panel)[1], geo.panel_geometry(panel)[4]
+    ox, oy, _w, _h, step = geo.panel_geometry(panel)
     hc = 0.40 * geo.canvas_h
     rows = []
     for y in range(h):
@@ -820,8 +811,8 @@ def t_palette(w, h, seed, panel, pal, geo):
             t += 0.03 * math.sin(x / w * TAU + ph)
             row.extend(ramp(pal, t, True, x, y))
         rows.append(row)
-    step = geo.right_step if panel else geo.left_step
-    ref_w, ref_h = geo.left_low
+    step = geo.panels[panel].step
+    ref_w, ref_h = geo.low(0)
     band = max(2, int(round(ref_w / step)))
     vstep = max(2, int(round(ref_h / step)))
     for y in range(h):
@@ -884,7 +875,7 @@ def t_zx_clash(w, h, seed, panel, pal, geo):
 def t_copper_sky(w, h, seed, panel, pal, geo):
     rng = random.Random(seed * 97)
     ph = rng.random() * TAU
-    ox, oy, step = geo.panel_geometry(panel)[0], geo.panel_geometry(panel)[1], geo.panel_geometry(panel)[4]
+    ox, oy, _w, _h, step = geo.panel_geometry(panel)
     horizon = max(8, geo.canvas_row(0.55, panel))
     rows = []
     for y in range(h):
@@ -998,29 +989,28 @@ def _scanlines(im: Image.Image) -> Image.Image:
     return Image.composite(dark, im, mask)
 
 
-def compose(left_rows, right_rows, geo: Geometry, scanlines: bool = True) -> Image.Image:
-    lw, lh = geo.left_low
-    rw, rh = geo.right_low
-    left = _rows_to_image(left_rows, lw, lh).resize(
-        (geo.left_w, geo.left_h), Image.Resampling.NEAREST
-    )
-    right = _rows_to_image(right_rows, rw, rh).resize(
-        (geo.right_w, geo.right_h), Image.Resampling.NEAREST
-    )
+def compose(tiles, geo: Geometry, scanlines: bool = True) -> Image.Image:
+    """Низкие буферы увеличиваются в свои канвас-прямоугольники, остальное — чёрный.
+
+    Чёрный вне панелей — это не недоработка: достройки поля нет (§10 спеки), а
+    прежнее «растянуть левую панель на всю высоту» на живом столе рисовало
+    картинку там, где экрана нет.
+    """
     canvas = Image.new("RGB", (geo.canvas_w, geo.canvas_h), (0, 0, 0))
-    canvas.paste(left, (geo.left_x, geo.left_y))
-    # полоса над правой панелью (вне экрана): затухание от фона панели в чёрный
-    strip_w = geo.canvas_w - geo.right_x
-    if strip_w > 0 and geo.right_y > 0:
-        first = right.crop((0, 0, min(32, right.width), 1)).tobytes()
-        n = max(1, len(first) // 3)
-        avg = tuple(sum(first[i * 3 + c] for i in range(n)) // n for c in range(3))
-        buf = bytearray()
-        for y in range(geo.right_y):
-            f = 1.0 - y / max(1, geo.right_y - 1)
-            buf += bytes(int(c * f) for c in avg) * strip_w
-        canvas.paste(Image.frombytes("RGB", (strip_w, geo.right_y), bytes(buf)), (geo.right_x, 0))
-    canvas.paste(right, (geo.right_x, geo.right_y))
+    for i, rows in enumerate(tiles):
+        p = geo.panels[i]
+        im = _rows_to_image(rows, *p.low).resize((p.w, p.h), Image.Resampling.NEAREST)
+        if p.y > 0:
+            # полоса над панелью (вне экрана): затухание от фона панели в чёрный
+            first = im.crop((0, 0, min(32, im.width), 1)).tobytes()
+            n = max(1, len(first) // 3)
+            avg = tuple(sum(first[k * 3 + c] for k in range(n)) // n for c in range(3))
+            buf = bytearray()
+            for y in range(p.y):
+                f = 1.0 - y / max(1, p.y - 1)
+                buf += bytes(int(c * f) for c in avg) * p.w
+            canvas.paste(Image.frombytes("RGB", (p.w, p.y), bytes(buf)), (p.x, 0))
+        canvas.paste(im, (p.x, p.y))
     if scanlines:
         canvas = _scanlines(canvas)
     return canvas
@@ -1038,12 +1028,18 @@ def render_classic(
     from . import wallfit
 
     layout = layout or wallfit.layout()
-    geo = Geometry.from_layout(layout)
+    if layout is None or layout.desk is None:
+        raise DeskGeometryError(
+            "полотно без миллиметров: Layout собран не из wallfit.probe"
+        )
+    geo = Geometry.from_desk(layout.desk)
     title, tech, pal = CLASSIC_STYLES[slug]
     t0 = time.time()
-    left = TECH[tech](geo.left_low[0], geo.left_low[1], seed, 0, pal, geo)
-    right = TECH[tech](geo.right_low[0], geo.right_low[1], seed, 1, pal, geo)
-    im = compose(left, right, geo, scanlines=scanlines)
+    tiles = [
+        TECH[tech](*geo.low(i), seed, i, pal, geo)
+        for i in range(len(geo.panels))
+    ]
+    im = compose(tiles, geo, scanlines=scanlines)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_path.with_name(out_path.stem + ".tmp")
