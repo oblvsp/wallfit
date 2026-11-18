@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "updated": "2026-10-31",
+  "reference": {
+    "name": "Текущая палитра хаба и desklet",
+    "tokens": {
+      "bg": "#0F1115",
+      "surface": "#171A21",
+      "panel": "#171A21",
+      "line": "#232833",
+      "text": "#E6E8EB",
+      "muted": "#9AA4B2",
+      "accent": "#4CC38A",
+      "accent2": "#6FD7A1",
+      "warn": "#E0B341",
+      "bad": "#E5484D",
+      "link": "#7CB3FF"
+    }
+  },
+  "contrast_pairs": [
+    ["text", "bg"],
+    ["text", "surface"],
+    ["muted", "surface"],
+    ["accent", "surface"],
+    ["link", "bg"]
+  ],
+  "recommended": "v1",
+  "variants": {
+    "v0": {
+      "title": "V0 · Native",
+      "tag": "минимум риска",
+      "source": "Mint-Y-Dark-Teal + Papirus-Dark + Inter / JetBrains Mono",
+      "license": "GPL-3.0 / OFL-1.1",
+      "tokens": {
+        "bg": "#202023",
+        "surface": "#2E2E33",
+        "panel": "#303036",
+        "line": "#3C3C44",
+        "text": "#E1E1E1",
+        "muted": "#A8A8A8",
+        "accent": "#199CA8",
+        "accent2": "#FFFFFF",
+        "warn": "#F27835",
+        "bad": "#FC4138",
+        "link": "#199CA8"
+      }
+    },
+    "v1": {
+      "title": "V1 · Lmintai",
+      "tag": "рекомендую",
+      "source": "Mint-Y-Dark, перекрашена в токены хаба + Papirus-Dark + Inter / JetBrains Mono",
+      "license": "GPL-3.0 / OFL-1.1",
+      "tokens": {
+        "bg": "#0F1115",
+        "surface": "#171A21",
+        "panel": "#171A21",
+        "line": "#232833",
+        "text": "#E6E8EB",
+        "muted": "#9AA4B2",
+        "accent": "#4CC38A",
+        "accent2": "#6FD7A1",
+        "warn": "#E0B341",
+        "bad": "#E5484D",
+        "link": "#7CB3FF"
+      }
+    },
+    "v2": {
+      "title": "V2 · Orchis Green",
+      "tag": "материал",
+      "source": "Orchis Dark (green) + Papirus-Dark + Inter / JetBrains Mono",
+      "license": "GPL-3.0 / OFL-1.1",
+      "tokens": {
+        "bg": "#424242",
+        "surface": "#3C3C3C",
+        "panel": "#2C2C2C",
+        "line": "#555555",
+        "text": "#FFFFFF",
+        "muted": "#B3B3B3",
+        "accent": "#66BB6A",
+        "accent2": "#43A047",
+        "warn": "#FBC02D",
+        "bad": "#F44336",
+        "link": "#66BB6A"
+      }
+    },
+    "v3": {
+      "title": "V3 · Dracula",
+      "tag": "контраст",
+      "source": "Dracula GTK + Papirus-Dark + Inter / JetBrains Mono",
+      "license": "GPL-3.0 / OFL-1.1",
+      "tokens": {
+        "bg": "#1E1F29",
+        "surface": "#282A36",
+        "panel": "#282A36",
+        "line": "#191A22",
+        "text": "#F8F8F2",
+        "muted": "#6272A4",
+        "accent": "#BD93F9",
+        "accent2": "#72BFD0",
+        "warn": "#FFB86C",
+        "bad": "#FF5555",
+        "link": "#13B1D5"
+      }
+    }
+  }
+}

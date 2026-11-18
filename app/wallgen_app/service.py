@@ -1,0 +1,349 @@
+"""Операции приложения: библиотека, генерация, применение, ротация."""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image
+
+from . import classic, desktop, palettes
+from .engine import Layout, STYLES, apply_palette, render, seed_for
+from .settings import (
+    Config,
+    Lock,
+    State,
+    THUMB_DIR,
+    load_config,
+    load_state,
+    save_state,
+)
+
+MAX_BATCH = 20
+
+
+def styles_for(mode: str) -> dict[str, tuple[str, str]]:
+    """Список стилей режима: slug -> (название, пояснение)."""
+    if mode == "classic":
+        return {
+            slug: (title, "демосцена") for slug, title in classic.CLASSIC_TITLES.items()
+        }
+    return {slug: (st.title, st.note) for slug, st in STYLES.items()}
+
+
+def layout_for(cfg: Config) -> Layout:
+    """Полотно мониторов с учётом рамок и измеренных верхов панелей."""
+    return Layout.detect(cfg.bezels, cfg.top_mm)
+
+
+@dataclass
+class Item:
+    path: Path
+    kind: str
+    mode: str
+    style: str
+    seed: int | None
+    title: str
+    mtime: float
+    size: int
+
+    def as_dict(self):
+        return {
+            "path": str(self.path),
+            "name": self.path.name,
+            "kind": self.kind,
+            "mode": self.mode,
+            "style": self.style,
+            "seed": self.seed,
+            "title": self.title,
+            "mtime": self.mtime,
+            "size": self.size,
+        }
+
+
+def _png_meta(path: Path):
+    try:
+        with Image.open(path) as im:
+            info = im.info
+        return info.get("wallgen.style"), info.get("wallgen.seed")
+    except Exception:
+        return None, None
+
+
+def library(cfg: Config | None = None) -> list[Item]:
+    """Все обои приложения: современные и классические, независимо от текущего режима."""
+    cfg = cfg or load_config()
+    items: list[Item] = []
+    for path in sorted(cfg.wall_path.glob("*.png")):
+        st = path.stat()
+        items.append(
+            Item(path, "classic", "legacy", "", None, path.stem, st.st_mtime, st.st_size)
+        )
+    for mode, folder in (("modern", cfg.modern_path), ("classic", cfg.classic_path)):
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.glob("*.png")):
+            st = path.stat()
+            style, seed = _png_meta(path)
+            if style in STYLES:
+                title = STYLES[style].title
+            else:
+                title = classic.CLASSIC_TITLES.get(style or "", path.stem)
+            items.append(
+                Item(
+                    path,
+                    "generated",
+                    mode,
+                    style or "",
+                    int(seed) if seed and seed.isdigit() else None,
+                    title,
+                    st.st_mtime,
+                    st.st_size,
+                )
+            )
+    items.sort(key=lambda i: i.mtime, reverse=True)
+    return items
+
+
+def thumb_path(path: Path, width: int = 440) -> Path:
+    stat = path.stat()
+    key = hashlib.sha1(
+        f"{path}:{stat.st_mtime}:{stat.st_size}:{width}".encode("utf-8")
+    ).hexdigest()[:16]
+    return THUMB_DIR / f"{key}.png"
+
+
+def make_thumb(path: Path, width: int = 440) -> Path:
+    out = thumb_path(path, width)
+    if out.exists():
+        return out
+    THUMB_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".tmp")
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+        h = max(1, int(width * im.height / im.width))
+        im = im.resize((width, h), Image.Resampling.LANCZOS)
+        im.save(tmp, "PNG", compress_level=9)
+    tmp.replace(out)
+    return out
+
+
+def generate(
+    cfg: Config,
+    style: str,
+    seed: int | None = None,
+    apply_after: bool = False,
+    layout: Layout | None = None,
+) -> dict:
+    cfg.generated_path.mkdir(parents=True, exist_ok=True)
+    layout = layout or layout_for(cfg)
+    use_seed = seed_for(style, seed)
+    path = cfg.generated_path / f"{style}-{use_seed:08x}.png"
+    if cfg.mode == "classic":
+        if style not in classic.CLASSIC_STYLES:
+            raise ValueError(f"неизвестный классический пресет: {style}")
+        res = classic.render_classic(style, use_seed, path, layout=layout)
+    else:
+        if style not in STYLES:
+            raise ValueError(f"неизвестный стиль: {style}")
+        apply_palette(palettes.get(cfg.palette).tokens)
+        res = render(style, use_seed, path, layout=layout, comfort=cfg.comfort)
+        res = res.as_dict()
+    if apply_after:
+        apply_path(cfg, path, style=style, seed=use_seed)
+    return res
+
+
+def generate_many(
+    cfg: Config,
+    styles,
+    count: int,
+    seed: int | None = None,
+    apply_after: bool = False,
+    layout: Layout | None = None,
+    progress=None,
+) -> list[dict]:
+    """Пакетная генерация: count картинок по кругу из списка стилей."""
+    styles = [s for s in styles]
+    if not styles:
+        raise ValueError("нет стилей для генерации")
+    count = max(1, min(MAX_BATCH, int(count)))
+    layout = layout or layout_for(cfg)
+    out = []
+    for i in range(count):
+        slug = styles[i % len(styles)]
+        use_seed = None if seed is None else seed + i
+        if progress:
+            progress(i, count, slug)
+        out.append(
+            generate(
+                cfg,
+                slug,
+                seed=use_seed,
+                apply_after=apply_after and i == count - 1,
+                layout=layout,
+            )
+        )
+    return out
+
+
+def apply_path(cfg: Config, path: Path, style: str = "", seed: int | None = None) -> str:
+    path = Path(path)
+    with Lock():
+        state = load_state()
+        current = desktop.current_uri()
+        if not state.original_uri:
+            legacy = desktop.legacy_original_uri()
+            if legacy and not _is_own(legacy):
+                state.original_uri = legacy
+            elif not _is_own(current):
+                state.original_uri = current
+        uri = desktop.apply_picture(path)
+        state.current = str(path)
+        state.history.append(
+            {
+                "file": path.name,
+                "path": str(path),
+                "style": style,
+                "seed": seed,
+                "uri": uri,
+                "ts": time.time(),
+            }
+        )
+        save_state(state)
+    return uri
+
+
+def _is_own(uri: str) -> bool:
+    if not uri.startswith("file://"):
+        return False
+    return "wallgen" in uri.lower()
+
+
+def restore_original(cfg: Config | None = None) -> str:
+    cfg = cfg or load_config()
+    state = load_state()
+    uri = state.original_uri or desktop.legacy_original_uri()
+    if not uri:
+        raise RuntimeError("не сохранён исходный фон")
+    desktop.restore_uri(uri)
+    state.current = None
+    save_state(state)
+    return uri
+
+
+def _generated_files(cfg: Config) -> list[Path]:
+    """Файлы, сгенерированные приложением, из обеих папок движков."""
+    out = []
+    for folder in cfg.mode_paths:
+        if not folder.is_dir():
+            continue
+        for p in folder.glob("*.png"):
+            style, _ = _png_meta(p)
+            if style is None:
+                continue  # не наш файл — не трогаем
+            out.append(p)
+    return out
+
+
+def prune(cfg: Config, keep: int | None = None):
+    keep = keep if keep is not None else cfg.keep
+    current = desktop.current_path()
+    files = _generated_files(cfg)
+    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    removed = []
+    for p in files[keep:]:
+        if current and p.resolve() == current.resolve():
+            continue
+        try:
+            p.unlink()
+            removed.append(p.name)
+        except OSError:
+            continue
+    return removed
+
+
+def delete_generated(cfg: Config) -> list[str]:
+    """Удаляет все сгенерированные обои. Если текущий фон был одним из них — возвращает исходный."""
+    current = desktop.current_path()
+    removed = []
+    for p in _generated_files(cfg):
+        try:
+            p.unlink()
+            removed.append(p.name)
+        except OSError:
+            continue
+    if current and current.parent in cfg.mode_paths:
+        restore_original(cfg)
+    return removed
+
+
+def pick_style(cfg: Config, state: State) -> str:
+    available = list(styles_for(cfg.mode))
+    styles = [s for s in (cfg.styles or []) if s in available] or available
+    style = styles[state.rotation_index % len(styles)]
+    state.rotation_index += 1
+    return style
+
+
+def tick(cfg: Config | None = None) -> dict:
+    """Один цикл расписания: сгенерировать (или выбрать) и поставить фон."""
+    cfg = cfg or load_config()
+    with Lock():
+        state = load_state()
+        result = {"action": "rotate", "applied": None}
+        if cfg.regenerate:
+            style = pick_style(cfg, state)
+            seed = seed_for(style)
+            res = generate(cfg, style, seed=seed, apply_after=True, layout=layout_for(cfg))
+            result.update(
+                {
+                    "action": "regenerate",
+                    "style": style,
+                    "seed": seed,
+                    "path": res["path"],
+                    "metrics": res.get("metrics"),
+                    "elapsed": round(res["elapsed"], 2),
+                    "applied": desktop.current_uri(),
+                }
+            )
+        else:
+            items = [i for i in library(cfg) if str(i.path) != (state.current or "")]
+            items.sort(key=lambda i: i.mtime)
+            if not items:
+                raise RuntimeError("нет обоев для ротации")
+            item = items[0]
+            uri = apply_path(cfg, item.path, style=item.style, seed=item.seed)
+            result.update({"action": "rotate", "path": str(item.path), "applied": uri})
+        # apply_path записал свою копию состояния — забираем её, но сохраняем счётчик ротации
+        fresh = load_state()
+        fresh.rotation_index = state.rotation_index
+        fresh.last_tick = time.time()
+        save_state(fresh)
+        prune(cfg)
+        return result
+
+
+def status(cfg: Config | None = None) -> dict:
+    cfg = cfg or load_config()
+    state = load_state()
+    items = library(cfg)
+    cur = desktop.current_path()
+    return {
+        "current": str(cur) if cur else "",
+        "current_uri": desktop.current_uri(),
+        "original_uri": state.original_uri,
+        "total": len(items),
+        "generated": sum(1 for i in items if i.kind == "generated"),
+        "modern": sum(1 for i in items if i.mode == "modern"),
+        "classic": sum(1 for i in items if i.mode == "classic"),
+        "legacy": sum(1 for i in items if i.mode == "legacy"),
+        "layout": layout_for(cfg).as_dict(),
+        "schedule": desktop.schedule_status(),
+        "legacy_active": desktop.legacy_active(),
+        "history": state.history[-10:],
+        "last_tick": state.last_tick,
+        "config": cfg.as_dict(),
+    }
