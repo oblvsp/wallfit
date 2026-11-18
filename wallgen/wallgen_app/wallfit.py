@@ -204,7 +204,7 @@ def _option_args(opts: dict) -> list[str]:
     return out
 
 
-def layout(desk: Desk | None = None) -> "engine.Layout":
+def layout(desk: Desk | None = None) -> "Layout":
     """Layout, у которого миллиметры взяты из probe --json, а не выведены из пикселей.
 
     Ни рамок, ни верхов в аргументах нет: их применяет движок, читая тот же

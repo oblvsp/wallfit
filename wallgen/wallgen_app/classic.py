@@ -1035,9 +1035,9 @@ def render_classic(
 ) -> dict:
     if slug not in CLASSIC_STYLES:
         raise ValueError(f"неизвестный классический пресет: {slug}")
-    from .engine import Layout
+    from . import wallfit
 
-    layout = layout or Layout.detect()
+    layout = layout or wallfit.layout()
     geo = Geometry.from_layout(layout)
     title, tech, pal = CLASSIC_STYLES[slug]
     t0 = time.time()

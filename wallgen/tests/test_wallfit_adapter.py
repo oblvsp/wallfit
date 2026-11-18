@@ -1,7 +1,6 @@
 """Адаптер обязан отдавать ровно то, что посчитал движок, а не своё мнение о столе."""
 
 import json
-import subprocess
 import sys
 import tempfile
 import unittest

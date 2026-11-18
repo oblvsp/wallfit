@@ -7,6 +7,12 @@ set -uo pipefail
 DIR="${1:-$PWD}"
 cd "$DIR" 2>/dev/null || { echo "нет такого каталога: $DIR"; exit 2; }
 
+# Хук корня слитого дерева: python-тесты, nextest, clippy. Когда он есть,
+# ветки стеков только распознают их — исполняющие команды уходит в хук,
+# чтобы не мерить одно и то же дважды (спека слияния §8).
+HOOK=""
+[ -f .preflight ] && [ -x .preflight ] && HOOK=.preflight
+
 fail=0
 skipped=0
 
@@ -49,10 +55,15 @@ fi
 
 # ---------- Python ----------
 if [ -f pyproject.toml ] || [ -f requirements.txt ] || [ -f setup.py ] \
-   || compgen -G "*.py" >/dev/null || compgen -G "tests/*.py" >/dev/null; then
+   || compgen -G "*.py" >/dev/null || compgen -G "tests/*.py" >/dev/null \
+   || compgen -G "wallgen/tests/*.py" >/dev/null; then
   detected=1
   echo "Стек: Python"
+  if [ -n "$HOOK" ]; then
+    echo "==> python-тесты: уходит в корневой .preflight"
+  fi
   PY=""
+  if [ -z "$HOOK" ]; then
   for c in .venv/bin/python venv/bin/python python3; do
     if [ -x "$c" ] || have "$c"; then PY="$c"; break; fi
   done
@@ -79,14 +90,18 @@ if [ -f pyproject.toml ] || [ -f requirements.txt ] || [ -f setup.py ] \
       skipped=$((skipped+1))
     fi
   fi
+  fi
 fi
 
 # ---------- Rust ----------
 if [ -f Cargo.toml ]; then
   detected=1
   echo "Стек: Rust"
-  run cargo clippy --quiet -- -D warnings
-  run cargo test --quiet
+  if [ -n "$HOOK" ]; then
+    echo "==> rust-тесты и lint: уходят в корневой .preflight"
+  else
+    run cargo clippy --quiet -- -D warnings
+  fi
 fi
 
 # ---------- Go ----------
