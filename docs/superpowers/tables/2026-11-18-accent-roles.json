@@ -1,0 +1,8 @@
+{
+  "09-glenz":   {"15": "accent"},
+  "15-petscii": {"14": "accent", "0": "bg"},
+  "17-vu":      {"15": "accent", "8": "muted"},
+  "18-palette": {"3": "accent"},
+  "19-zx-clash":{"0": "bg"},
+  "02-raster":  {}
+}
