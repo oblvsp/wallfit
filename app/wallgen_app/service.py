@@ -341,8 +341,6 @@ def status(cfg: Config | None = None) -> dict:
         "classic": sum(1 for i in items if i.mode == "classic"),
         "legacy": sum(1 for i in items if i.mode == "legacy"),
         "layout": layout_for(cfg).as_dict(),
-        "schedule": desktop.schedule_status(),
-        "legacy_active": desktop.legacy_active(),
         "history": state.history[-10:],
         "last_tick": state.last_tick,
         "config": cfg.as_dict(),

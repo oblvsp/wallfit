@@ -791,7 +791,7 @@ class MainWindow(Gtk.ApplicationWindow):
         grid.attach(Gtk.Label(label="рамка, мм", xalign=0), 1, row, 1, 1)
         grid.attach(Gtk.Label(label="верх панели, мм", xalign=0), 2, row, 1, 1)
         row += 1
-        bezels = {}
+        self.bezel_spins = {}
         tops = {}
         for mon in sorted(layout.monitors, key=lambda m: m.x):
             label = Gtk.Label(label=f"{mon.name} · {mon.w}×{mon.h}", xalign=0)
@@ -802,7 +802,7 @@ class MainWindow(Gtk.ApplicationWindow):
             spin.set_value(engine.bezel_for(self.cfg.bezels, mon.name))
             spin.set_tooltip_text("ширина физической рамки этого монитора")
             grid.attach(spin, 1, row, 1, 1)
-            bezels[mon.name] = spin
+            self.bezel_spins[mon.name] = spin
             measured = mon.name in self.cfg.top_mm
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             check = Gtk.CheckButton()
@@ -825,9 +825,9 @@ class MainWindow(Gtk.ApplicationWindow):
             row += 1
 
         grid.attach(Gtk.Label(label="Комфорт", xalign=0), 0, row, 1, 1)
-        comfort = Gtk.CheckButton(label="Гасить яркость слишком контрастных обоев")
-        comfort.set_active(self.cfg.comfort)
-        grid.attach(comfort, 1, row, 1, 1)
+        self.comfort_check = Gtk.CheckButton(label="Гасить яркость слишком контрастных обоев")
+        self.comfort_check.set_active(self.cfg.comfort)
+        grid.attach(self.comfort_check, 1, row, 1, 1)
         row += 1
 
         hint = Gtk.Label(
@@ -860,13 +860,13 @@ class MainWindow(Gtk.ApplicationWindow):
         response = dlg.run()
         if response == Gtk.ResponseType.APPLY:
             self.cfg.palette = pal_combo.get_active_id() or self.cfg.palette
-            self.cfg.bezels = {name: spin.get_value() for name, spin in bezels.items()}
+            self.cfg.bezels = {name: spin.get_value() for name, spin in self.bezel_spins.items()}
             self.cfg.top_mm = {
                 name: spin.get_value()
                 for name, (check, spin) in tops.items()
                 if check.get_active()
             }
-            self.cfg.comfort = comfort.get_active()
+            self.cfg.comfort = self.comfort_check.get_active()
             save_config(self.cfg)
             self.variant = palettes.get(self.cfg.palette)
             apply_palette(self.variant.tokens)
