@@ -31,6 +31,14 @@
 кадрировании и сдвиге, дверь `--allow-upscale` и нарратив снятия `fill`/`synth`/
 `quality` и rc 9 — дословно перенесены в `docs/readme/framing.md`.
 
+**26.11.2026 влит `wallgen`** — Python-генератор процедурных обоев, из которого
+`wallfit` вырос: 8 из 9 его коммитов уже лежали в этой истории, а `config.rs`
+читает его `~/.config/wallgen-app/config.json`. Теперь он в `wallgen/` (subtree,
+история сохранена), команды доступны как раньше — `~/.local/bin/wallgenctl` и
+`wallgen-gui` указывают на `wallgen/wallgenctl` и `wallgen/wallgen-gui`.
+Состояние и кэш wallgen живут в XDG-каталогах (`~/.local/state/wallgen/history.json`,
+`~/.cache/wallgen`), от расположения репозитория не зависят.
+
 ## Возможности
 
 - раскладка из живого `xrandr --listmonitors` либо из файла `--monitors` (без X-сессии);
@@ -172,6 +180,11 @@ docs/superpowers/specs/   спека (дизайн)
 docs/superpowers/plans/   план реализации
 tools/wallfit-desk.html   браузерный редактор раскладки и кадра
 Cargo.toml, rust-toolchain.toml, .gitignore
+wallgen/                  влитый 26.11.2026 репозиторий wallgen (Python): процедурные
+                          обои, 14 спокойных палитр, GUI и CLI
+  wallgenctl, wallgen-gui точки входа (в ~/.local/bin — обёртки exec на эти файлы)
+  wallgen_app/            движок, палитры, сервис ротации, интеграция с gsettings
+  tools/, tests/, docs/   установка меню и иконки, тесты, документация wallgen
 ```
 
 ## Документация
