@@ -1,0 +1,236 @@
+"""Пути, конфиг и состояние приложения."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import math
+import os
+import time
+from dataclasses import dataclass, field, asdict
+from pathlib import Path
+
+APP = "wallgen-app"
+CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / APP
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / APP
+CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / APP
+CONFIG_PATH = CONFIG_DIR / "config.json"
+STATE_PATH = STATE_DIR / "state.json"
+LOCK_PATH = STATE_DIR / "lock"
+THUMB_DIR = CACHE_DIR / "thumbs"
+
+DEFAULT_WALL_DIR = Path.home() / "Изображения" / "WallGen"
+GENERATED_SUBDIR = "modern"
+LEGACY_HOME = Path.home() / "Документы" / "WallGen"
+LEGACY_BACKUP = LEGACY_HOME / "background-backup.txt"
+
+ALL_STYLES = (
+    "aurora",
+    "deepfield",
+    "orbit",
+    "gridhorizon",
+    "dune",
+    "rain",
+    "marble",
+    "mist",
+    "lattice",
+    "bokeh",
+    "ridge",
+    "ripple",
+    "mesh",
+    "strata",
+)
+MODES = ("modern", "classic")
+
+
+def known_styles() -> set[str]:
+    from .classic import CLASSIC_TITLES
+    from .engine import STYLES
+
+    return set(STYLES) | set(CLASSIC_TITLES)
+
+
+@dataclass
+class Config:
+    version: int = 3
+    wall_dir: str = str(DEFAULT_WALL_DIR)
+    generated_subdir: str = GENERATED_SUBDIR
+    interval_minutes: int = 360
+    regenerate: bool = True
+    keep: int = 24
+    styles: list[str] = field(default_factory=lambda: list(ALL_STYLES))
+    comfort: bool = True
+    schedule_enabled: bool = False
+    mode: str = "modern"
+    palette: str = "v1"
+    # ширина физической рамки по имени монитора, мм; «*» — для всех мониторов
+    bezels: dict[str, float] = field(default_factory=dict)
+    # измеренный линейкой верх панели по имени монитора, мм вниз от самой
+    # высокой кромки стола; задавать либо у всех мониторов, либо ни у кого
+    top_mm: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def wall_path(self) -> Path:
+        return Path(os.path.expanduser(self.wall_dir))
+
+    @property
+    def generated_path(self) -> Path:
+        sub = "classic" if self.mode == "classic" else self.generated_subdir
+        return self.wall_path / sub
+
+    @property
+    def modern_path(self) -> Path:
+        return self.wall_path / self.generated_subdir
+
+    @property
+    def classic_path(self) -> Path:
+        return self.wall_path / "classic"
+
+    @property
+    def mode_paths(self) -> tuple[Path, Path]:
+        """Папки обоев обоих движков — библиотека показывает их вместе."""
+        return (self.modern_path, self.classic_path)
+
+    def as_dict(self):
+        return asdict(self)
+
+
+@dataclass
+class State:
+    history: list[dict] = field(default_factory=list)
+    current: str | None = None
+    original_uri: str | None = None
+    last_tick: float = 0.0
+    rotation_index: int = 0
+    legacy_migrated: bool = False
+
+    def as_dict(self):
+        return asdict(self)
+
+
+def _tops(raw) -> dict[str, float]:
+    """Измеренные верха панелей: словарь «имя монитора» → миллиметры."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("top_mm должен быть словарём «имя монитора»: миллиметры")
+    out: dict[str, float] = {}
+    for name, value in raw.items():
+        try:
+            mm = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"top_mm: {name} — не число ({value!r})") from None
+        if not math.isfinite(mm):
+            raise ValueError(f"top_mm: {name} — не конечное число ({value!r})")
+        out[str(name)] = mm
+    return out
+
+
+def load_config() -> Config:
+    try:
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return Config()
+    if not isinstance(data, dict):
+        return Config()
+    cfg = Config()
+    for key in cfg.as_dict():
+        if key in data:
+            setattr(cfg, key, data[key])
+    if cfg.mode not in MODES:
+        cfg.mode = "modern"
+    valid = known_styles()
+    cfg.styles = [s for s in cfg.styles if s in valid]
+    if not cfg.styles:
+        cfg.styles = list(ALL_STYLES)
+    cfg.interval_minutes = max(5, int(cfg.interval_minutes))
+    cfg.keep = max(1, int(cfg.keep))
+    if not isinstance(cfg.bezels, dict):
+        cfg.bezels = {}
+    # прежняя настройка была одна на все мониторы — переносим её как «*»
+    legacy = data.get("bezel_mm")
+    if legacy and not cfg.bezels:
+        cfg.bezels = {"*": legacy}
+    cfg.bezels = {
+        str(k): max(0.0, min(40.0, float(v))) for k, v in cfg.bezels.items()
+    }
+    cfg.top_mm = _tops(cfg.top_mm)
+    cfg.version = Config.version
+    return cfg
+
+
+def save_config(cfg: Config):
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg.as_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(CONFIG_PATH)
+
+
+def load_state() -> State:
+    try:
+        data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return State()
+    if not isinstance(data, dict):
+        return State()
+    st = State()
+    for key in st.as_dict():
+        if key in data:
+            setattr(st, key, data[key])
+    if not isinstance(st.history, list):
+        st.history = []
+    return st
+
+
+def save_state(st: State):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    st.history = st.history[-200:]
+    tmp = STATE_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st.as_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(STATE_PATH)
+
+
+class Lock:
+    """Один экземпляр операции: ротация не должна накладываться сама на себя.
+
+    Повторный вход из того же процесса не блокирует: flock привязан к дескриптору,
+    а второй open() того же файла создаёт новый и конфликтует сам с собой.
+    """
+
+    _depth = 0
+    _owner: int | None = None
+
+    def __init__(self, timeout: float = 120.0):
+        self.timeout = timeout
+        self.fh = None
+
+    def __enter__(self):
+        pid = os.getpid()
+        if Lock._owner == pid and Lock._depth > 0:
+            Lock._depth += 1
+            return self
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        self.fh = open(LOCK_PATH, "a+")
+        deadline = time.time() + self.timeout
+        while True:
+            try:
+                fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.time() > deadline:
+                    self.fh.close()
+                    self.fh = None
+                    raise TimeoutError("занято другим процессом WallGen")
+                time.sleep(0.2)
+        Lock._owner = pid
+        Lock._depth = 1
+        return self
+
+    def __exit__(self, *exc):
+        Lock._depth -= 1
+        if Lock._depth == 0 and self.fh:
+            fcntl.flock(self.fh, fcntl.LOCK_UN)
+            self.fh.close()
+            self.fh = None
+            Lock._owner = None
+        return False
