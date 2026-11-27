@@ -191,7 +191,7 @@ wallgen/                  влитый 26.11.2026 репозиторий wallgen
                           обои, 14 спокойных стилей, GUI и CLI; мм — из бинаря wallfit
   wallgenctl, wallgen-gui точки входа (в ~/.local/bin — обёртки exec на эти файлы)
   wallgen_app/            движок, палитры, сервис ротации, адаптер wallfit, gsettings
-  tools/, tests/, docs/   установка меню и иконки, 56 тестов, документация wallgen
+  tools/, tests/, docs/   установка меню и иконки, 62 теста, документация wallgen
 ```
 
 ## Документация
@@ -231,9 +231,9 @@ Rust nextest и clippy. Те же команды по отдельности (п
 машине):
 
 ```bash
-./.preflight                              # PASS, wallclock 85.3 с
-python3 -m unittest discover -s wallgen/tests -t wallgen   # Ran 56 tests in 22.178s, OK
-~/.cargo/bin/cargo nextest run            # 275 тестов: 275 passed, 0 skipped (62.628 с)
+./.preflight                              # PASS, wallclock 88.1 с
+python3 -m unittest discover -s wallgen/tests -t wallgen   # Ran 62 tests in 21.853s, OK
+~/.cargo/bin/cargo nextest run            # 275 тестов: 275 passed, 0 skipped (64.872 с)
 ~/.cargo/bin/cargo clippy --all-targets -- -D warnings     # rc 0
 ~/.cargo/bin/cargo clippy --all-targets -- -D clippy::unwrap_used -D clippy::expect_used -D warnings
 ```
@@ -292,15 +292,17 @@ lint-таргет не нужен: строгий запуск clippy выше �
 
 В работе · ветка `main` · дата сверки 2026-11-27
 
-- Автотесты 2026-11-27: `./.preflight` — `PASS` за 85.3 с; Rust — 275 тестов,
-  275 passed, 0 skipped, 62.628 с (`~/.cargo/bin/cargo nextest run`), clippy rc 0;
-  Python-тесты wallgen — 56 за 22.178 с, `OK`.
+- Автотесты 2026-11-27: `./.preflight` — `PASS` за 88.1 с; Rust — 275 тестов,
+  275 passed, 0 skipped, 64.872 с (`~/.cargo/bin/cargo nextest run`), clippy rc 0;
+  Python-тесты wallgen — 62 за 21.853 с, `OK`.
 - 27.11.2026 в `main` перенесены 11 коммитов ветки слияния; ветка `origin/merge/wallgen`
   на GitHub пока жива, слитое дерево принято именно этим гейтом, а не ею.
-- Живой путь геометрии wallgen не пройден: снимка раскладки
-  `~/.local/share/wallgen-app/live-layout.json` на машине нет, а в чужом `config.json`
-  измеренного верха `DP-5` нет — `wallfit probe` отказывает по правилу
-  «все или никто» (rc 4), и `wallgenctl status` честно это показывает.
+- Живой стол 27.11.2026 — 4024×1920, две портретные панели; цепочка
+  «probe → геометрия → рендер» wallgen на нём пройдена в изолированном `HOME`
+  (`/tmp`), но конфига это не касается: в нём лежат рамки и верха прежней
+  расстановки, поэтому `wallfit probe` на живом `config.json` отказывает по
+  правилу «все или никто» (rc 4), а снимка `~/.local/share/wallgen-app/live-layout.json`
+  нет.
 - Автотесты 2026-11-24: 275 тестов, 275 passed, 0 skipped, 126.1 с
   (`~/.cargo/bin/cargo nextest run`).
 - Живой вердикт приёмки «шов виден / не виден» на экранах не вынесен — пункт 5

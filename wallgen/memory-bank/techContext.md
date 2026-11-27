@@ -4,7 +4,7 @@
   (применение фона), бинарь `wallfit` (миллиметры стола). `systemd --user` из приложения убран
   вместе с расписанием. numpy, сети, GPU и ML-моделей нет намеренно.
 - Сборка: не нужна — репозиторий запускается launcher-скриптами `./wallgenctl` и `./wallgen-gui`.
-- Тесты: `python3 -m unittest discover -s tests -t .` — 56 тестов на stdlib `unittest`. pytest и
+- Тесты: `python3 -m unittest discover -s tests -t .` — 62 теста на stdlib `unittest`. pytest и
   ruff на машине нет, и ставить их не входило в задачу: тесты пишутся на `unittest`.
   Гейт целиком — `scripts/preflight.sh` поверх корневого `.preflight` репозитория `wallfit`
   (python-тесты + `cargo nextest` + `clippy`).
