@@ -5,11 +5,14 @@ set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$root" || exit 2
 fail=0
+# На машине автора cargo вне PATH (README: команды даны полным путём).
+cargo="$HOME/.cargo/bin/cargo"
+[ -x "$cargo" ] || cargo=cargo
 echo "== python: unittest"
 python3 -m unittest discover -s wallgen/tests -t wallgen 2>&1 | tail -4 || fail=1
 echo "== rust: nextest"
-cargo nextest run 2>&1 | tail -4 || fail=1
+"$cargo" nextest run 2>&1 | tail -4 || fail=1
 echo "== rust: clippy"
-cargo clippy --all-targets -- -D warnings 2>&1 | tail -4 || fail=1
+"$cargo" clippy --all-targets -- -D warnings 2>&1 | tail -4 || fail=1
 [ "$fail" = 0 ] && echo "PASS" || echo "FAIL: смотри вывод выше"
 exit "$fail"

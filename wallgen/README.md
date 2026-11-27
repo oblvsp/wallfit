@@ -2,15 +2,16 @@
 
 Процедурные обои для Linux Mint / Cinnamon: 14 спокойных современных стилей и 20 демосцена-техник,
 физически честная геометрия стола из трёх панелей, четыре палитры, GTK-интерфейс и ротация по
-systemd-таймеру.
+команде `wallgenctl tick`.
 
 ![статус](https://img.shields.io/badge/статус-%D0%92_%D1%80%D0%B0%D0%B1%D0%BE%D1%82%D0%B5-5A45FF) ![лицензия](https://img.shields.io/badge/лицензия-%D0%BD%D0%B5_%D0%B2%D1%8B%D0%B1%D1%80%D0%B0%D0%BD%D0%B0-9E9E9E) ![стек](https://img.shields.io/badge/стек-Python-3776AB) ![платформа](https://img.shields.io/badge/платформа-Mint_22.3_%C2%B7_Cinnamon-86A962)
 
 ## Что это
 
 Процедурные обои для Linux Mint / Cinnamon: 14 спокойных современных стилей и 20 демосцена-техник,
-физически честная геометрия стола, четыре палитры, GTK-интерфейс и ротация по systemd-таймеру.
-Движок — чистый Python + Pillow: без сети, GPU, ML-моделей и numpy.
+физически честная геометрия стола, четыре палитры, GTK-интерфейс и ротация по команде
+`wallgenctl tick`. Миллиметры стола приходят из бинаря `wallfit` — своего расчёта геометрии в
+приложении больше нет. Движок — чистый Python + Pillow: без сети, GPU, ML-моделей и numpy.
 
 **Modern** — 14 стилей, контактный лист одного полотна (левый экран портретный, два справа
 альбомные; рамки 20/5/7 мм). Подпись под плиткой — имя файла с сидом генерации:
@@ -40,7 +41,8 @@ systemd-таймеру.
 | Рендер | Python 3.10+, Pillow; без numpy, GPU, сети и ML-моделей |
 | Интерфейс | GTK3 (PyGObject) + CLI `wallgenctl` |
 | Применение | `gsettings` (`org.cinnamon.desktop.background`), X11 |
-| Ротация | пользовательский systemd-таймер `wallgen-app-rotate.timer` |
+| Ротация | ручная `wallgenctl tick`; таймера, интервала и автозапуска в приложении нет |
+| Миллиметры | бинарь `wallfit` (`WALLFIT_BIN` → `PATH` → `target/release/wallfit`), python-фолбэка нет |
 | Бюджет | 13.22 с и пик 162.6 МБ на все 14 стилей (замер на машине автора, верха панелей измерены) |
 
 ## Возможности
@@ -63,14 +65,15 @@ systemd-таймеру.
   частичная карта — отказ, а не «догадаемся сами».
 - **Пакетная генерация.** От 1 до 20 картинок за раз, по выбранному стилю или по всем стилям
   режима («Все стили» — по одному кадру каждому пресету).
-- **GUI на GTK3**: библиотека с превью, генерация, расписание, откат фона, удаление всех
+- **GUI на GTK3**: библиотека с превью, генерация, откат фона, удаление всех
   сгенерированных обоев с подтверждением. Минимальный размер окна — 1124×680 px
-  (`set_size_request` в `gui.py`), списки библиотеки и стилей на вкладке «Расписание»
-  прокручиваются, поэтому шапка с меню не уезжает в щель между экранами, а окно целиком
-  помещается в 1080-px монитор. Список библиотеки перечитывается при смене вкладки, фокусе окна
-  и раз в 30 секунд — изменения из CLI или от таймера видны сразу.
-- **systemd-таймер пользователя** `wallgen-app-rotate.timer` (интервал от 5 минут, по умолчанию
-  360): `tick` генерирует следующий стиль по кругу, применяет его и чистит старые файлы.
+  (`set_size_request` в `gui.py`), списки библиотеки и стилей прокручиваются, поэтому шапка с
+  меню не уезжает в щель между экранами, а окно целиком помещается в 1080-px монитор. Список
+  библиотеки перечитывается при смене вкладки, фокусе окна и раз в 30 секунд — изменения из CLI
+  видны сразу.
+- **Ротация — вручную.** `wallgenctl tick` генерирует следующий стиль по кругу, применяет его и
+  чистит старые файлы. Расписание, интервал, автозапуск и `migrate-legacy` из приложения убраны:
+  окно не пишет systemd-юниты, поле `interval_minutes` из конфига выведено.
 - **Адаптация к машине.** Полотно, рамки и верха панелей берутся из `xrandr` и конфига, зона
   иконок считается по левому монитору. Ничего не «зашито» под конкретную конфигурацию. Если из
   входных данных стол не собирается (частичная карта верхов, разброс больше 10 000 мм, `xrandr`
@@ -79,7 +82,10 @@ systemd-таймеру.
 
 ## Требования
 
-- Linux Mint 22.3 / Cinnamon 6.6, **только X11**: `gsettings`, `xrandr`, `systemctl --user`;
+- Linux Mint 22.3 / Cinnamon 6.6, **только X11**: `gsettings`, `xrandr` и собранный бинарь
+  `wallfit` (см. корневой README) — без него приложение не рисует стол. Нужен и снимок раскладки
+  `~/.local/share/wallgen-app/live-layout.json` (`wallfit probe -o`); на машине автора его нет, поэтому
+  путь геометрии живым прогоном ещё не пройден;
   у автора три панели (полотно 4224×1280);
 - Python 3.10+ и Pillow (`python3 -c "import PIL; print(PIL.__version__)"`, проверялось на 13.0.0);
 - PyGObject 3 + GTK3 — только для GUI (`python3 -c "import gi; gi.require_version('Gtk','3.0')"`)
@@ -91,8 +97,8 @@ systemd-таймеру.
 ## Установка
 
 ```bash
-git clone https://github.com/oblvsp/wallgen.git
-cd wallgen
+git clone https://github.com/oblvsp/wallfit.git
+cd wallfit/wallgen        # генератор влит в wallfit 26.11.2026
 
 ./wallgenctl status                       # что видит система
 ./wallgenctl generate --style aurora --apply   # сгенерировать и положить на стол
@@ -100,14 +106,14 @@ cd wallgen
 ```
 
 Ставить в систему ничего не нужно: `wallgenctl` и `wallgen-gui` — launcher-скрипты из клона.
-Симлинки в `~/.local/bin` (чтобы таймер и меню приложений не зависели от рабочего каталога)
-создаются автоматически при включении расписания; пункт в меню Mint — `tools/install-menu.py`.
+Симлинки в `~/.local/bin` (чтобы меню приложений не зависело от рабочего каталога) кладёт
+`tools/install-menu.py` — он же ставит пункт меню Mint.
 
 ## Конфигурация
 
 | файл | что хранит |
 |---|---|
-| `~/.config/wallgen-app/config.json` | режим, палитра, стили, рамки по именам мониторов, `top_mm`, интервал ротации |
+| `~/.config/wallgen-app/config.json` | режим, палитра, стили, рамки по именам мониторов, `top_mm` |
 | `~/.local/state/wallgen-app/state.json` | состояние и история показов, снимок исходного фона для `restore` |
 | `~/.cache/wallgen-app/thumbs` | превью библиотеки |
 | `~/Изображения/WallGen/{modern,classic}/` | сгенерированные обои |
@@ -117,11 +123,9 @@ cd wallgen
 папка вывода), `palette` (`v0…v3`, по умолчанию `v1`), `bezels` (рамки 0–40 мм по имени монитора),
 `top_mm` (измеренные верха панелей; задаётся либо у всех мониторов, либо ни у кого).
 
-Выбор палитры действует на всю современную генерацию — GUI, CLI и таймер (`apply_palette()`).
+Выбор палитры действует на всю современную генерацию — GUI и CLI (`apply_palette()`), а
+акцентные чернила демосцены берутся из выбранной палитры.
 Обои, сгенерированные до смены палитры, нужно перегенерировать: цвет в них останется прежним.
-
-Расписание — юниты пользователя `~/.config/systemd/user/wallgen-app-rotate.{service,timer}`,
-интервал в минутах (минимум 5, по умолчанию 360) пишется в `OnUnitActiveSec`.
 
 ### Поля настройки, которых нет в интерфейсе
 
@@ -139,9 +143,7 @@ wallgenctl list [--kind all|modern|classic|legacy]
 wallgenctl apply PATH
 wallgenctl tick                     # один цикл ротации (генерация + смена)
 wallgenctl status [--json]
-wallgenctl schedule status|enable|disable|set [--interval MIN]
 wallgenctl restore                  # вернуть исходный фон
-wallgenctl migrate-legacy           # отключить старые таймеры wallgen-rotate/verify
 wallgenctl prune [--keep N]         # N=0 — удалить все сгенерированные обои
 wallgenctl sheet [--out FILE]       # контактный лист по библиотеке
 wallgenctl bench                    # бюджет: время и пиковый RSS по стилям
@@ -149,8 +151,8 @@ wallgenctl bench                    # бюджет: время и пиковый
 
 `--style all` проходит по 14 современным стилям. Классические пресеты из CLI доступны, когда в
 конфиге стоит `"mode": "classic"` — тогда `--style 07-rotozoom` и т.д. (переключатель режима в
-GUI пишет это же поле). Интерфейс — `./wallgen-gui`: библиотека с превью, генерация, расписание,
-откат фона и чистка. Логи ротации: `journalctl --user -u wallgen-app-rotate.service`.
+GUI пишет это же поле). Интерфейс — `./wallgen-gui`: библиотека с превью, генерация, откат фона
+и чистка. Расписание и автозапуск из окна убраны, ротация — команда `wallgenctl tick`.
 
 ## Структура репозитория
 
@@ -162,7 +164,8 @@ wallgen_app/
   classic.py    20 демосцена-техник из апстрима (low-res рендер + Pillow)
   palettes.py   4 варианта палитры из palette.json + тема GTK
   service.py    библиотека, генерация, применение, ротация, чистка
-  desktop.py    gsettings, systemd-юниты, миграция старой установки
+  desktop.py    gsettings, откат исходного фона, симлинки launcher-ов
+  wallfit.py    адаптер бинаря wallfit: единственный источник мм, проверка свежести раскладки
   settings.py   конфиг, состояние, блокировка от наложения операций
   gui.py        GTK3-интерфейс
   cli.py        командный интерфейс
@@ -170,14 +173,14 @@ wallgen_app/
   assets/       иконка приложения (собрана тем же движком)
 tools/
   make-icon.py      пересборка иконки из собственного рендера
-  install-menu.py   установка пункта в меню Mint
+  install-menu.py   установка пункта в меню Mint (+ симлинки в ~/.local/bin)
+  accent_probe.py   кадры до/после: акцент демосцены по палитре
 scripts/
-  preflight.sh        гейт: тесты, затем сверка геометрии
-  verify-geometry.py  стол WallGen против `wallfit probe --json`, допуск 1e-6 мм
-tests/            32 теста на stdlib unittest: геометрия, конфиг, отказ CLI, страница расписания
+  preflight.sh        общий гейт репозитория: определяет стек, зовёт корневой .preflight
+tests/            56 тестов на stdlib unittest: геометрия, конфиг, отказ CLI, имена стилей,
+                  акцент палитр, адаптер wallfit, откат, «расписания нет»
 docs/             контактные листы для этого README и docs/readme/ — вынесенные блоки
 memory-bank/      контекст проекта (activeContext, progress, projectbrief, techContext)
-.preflight        хук гейта: unittest + verify-geometry.py
 README.md         этот файл
 ```
 
@@ -186,60 +189,59 @@ README.md         этот файл
 | файл | о чём |
 |---|---|
 | [docs/readme/modes-and-palettes.md](docs/readme/modes-and-palettes.md) | режимы и палитры: таблица вывода по режимам, 14 современных стилей с характером и движком, 20 классических пресетов с slug для `--style`, четыре палитры |
-| [docs/readme/geometry.md](docs/readme/geometry.md) | геометрия стола: разбор `xrandr`, квадратность пикселя, `desk_geometry()`, измеренные верха и dpi панелей, отказ вместо догадки, сверка с `wallfit` |
-| [docs/readme/schedule.md](docs/readme/schedule.md) | systemd-таймер `wallgen-app-rotate.timer`: команда включения, unit-файлы, логи, симлинки в `~/.local/bin` |
+| [docs/readme/geometry.md](docs/readme/geometry.md) | геометрия стола: разбор `xrandr`, квадратность пикселя, `desk_geometry()`, измеренные верха и dpi панелей, отказ вместо догадки |
 | [docs/readme/bench.md](docs/readme/bench.md) | `wallgenctl bench`: таблица времени и пика RSS по 14 стилям, итог 13.22 с / 162.6 МБ и цена перехода на измеренные верхи |
 | [docs/readme/upstream-parity.md](docs/readme/upstream-parity.md) | попиксельная сверка 20 classic-пресетов с апстримом curly-tribble и почему сравниваются пиксели, а не байты PNG |
 | [docs/readme/menu-and-icon.md](docs/readme/menu-and-icon.md) | `tools/install-menu.py`: `.desktop` и иконка в меню Mint; иконка пересобирается тем же движком (`tools/make-icon.py`) |
-| [docs/readme/migrate-legacy.md](docs/readme/migrate-legacy.md) | `wallgenctl migrate-legacy`: что делают прежние таймеры `wallgen-rotate`/`wallgen-verify` и куда деваются их unit-файлы |
 
 ## Как проверить
 
-Статические проверки, прогнанные 2026-11-25 на этой машине (Python 3.12.3, Pillow 13.0.0,
-кэш компиляции в `/tmp`, ничего не устанавливается и не генерируется на стол):
+Статические проверки, прогнанные 2026-11-27 на этой машине (Python 3.12.3, Pillow 13.0.0,
+кэш компиляции в `/tmp`, ничего не устанавливается и не генерируется на стол). Каталог —
+`wallgen/` внутри репозитория `wallfit`:
 
 ```bash
 PYTHONPYCACHEPREFIX=/tmp/pyc python3 -m py_compile $(git ls-files '*.py')   # rc=0
-python3 -m unittest discover -s tests -t .                                  # Ran 32 tests, OK
-bash -n scripts/preflight.sh .preflight                                     # rc=0
-shellcheck -x scripts/preflight.sh .preflight                                  # rc=1, одно замечание
-python3 scripts/verify-geometry.py                                             # rc=3 — НЕ ПРОВЕРЕНО
+python3 -m unittest discover -s tests -t .                                  # Ran 56 tests, OK
+bash -n scripts/preflight.sh ../.preflight                                  # rc=0
+shellcheck -x scripts/preflight.sh ../.preflight                            # rc=0
 ```
 
-Фактический вывод прогона: `py_compile` — rc=0, 19 Python-файлов; `unittest` — `Ran 32 tests in
-0.016s`, `OK`; `bash -n` — rc=0 на обоих скриптах; `wallgenctl --help` — rc=0, 12 подкоманд.
-`shellcheck` 0.9.0 (`/usr/bin/shellcheck` на машине есть) даёт rc=1 и ровно одно замечание
-SC2164 в `.preflight:5` («use `cd … || exit`»), в `scripts/preflight.sh` замечаний нет.
-`verify-geometry.py` — **rc=3**, строка «НЕ ПРОВЕРЕНО: нет исполняемого wallfit …», то есть
-сверка стола с `wallfit` на этой машине не выполнялась.
+Фактический вывод прогона 27.11.2026: `py_compile` — rc=0, 24 Python-файла; `unittest` —
+`Ran 56 tests in 22.677s`, `OK`; `bash -n` — rc=0 на обоих скриптах; `wallgenctl --help` — rc=0,
+9 видимых подкоманд (плюс одна скрытая для `bench`). `shellcheck` 0.9.0 — rc=0, замечаний нет.
+Сверки стола с `wallfit` отдельным скриптом больше нет: мм приходят из адаптера
+`wallgen_app/wallfit.py`, а его поведение фиксируют `tests/test_wallfit_adapter.py` на
+фикстуре раскладки без бинаря.
 
 Не проверялось: сама генерация обоев и применение фона (`generate`, `tick`, `apply`, `bench`),
-работа GTK-окна, включение systemd-таймера и `tools/install-menu.py` — они меняют живое
-окружение рабочего стола и запускаются только по слову человека.
+работа GTK-окна и `tools/install-menu.py` — они меняют живое окружение рабочего стола и
+запускаются только по слову человека.
 
 ## Ограничения
 
 - Поддержки Wayland — только X11.
 - Анимаций и видео-обоев.
 - Облачной синхронизации настроек.
-- CI: тесты есть (32, stdlib `unittest`) и собираются в локальный гейт `scripts/preflight.sh`, но
+- CI: тесты есть (56, stdlib `unittest`) и собираются в корневой `.preflight` вместе с Rust-частью, но
   автоматического пайплайна на GitHub нет — гейт надо запускать самому.
 - Вертикаль стола без `top_mm` считается по строкам канвы и на этом столе занижает DP-5 на
   36.619 мм. Это сознанный путь «ничего не мерили», а не точное значение.
-- Шов на трёх панелях глазом ещё не принимался — числа геометрии сведены `verify-geometry.py`,
-  картинка на реальном столе нет.
+- Шов на трёх панелях глазом ещё не принимался — числа геометрии сведены адаптером `wallfit`
+  и тестом на фикстуре, картинка на реальном столе нет.
 - Пакета в репозитории: установка — клон и запуск launcher-скриптов.
 
 ## Статус
 
-В работе · ветка `main` · дата сверки 2026-11-25
+В работе · ветка `main` · дата сверки 2026-11-27
 
-- 32 теста `python3 -m unittest discover -s tests -t .` — OK (прогон 2026-11-25, 0.016 с);
-  `py_compile` 19 Python-файлов — rc=0; `bash -n` и `shellcheck` по обоим shell-скриптам — rc=0;
-- сверка геометрии со `wallfit` на этой машине — rc=3, «не проверено» (бинарь `wallfit` не найден);
-  генерация на живой стол, GUI и таймер не запускались;
-- отслеживаемых файлов 40 (`git ls-files`), из них 19 Python-файлов и 7 файлов в `docs/readme/`
-  (перенесённые блоки README); строк Python — 5 306;
+- 56 тестов `python3 -m unittest discover -s wallgen/tests -t wallgen` — OK (прогон 2026-11-27,
+  22.677 с); `py_compile` 24 Python-файлов — rc=0; `bash -n` и `shellcheck` по обоим shell-скриптам
+  — rc=0;
+- геометрия стола идёт из бинаря `wallfit`: в этот же день `cargo nextest run` — 275/275,
+  `cargo clippy --all-targets -- -D warnings` — rc=0; генерация на живой стол и GUI не запускались;
+- отслеживаемых файлов 45, из них 24 Python-файла и 5 файлов в `docs/readme/` (перенесённые
+  блоки README); строк Python — 5 433;
 - прежнее заявление о совпадении стола с `wallfit` и о шве на трёх панелях осталось числовым:
   глазной приёмки на реальном столе нет (см. «Ограничения»).
 
