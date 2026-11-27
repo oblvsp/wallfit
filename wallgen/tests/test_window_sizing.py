@@ -1,10 +1,11 @@
-"""Окно wallgen-gui обязано влезать в монитор, а не растягиваться его натуральной высотой.
+"""Окно wallgen-gui = одноэкранная раскладка `tools/wallfit-desk.html`.
 
-Снимок стола 27.11.2026: узкая панель 1024 px (DP-5), самая низкая 1080 px (DP-2),
-strut нижней панели Cinnamon съедает ~41 px рабочей области. До правки
-WM_NORMAL_HINTS окна был `minimum size: 1124 by 1299` — Muffin не мог ни
-развернуть окно, ни уместить его на панели, поэтому maximize возвращал почти
-натуральный размер, а размещение уезжало за левый край канвы (x = -115).
+Границы выведены из снимка стола 27.11.2026: узкая панель 1024 px (DP-5), самая
+низкая 1080 px (DP-2), strut нижней панели Cinnamon съедает ~41 px, тень CSD —
+ещё ~52 px. До правки 27.11 окно имело `minimum size: 1124 by 1299` и не влезало
+ни в одну панель; теперь здесь проверяется и то, что окно влезает, и то, что оно
+устроено как оболочка: рельс слева, стадия справа, статус под стадией, без
+страниц и без модальных окон инструментов.
 """
 
 import os
@@ -13,11 +14,14 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# Границы выведены из снимка стола 27.11.2026 и оставляют окно целиком на любой
-# из трёх панелей: 960 = 1024 (ширина узкой DP-5) − 52 (тень CSD),
+from wallgen_app import deskview  # noqa: E402
+
+# 960 = 1024 (ширина узкой DP-5) − 52 (тень CSD),
 # 980 ≈ 1080 (высота DP-2) − 41 (strut нижней панели) − 52 (тень CSD).
 MAX_MIN_WIDTH = 960
 MAX_MIN_HEIGHT = 980
+
+SECTIONS = ("frame", "generate", "library", "rotation", "desk", "actions")
 
 
 def _gtk():
@@ -31,16 +35,20 @@ def _gtk():
     return Gio, Gtk
 
 
-def _has_scrolled_window(widget, Gtk):
-    """Есть ли в дереве виджета прокручиваемая область (Viewport считается)."""
-    if isinstance(widget, Gtk.ScrolledWindow):
-        return True
-    if not isinstance(widget, Gtk.Container):
-        return False
-    return any(_has_scrolled_window(child, Gtk) for child in widget.get_children())
+def _walk(widget, Gtk):
+    yield widget
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            yield from _walk(child, Gtk)
 
 
-class WindowSizingTest(unittest.TestCase):
+def _has(widget, cls, Gtk, inside=None):
+    """Есть ли виджет такого класса в дереве (опционально — только в `inside`)."""
+    root = inside if inside is not None else widget
+    return any(isinstance(w, cls) for w in _walk(root, Gtk))
+
+
+class OneScreenTest(unittest.TestCase):
     seq = 0
 
     def setUp(self):
@@ -56,11 +64,11 @@ class WindowSizingTest(unittest.TestCase):
 
     def make_window(self):
         """Окно строится в do_activate: вне запущенного приложения GTK ругается."""
-        WindowSizingTest.seq += 1
+        OneScreenTest.seq += 1
         holder = {}
 
         app = self.Gtk.Application(
-            application_id=f"ru.wallgen.test.sizing{WindowSizingTest.seq}",
+            application_id=f"ru.wallgen.test.layout{OneScreenTest.seq}",
             flags=self.Gio.ApplicationFlags.NON_UNIQUE,
         )
 
@@ -75,61 +83,168 @@ class WindowSizingTest(unittest.TestCase):
         self.addCleanup(holder["win"].destroy)
         return holder["win"]
 
-    def test_min_size_fits_the_smallest_screen(self):
+    # ---------------------------------------------------------- структура
+
+    def test_the_window_has_no_pages(self):
+        """Ни стека, ни переключателя: всё видно одновременно, как в оболочке."""
         win = self.make_window()
-        for name in ("library", "generate"):
-            with self.subTest(page=name):
-                win.stack.set_visible_child_name(name)
-                minimum = win.get_preferred_size()[0]
-                self.assertLessEqual(
-                    minimum.width,
-                    MAX_MIN_WIDTH,
-                    f"минимальная ширина окна {minimum.width} px не влезает в узкую панель",
-                )
-                self.assertLessEqual(
-                    minimum.height,
-                    MAX_MIN_HEIGHT,
-                    f"минимальная высота окна {minimum.height} px не влезает в низкую панель",
-                )
+        self.assertFalse(_has(win, self.Gtk.Stack, self.Gtk), "в окне остался Gtk.Stack")
+        self.assertFalse(_has(win, self.Gtk.StackSwitcher, self.Gtk))
+
+    def test_header_holds_the_menu_only(self):
+        """Оболочка вообще без шапки: в окне от неё — только title и меню."""
+        win = self.make_window()
+        bar = win.get_titlebar()
+        self.assertIsInstance(bar, self.Gtk.HeaderBar)
+        self.assertIsNone(bar.get_custom_title(),
+                          "свой виджет в custom_title вытесняет заголовок окна")
+        self.assertIn(win.menu_btn, bar.get_children())
+        self.assertIsInstance(win.menu_btn, self.Gtk.MenuButton)
+
+    def test_rail_sections_and_their_order(self):
+        """Порядок панелей инструментов задан, а не выпадает из dict."""
+        win = self.make_window()
+        self.assertEqual(tuple(win.sections), SECTIONS)
+        for key, box in win.sections.items():
+            with self.subTest(section=key):
+                self.assertTrue(_has(box, self.Gtk.Label, self.Gtk), f"{key} пустая")
+
+    def test_rail_is_the_shell_width_and_scrolls_itself(self):
+        """Развёрнутый рельс = `340px` и скроллится сам, а не растягивает окно."""
+        win = self.make_window()
+        win._apply_layout(1400, 900)
+        self.assertEqual(win.rail.get_size_request()[0], deskview.RAIL_W)
+        self.assertIsInstance(win.rail_scroll, self.Gtk.ScrolledWindow)
+        self.assertIs(win.rail_scroll.get_child().get_children()[0], win.rail)
+
+    def test_stage_is_an_expanding_drawing_area(self):
+        win = self.make_window()
+        self.assertIsInstance(win.stage, self.Gtk.DrawingArea)
+        self.assertTrue(win.stage.get_hexpand() and win.stage.get_vexpand())
+        # Минимум стадии — полоса из CSS, а не содержимое: именно так прежнее
+        # окно вырастало до 1299 px и не влезало ни в одну панель.
+        self.assertEqual(win.stage.get_size_request()[1], deskview.STAGE_MIN_H)
+        self.assertLessEqual(
+            win.stage_column.get_preferred_size()[0].height, deskview.STAGE_MIN_H + 120)
+
+    def test_status_strip_sits_under_the_stage(self):
+        win = self.make_window()
+        kids = win.stage_column.get_children()
+        self.assertIn(win.stage, kids)
+        self.assertIn(win.status_strip, kids)
+        self.assertLess(kids.index(win.stage), kids.index(win.status_strip))
+
+    def test_the_shell_status_is_text_not_a_table(self):
+        """`#status` в оболочке — три текстовых span; таблица живёт в рельсе."""
+        win = self.make_window()
+        self.assertFalse(_has(win.status_strip, self.Gtk.TreeView, self.Gtk),
+                         "в полосе под стадией завелась таблица")
+        self.assertIn(win.status_label, _walk(win.status_strip, self.Gtk))
+
+    def test_the_desk_table_is_one_column_and_shows_mm_with_px(self):
+        """Стол в рельсе = таблица `td.v`: мм, пиксели, рамка и верх — в одной колонке."""
+        win = self.make_window()
+        tables = [w for w in _walk(win.sections["desk"], self.Gtk)
+                  if isinstance(w, self.Gtk.TreeView)]
+        self.assertEqual(len(tables), 1)
+        self.assertEqual(len(tables[0].get_columns()), 1)
+
+    def test_the_library_is_a_single_column_table_in_the_rail(self):
+        win = self.make_window()
+        self.assertTrue(_has(win, self.Gtk.TreeView, self.Gtk, win.sections["library"]))
+        self.assertEqual(len(win.lib_view.get_columns()), 1)
+
+    def test_cutting_photo_lives_in_the_rail_not_in_a_dialog(self):
+        """Модалка с 13 полями = то, от чего оболочка ушла: поля видны всегда."""
+        win = self.make_window()
+        self.assertFalse(hasattr(win, "_slicer_dialog"))
+        in_frame = list(_walk(win.sections["frame"], self.Gtk))
+        self.assertIn(win.slice_entry, in_frame)
+        self.assertTrue(any(isinstance(w, self.Gtk.Entry) for w in in_frame))
+
+    def test_the_cutting_caption_names_the_section_not_a_dialog(self):
+        """Подпись над полями не обещает диалог: модалки в оболочке больше нет."""
+        win = self.make_window()
+        texts = [w.get_text() for w in _walk(win.sections["frame"], self.Gtk)
+                 if isinstance(w, self.Gtk.Label) and w.get_text()]
+        joined = " ".join(texts).lower()
+        self.assertNotIn("диалог", joined, "секция «кадр» всё ещё ссылается на диалог")
+        self.assertIn("поля", joined, "подпись не называет то, что под ней стоит")
+
+    def test_the_rail_starts_filled(self):
+        """Стиль и палитра подписаны сразу: наполнение только после смены = регрессия."""
+        from wallgen_app import service
+
+        win = self.make_window()
+        first = next(iter(service.styles_for(win.cfg.mode)))
+        self.assertEqual(win.style_combo.get_active_id(), first)
+        self.assertTrue(win.palette_menu.get_label(), "меню палитры без подписи")
+
+    # ------------------------------------------------------------- складка
+
+    def test_wide_window_splits_horizontally(self):
+        win = self.make_window()
+        win._apply_layout(1400, 900)
+        self.assertEqual(win.root.get_orientation(), self.Gtk.Orientation.HORIZONTAL)
+
+    def test_narrow_window_folds_the_rail_above_the_stage(self):
+        """На портретных панелях (1024 и 1080 px) складка — штатный режим."""
+        win = self.make_window()
+        win._apply_layout(1024, 1280)
+        self.assertEqual(win.root.get_orientation(), self.Gtk.Orientation.VERTICAL)
+        kids = win.root.get_children()
+        self.assertIs(kids[0], win.rail_scroll)
+        self.assertEqual(win.rail.get_size_request()[0], -1)
+
+    def test_folded_rail_gets_a_third_and_the_stage_the_rest(self):
+        win = self.make_window()
+        win._apply_layout(1000, 900)
+        self.assertEqual(win.rail_scroll.get_size_request()[1], deskview.rail_height(900))
+        self.assertEqual(win.stage_column.get_size_request()[1], -1)
+        self.assertTrue(win.stage_column.get_vexpand())
+
+    def test_a_folded_window_can_be_shrunk(self):
+        """Запрос рельса следует за высотой: иначе окно нельзя уменьшить.
+
+        Прежняя раскладка просила у стадии 2/3 текущей высоты — минимум окна
+        совпадал с его размером, и окно нельзя было вернуть с максимизации.
+        """
+        win = self.make_window()
+        win._apply_layout(1000, 900)
+        before = win.stage_column.get_preferred_size()[0].height
+        win._apply_layout(1000, 400)
+        self.assertEqual(win.rail_scroll.get_size_request()[1], deskview.rail_height(400))
+        self.assertLessEqual(before, deskview.STAGE_MIN_H + 200)
+
+    def test_layout_switches_back_once_the_window_is_wide_again(self):
+        win = self.make_window()
+        win._apply_layout(1000, 900)
+        win._apply_layout(1400, 900)
+        self.assertEqual(win.root.get_orientation(), self.Gtk.Orientation.HORIZONTAL)
+        self.assertEqual(win.rail.get_size_request()[0], deskview.RAIL_W)
+        self.assertEqual(win.rail_scroll.get_size_request()[1], -1)
+
+    # ------------------------------------------------------------ размеры
+
+    def test_min_size_fits_the_smallest_panel(self):
+        win = self.make_window()
+        minimum = win.get_preferred_size()[0]
+        self.assertLessEqual(minimum.width, MAX_MIN_WIDTH,
+                             f"минимальная ширина окна {minimum.width} px не влезает в DP-5")
+        self.assertLessEqual(minimum.height, MAX_MIN_HEIGHT,
+                             f"минимальная высота окна {minimum.height} px не влезает в DP-2")
+
+    def test_folded_branch_is_reachable_at_the_minimum_width(self):
+        """Если минимум окна больше точки складки, пользователю она не видна никогда."""
+        width, height = self.gui.MainWindow.MIN_SIZE
+        self.assertLessEqual(width, deskview.FOLD_MAX_W)
+        self.assertGreaterEqual(height, deskview.STAGE_MIN_H)
 
     def test_default_size_fits_the_narrowest_panel(self):
         win = self.make_window()
         width, height = win.get_default_size()
         self.assertLessEqual(width, MAX_MIN_WIDTH, "стартовая ширина не влезает в DP-5")
         self.assertLessEqual(height, MAX_MIN_HEIGHT, "стартовая высота не влезает в DP-2")
-
-    def test_hidden_page_does_not_inflate_the_window(self):
-        win = self.make_window()
-        self.assertFalse(
-            win.stack.get_vhomogeneous(),
-            "vhomogeneous stack считает минимум по скрытой странице «Генерация»",
-        )
-
-    def test_slice_button_sits_left_of_the_page_switcher(self):
-        """Кнопка нарезки — действие, а не страница: она левее переключателя."""
-        win = self.make_window()
-        kids = win.header_box.get_children()
-        self.assertIn(win.slice_btn, kids, "кнопки нарезки в шапке нет вовсе")
-        switchers = [k for k in kids if isinstance(k, self.Gtk.StackSwitcher)]
-        self.assertEqual(len(switchers), 1)
-        self.assertLess(
-            kids.index(win.slice_btn),
-            kids.index(switchers[0]),
-            "кнопка «Нарезать» правее переключателя страниц",
-        )
-
-    def test_slicer_dialog_stays_inside_the_panel(self):
-        """Строк в диалоге больше, чем выносливая высота панели, — поэтому прокрутка."""
-        win = self.make_window()
-        dlg = win._slicer_dialog()
-        self.addCleanup(dlg.destroy)
-        width, height = dlg.get_default_size()
-        self.assertLessEqual(width, MAX_MIN_WIDTH, "диалог шире узкой панели")
-        self.assertLessEqual(height, MAX_MIN_HEIGHT, "диалог выше низкой панели")
-        self.assertTrue(
-            _has_scrolled_window(dlg, self.Gtk),
-            "поля диалога без ScrolledWindow вытянут окно за край экрана",
-        )
 
 
 if __name__ == "__main__":

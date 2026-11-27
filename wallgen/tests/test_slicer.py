@@ -94,7 +94,7 @@ class EnvCase(unittest.TestCase):
 
 class Fields(EnvCase):
     def test_field_keys_are_real_engine_flags(self):
-        """Ни одного выдуманного флага: что есть в диалоге, то движок понимает."""
+        """Ни одного выдуманного флага: что есть в секции, то движок понимает."""
         self.assertEqual(set(slicer.keys()) - {"monitors"}, set(wallfit._FLAG))
 
     def test_every_field_is_named_in_russian(self):

@@ -177,6 +177,22 @@ def probe(monitors: Path | None = None) -> Desk:
     return parse_desk(_call_json(["probe", "--json", "--monitors", str(path)]))
 
 
+def write_layout(path: Path | None = None) -> Path:
+    """Переснять стол: `wallfit probe -o <файл>`; возвращает путь снимка.
+
+    Миллиметры считаем не здесь: файл пишет движок, иначе в приложении завёлся бы
+    второй источник раскладки.
+    """
+    out = Path(path) if path else monitors_file()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    rc, _stdout, err = _run(["probe", "-o", str(out)])
+    if rc != 0 or not out.is_file():
+        out.unlink(missing_ok=True)
+        detail = (err or "").strip() or f"файл не записан (rc {rc})"
+        raise WallfitGeometry(rc, f"wallfit probe -o {out}: {detail}")
+    return out
+
+
 def fit(photo: Path, out: Path, monitors: Path | None = None, **опции) -> dict:
     path = monitors_file() if monitors is None else Path(monitors)
     _guard(path)

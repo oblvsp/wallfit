@@ -1,4 +1,12 @@
-"""Графический интерфейс WallGen (GTK3)."""
+"""Графический интерфейс WallGen (GTK3).
+
+Одноэкранная раскладка взята из `tools/wallfit-desk.html`, где её согласовали:
+левый рельс шириной 340 px со всеми панелями инструментов, справа стадия (стол в
+миллиметрах) и под ней полоса статуса. Страниц нет — переключатель страниц прятал
+половину управления, а модалка нарезки повторяла то, что и так должно быть видно.
+Математика стадии живёт в `deskview` (без GTK, тестируется без дисплея); здесь
+только виджеты и отрисовка.
+"""
 
 from __future__ import annotations
 
@@ -10,16 +18,28 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
-from . import __version__, desktop, engine, palettes, service, slicer, wallfit  # noqa: E402
+from . import __version__, desktop, deskview, engine, palettes, service, slicer, wallfit  # noqa: E402
 from .engine import apply_palette  # noqa: E402
-from .settings import Config, load_config, load_state, save_config  # noqa: E402
+from .settings import load_config, load_state, save_config  # noqa: E402
 
 MODES = [
     ("modern", "Modern — спокойные градиенты"),
     ("classic", "Classic — демосцена"),
 ]
+
+# секции рельса: (ключ, заголовок). Порядок = порядок на экране.
+SECTIONS = (
+    ("frame", "кадр · нарезка фото"),
+    ("generate", "генерация"),
+    ("library", "библиотека"),
+    ("rotation", "оборот"),
+    ("desk", "стол"),
+    ("actions", "действия"),
+)
+
 
 def _bezel_summary(cfg) -> str:
     """Человеческое описание ширины рамок: по мониторам или сразу для всех."""
@@ -39,94 +59,86 @@ def _tops_summary(cfg) -> str:
     return ", ".join(f"{name} {value:g} мм" for name, value in sorted(tops.items()))
 
 
-CSS_TEMPLATE = """
-window, .background {{ background-color: {bg}; color: {text}; }}
-headerbar {{ background-color: {surface}; border-bottom: 1px solid {line}; }}
-headerbar title {{ color: {text}; }}
-headerbar subtitle {{ color: {muted}; }}
-headerbar button {{ background-color: transparent; color: {text}; border: 1px solid transparent; }}
-headerbar button:hover {{ background-color: {line}; }}
+# Токены — из :root и правил `tools/wallfit-desk.html`; палитра обоев на них не
+# влияет (окно оболочки не перекрашивается от выбора цвета картинки).
+# `font:` со слэшем GTK3 не понимает, поэтому размер и семейство отдельными
+# свойствами — иначе провайдер падает на первой строке и окно остаётся светлым.
+CSS = """
+window, .background { background-color: #14161a; color: #d8dce3;
+  font-family: system-ui, sans-serif; font-size: 13px; }
 
-.card {{
-  background-color: {surface};
-  border: 1px solid {line};
-  border-radius: 10px;
-  padding: 12px;
-}}
-.card-title {{ color: {muted}; font-size: 11px; letter-spacing: 1px; }}
-.dim {{ color: {muted}; }}
-.accent {{ color: {accent}; }}
-.mono {{ font-family: monospace; font-size: 11px; }}
-.hint {{ color: {muted}; font-size: 11px; }}
+/* рельс */
+.rail { background-color: #14161a; padding: 14px; }
+.rail section { margin-top: 16px; }
+.section-title { color: #8b93a1; font-size: 11px; letter-spacing: 1px; }
+.dim { color: #8b93a1; }
+.note { color: #8b93a1; font-size: 11px; }
+.row { margin-top: 7px; margin-bottom: 7px; }
+.mono { font-family: ui-monospace, monospace; font-size: 11px; }
+.hint { color: #8b93a1; font-size: 11px; }
 
-button {{ background-image: none; background-color: {line}; color: {text}; border: 1px solid {line}; }}
-button:hover {{ background-color: {accent}; color: {bg}; }}
-button.flat {{ background-color: transparent; border-color: transparent; color: {text}; }}
-button.suggested-action {{ background-color: {accent}; color: {bg}; border-color: {accent}; }}
-button.suggested-action:hover {{ background-color: {accent2}; color: {bg}; }}
-button.destructive {{ background-color: {bad}; color: {text}; border-color: {bad}; }}
-button.destructive:hover {{ background-color: {bad}; color: {bg}; }}
-button:disabled {{ background-color: {surface}; color: {muted}; border-color: {line}; }}
+/* стадия и статус */
+.stage { background-color: #101216; }
+.statusbar { background-color: #11141a; color: #8b93a1; padding: 9px 14px;
+  font-family: ui-monospace, monospace; font-size: 11px; }
+.statusbar .k { color: #8b93a1; }
+.bad { color: #ff6b57; }
+.good { color: #4ec27f; }
+entry.bad, spinbutton.bad { border: 1px solid #ff6b57; }
 
-/* Активная вкладка StackSwitcher рисуется темой как «проверенная» кнопка:
-   светлый текст на тёмной подложке — нужно вернуть свой цвет. */
-stackswitcher button {{ background-color: transparent; color: {text}; border-color: transparent; }}
-stackswitcher button:hover {{ background-color: {line}; color: {text}; }}
-stackswitcher button:checked {{ background-color: {surface}; color: {accent}; border-color: {accent}; }}
+/* таблицы: одна колонка с значением, как `td.v` в оболочке */
+treeview.view { background-color: #14161a; color: #d8dce3;
+  font-family: ui-monospace, monospace; font-size: 11px; }
+treeview.view:hover { background-color: #1e222a; }
+treeview.view:selected { background-color: #1e222a; color: #3fa7ff; }
 
-entry, spinbutton, combobox {{ background-color: {bg}; color: {text}; }}
-entry:focus, spinbutton:focus {{ border-color: {accent}; }}
-combobox button {{ background-color: {line}; color: {text}; border: 1px solid {line}; }}
+headerbar { background-color: #1e222a; border-bottom: 1px solid #2b2f37; }
+headerbar title { color: #d8dce3; }
+headerbar subtitle { color: #8b93a1; }
+headerbar button { background-color: transparent; color: #d8dce3;
+  border: 1px solid transparent; }
+headerbar button:hover { background-color: #2b2f37; }
 
-flowboxchild {{ background-color: transparent; border: 1px solid transparent; border-radius: 10px; }}
-flowboxchild:selected {{ background-color: {surface}; border: 1px solid {accent}; }}
-frame {{ border-color: {line}; }}
+button { background-image: none; background-color: #1e222a; color: #d8dce3;
+  border: 1px solid #2b2f37; border-radius: 4px; padding: 5px 10px; }
+button:hover { border-color: #4a5364; background-color: #1e222a; color: #d8dce3; }
+button:disabled { color: #8b93a1; }
+button.suggested-action { background-color: #18251d; border-color: #2f5c43; color: #4ec27f; }
+button.suggested-action:hover { border-color: #4ec27f; }
+button.destructive { color: #ff6b57; }
+button.flat { background-color: transparent; border-color: transparent; color: #d8dce3; }
 
-statusbar {{ background-color: {surface}; color: {muted}; }}
+entry, spinbutton, combobox { background-color: #1e222a; color: #d8dce3;
+  border: 1px solid #2b2f37; border-radius: 4px; }
+entry:focus, spinbutton:focus { border-color: #3fa7ff; }
+combobox button { background-color: #1e222a; color: #d8dce3; border: 1px solid #2b2f37; }
 
-/* Всплывающие окна — отдельные окна, они не наследуют цвет от window.
-   Без этих правил текст в меню и в списке выбора стиля невидим. */
-menu, .menu, popover.background, .popup-menu {{
-  background-color: {surface};
-  color: {text};
-  border: 1px solid {line};
-}}
-menuitem, .menuitem {{ color: {text}; background-color: {surface}; padding: 5px 12px; }}
-menuitem:hover, .menuitem:hover {{ background-color: {accent}; color: {bg}; }}
-menuitem:disabled {{ color: {muted}; }}
-menuseparator {{ color: {line}; }}
-treeview.view {{ background-color: {surface}; color: {text}; }}
-treeview.view:hover {{ background-color: {line}; }}
-treeview.view:selected {{ background-color: {accent}; color: {bg}; }}
-treeview.view:selected:focus {{ background-color: {accent}; color: {bg}; }}
+checkbutton label { color: #d8dce3; }
+separator { background-color: #2b2f37; }
 
-dialog.messagedialog, aboutdialog {{ background-color: {surface}; color: {text}; }}
-dialog.messagedialog label {{ color: {text}; }}
-dialog.messagedialog label.secondary {{ color: {muted}; }}
-dialog.messagedialog button {{ background-color: {line}; color: {text}; border: 1px solid {line}; }}
-dialog.messagedialog button:hover {{ background-color: {accent}; color: {bg}; }}
+menu, .menu, popover.background, .popup-menu {
+  background-color: #1e222a; color: #d8dce3; border: 1px solid #2b2f37; }
+menuitem, .menuitem { color: #d8dce3; background-color: #1e222a; padding: 5px 12px; }
+menuitem:hover, .menuitem:hover { background-color: #2b2f37; color: #d8dce3; }
+menuitem:disabled { color: #8b93a1; }
+menuseparator { color: #2b2f37; }
+
+dialog { background-color: #14161a; color: #d8dce3; }
+dialog label { color: #d8dce3; }
+dialog label.secondary { color: #8b93a1; }
 """
 
 
-def build_css(variant) -> bytes:
-    """CSS под текущий вариант палитры."""
-    t = variant.tokens
+def build_css() -> bytes:
+    """Вид окна: одни токены на любую палитру обоев.
 
-    def token(name: str, fallback: str) -> str:
-        value = t.get(name)
-        return value if value else fallback
-
-    return CSS_TEMPLATE.format(
-        bg=token("bg", "#0F1115"),
-        surface=token("surface", "#171A21"),
-        line=token("line", "#232833"),
-        text=token("text", "#E6E8EB"),
-        muted=token("muted", "#9AA4B2"),
-        accent=token("accent", "#4CC38A"),
-        accent2=token("accent2", "#6FD7A1"),
-        warn=token("warn", "#E0B341"),
-        bad=token("bad", "#E5484D"),
-    ).encode("utf-8")
+    Метод проверяет, что CSS вообще разборщик GTK принимает: провайдер с ошибкой
+    молча оставляет окно светлым, а тест на подстроку этого не заметит.
+    """
+    data = CSS.encode("utf-8")
+    provider = Gtk.CssProvider()
+    provider.load_from_data(data)
+    return data
 
 
 class WallGenApp(Gtk.Application):
@@ -147,19 +159,30 @@ def _pixbuf(path: Path, width: int, height: int):
         return None
 
 
+def _rgb(spec: str):
+    """`#rrggbb` -> (r, g, b) в долях; кривой ввод — серый, без исключения."""
+    s = (spec or "").strip().lstrip("#")
+    if len(s) != 6:
+        return (0.5, 0.5, 0.5)
+    try:
+        return tuple(int(s[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    except ValueError:
+        return (0.5, 0.5, 0.5)
+
+
 class MainWindow(Gtk.ApplicationWindow):
+    MIN_SIZE = (880, 620)
+    START_SIZE = (960, 800)
+
     def __init__(self, app):
         super().__init__(application=app, title="WallGen")
         # 960x800 — чтобы стартовый размер влезал и в узкую панель 1024 px, и в
-        # низкую 1080 px вместе с тенью CSD (+52 по каждой оси). 1280x820 не
-        # влезал ни в одну портретную панель, и окно «нормально» открывалось
-        # только на центральной.
-        self.set_default_size(960, 800)
+        # низкую 1080 px вместе с тенью CSD (+52 по каждой оси).
+        self.set_default_size(*self.START_SIZE)
         # Минимум через geometry hints, а не set_size_request: последний задаёт и
         # желаемый размер тоже, поэтому снятие maximize сбрасывало окно к минимуму.
         hints = Gdk.Geometry()
-        hints.min_width = 880
-        hints.min_height = 620
+        hints.min_width, hints.min_height = self.MIN_SIZE
         self.set_geometry_hints(None, hints, Gdk.WindowHints.MIN_SIZE)
         self.cfg = load_config()
         self.items = []
@@ -167,27 +190,54 @@ class MainWindow(Gtk.ApplicationWindow):
         self.thumbs = {}
         self.css_provider = None
         self.syncing = True
+        self.desk = None          # измеренный стол (wallfit probe)
+        self.pixmap = None        # полотно обоев: сбрасывается при смене источника
+        self.pixmap_path = None
+        self._folded = None
 
         self.variant = palettes.get(self.cfg.palette)
         apply_palette(self.variant.tokens)
-        self._apply_palette(self.variant)
+        self._apply_theme()
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.stack = Gtk.Stack()
-        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        # Стек по умолчанию homogeneous: скрытая страница добавляет свой минимум
-        # к размеру окна, и окно становилось выше любого монитора стола.
-        self.stack.set_vhomogeneous(False)
-        self.stack.set_hhomogeneous(False)
-        self.stack.add_titled(self._build_library(), "library", "Библиотека")
-        self.stack.add_titled(self._build_generate(), "generate", "Генерация")
-        # Заголовок окна — сам HeaderBar: иначе Cinnamon рисует вторую полосу поверх.
+        self.root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        self.rail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.rail.get_style_context().add_class("rail")
+        self.rail.set_size_request(deskview.RAIL_W, -1)
+        self.rail_scroll = Gtk.ScrolledWindow()
+        self.rail_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.rail_scroll.add(self.rail)
+        self.stage_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.stage_column.set_vexpand(True)
+        self.stage = Gtk.DrawingArea()
+        self.stage.get_style_context().add_class("stage")
+        self.stage.set_hexpand(True)
+        self.stage.set_vexpand(True)
+        self.stage.set_size_request(-1, deskview.STAGE_MIN_H)
+        self.stage.connect("draw", self._on_stage_draw)
+        self._enable_drop()
+
+        self.status_strip = self._build_status()
+        self.stage_column.pack_start(self.stage, True, True, 0)
+        self.stage_column.pack_start(self.status_strip, False, False, 0)
+
+        self.sections = {}
+        for key, title in SECTIONS:
+            self.sections[key] = self._section(title)
+
+        self._build_frame_section()
+        self._build_generate_section()
+        self._build_library_section()
+        self._build_rotation_section()
+        self._build_desk_section()
+        self._build_actions_section()
+
         self.set_titlebar(self._build_header())
-        root.pack_start(self.stack, True, True, 0)
-        root.pack_end(self._build_statusbar(), False, False, 0)
-        self.add(root)
+        self.root.pack_start(self.rail_scroll, False, False, 0)
+        self.root.pack_start(self.stage_column, True, True, 0)
+        self.add(self.root)
 
-        self.stack.connect("notify::visible-child", self._on_page_changed)
+        self._apply_layout(*self.START_SIZE)
+        self.connect("size-allocate", self._on_size_allocate)
         self.connect("focus-in-event", self._on_focus_in)
         GLib.timeout_add_seconds(30, self._on_tick_refresh)
         self.syncing = False
@@ -195,9 +245,10 @@ class MainWindow(Gtk.ApplicationWindow):
     # ------------------------------------------------------------------
     # Каркас
 
-    def _apply_palette(self, variant):
+    def _apply_theme(self):
+        """Вид окна: один CSS на все палитры обоев — как у оболочки без переключателя тем."""
         provider = Gtk.CssProvider()
-        provider.load_from_data(build_css(variant))
+        provider.load_from_data(build_css())
         screen = Gdk.Screen.get_default()
         if self.css_provider is not None:
             Gtk.StyleContext.remove_provider_for_screen(screen, self.css_provider)
@@ -207,34 +258,22 @@ class MainWindow(Gtk.ApplicationWindow):
         self.css_provider = provider
 
     def _build_header(self):
+        """Шапка = заголовок + меню: переключателя страниц и кнопок здесь нет."""
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
         hb.props.title = "WallGen"
-        hb.props.subtitle = "процедурные обои · Rust-геометрия + демосцена"
-
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
-        # «Нарезать» левее переключателя страниц: это действие над обеими страницами,
-        # а не третья страница — окно нарезки открывают и с «Библиотеки».
-        self.slice_btn = Gtk.Button(label="Нарезать")
-        self.slice_btn.set_tooltip_text("Нарезать фото под измеренный стол (движок wallfit)")
-        self.slice_btn.connect("clicked", self._open_slicer)
-        box.pack_start(self.slice_btn, False, False, 0)
-        switcher = Gtk.StackSwitcher()
-        switcher.set_stack(self.stack)
-        box.pack_start(switcher, False, False, 0)
-        self.header_box = box
-        hb.set_custom_title(box)
+        hb.props.subtitle = "стол измерен линейкой · нарезка и генерация в левом рельсе"
 
         menu = Gtk.MenuButton()
         menu.set_tooltip_text("Действия")
         image = Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON)
         menu.add(image)
         menu_menu = Gtk.Menu()
-
         for label, handler in (
             ("Сгенерировать по всем стилям", self._generate_all),
             ("Настройки…", self._open_settings),
             ("Обновить", lambda *_: self.refresh_all()),
+            ("Переснять стол", self._reprobe),
             ("Открыть папку обоев", lambda *_: desktop.open_folder(self.cfg.wall_path)),
             ("Вернуть исходный фон", self._restore_original),
             ("Пересобрать превью", self._rebuild_thumbs),
@@ -245,378 +284,376 @@ class MainWindow(Gtk.ApplicationWindow):
             menu_menu.append(item)
         menu_menu.show_all()
         menu.set_popup(menu_menu)
+        self.menu_btn = menu
         hb.pack_end(menu)
         return hb
 
-    def _build_statusbar(self):
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        bar.get_style_context().add_class("statusbar")
-        bar.set_border_width(6)
+    def _build_status(self):
+        """Полоса под стадией: что нарисовано, чем ответила нарезка, по одному числу в строке."""
+        strip = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        strip.get_style_context().add_class("statusbar")
+
+        line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.status_thumb = Gtk.Image()
         self.status_thumb.set_size_request(96, 42)
-        bar.pack_start(self.status_thumb, False, False, 0)
+        line.pack_start(self.status_thumb, False, False, 0)
         self.status_label = Gtk.Label(label="загрузка…")
         self.status_label.set_xalign(0)
-        self.status_label.set_ellipsize(Pango.EllipsizeMode.END)
-        bar.pack_start(self.status_label, True, True, 0)
-        return bar
+        self.status_label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        self.status_label.set_hexpand(True)
+        line.pack_start(self.status_label, True, True, 0)
+        strip.pack_start(line, False, False, 0)
+        return strip
+
+    def _section(self, title: str) -> Gtk.Box:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        head = Gtk.Label(label=title.upper())
+        head.get_style_context().add_class("section-title")
+        head.set_xalign(0)
+        box.pack_start(head, False, False, 0)
+        self.rail.pack_start(box, False, False, 0)
+        box.show_all()
+        return box
+
+    def _row(self, box: Gtk.Box, *widgets) -> Gtk.Box:
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row.get_style_context().add_class("row")
+        for w in widgets:
+            row.pack_start(w, True, True, 0)
+        box.pack_start(row, False, False, 0)
+        return row
+
+    def _label(self, text: str, cls: str = "note") -> Gtk.Label:
+        label = Gtk.Label(label=text)
+        label.set_xalign(0)
+        label.set_line_wrap(True)
+        label.get_style_context().add_class(cls)
+        return label
+
+    def _apply_layout(self, width: int, height: int):
+        """Складка как `@media (max-width:1080px)`: рельс сверху, стадия ниже.
+
+        Стадию не просим ничего: `set_size_request` — это минимум, и с минимумом
+        2/3 высоты окно нельзя было бы уменьшить. Рельс держит треть, всё
+        остальное забирает стадия через vexpand — ровно как `1fr`/`2fr` в CSS.
+        """
+        folded = deskview.is_folded(width)
+        if folded == self._folded:
+            if folded:
+                self.rail_scroll.set_size_request(-1, deskview.rail_height(height))
+            return
+        self._folded = folded
+        for child in self.root.get_children():
+            self.root.remove(child)
+        if folded:
+            self.root.set_orientation(Gtk.Orientation.VERTICAL)
+            self.rail.set_size_request(-1, -1)
+            self.rail_scroll.set_size_request(-1, deskview.rail_height(height))
+        else:
+            self.root.set_orientation(Gtk.Orientation.HORIZONTAL)
+            self.rail.set_size_request(deskview.RAIL_W, -1)
+            self.rail_scroll.set_size_request(-1, -1)
+        self.stage_column.set_size_request(-1, -1)
+        self.root.pack_start(self.rail_scroll, False, False, 0)
+        self.root.pack_start(self.stage_column, True, True, 0)
+        self.root.show_all()
+        self.stage.queue_draw()
+
+    def _on_size_allocate(self, _widget, alloc):
+        self._apply_layout(alloc.width, alloc.height)
+        return False
 
     # ------------------------------------------------------------------
-    # Библиотека
+    # Стадия: стол в миллиметрах
 
-    def _build_library(self):
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        outer.set_border_width(12)
+    def _enable_drop(self):
+        target = Gtk.TargetEntry.new("text/uri-list", 0, 0)
+        self.stage.drag_dest_set(Gtk.DestDefaults.ALL, [target], Gdk.DragAction.COPY)
+        self.stage.connect("drag-data-received", self._on_drop)
 
-        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self.filter_entry = Gtk.SearchEntry()
-        self.filter_entry.set_placeholder_text("Поиск по имени…")
-        self.filter_entry.connect("search-changed", lambda *_: self._reload_flow())
-        left.pack_start(self.filter_entry, False, False, 0)
+    def _on_drop(self, _widget, _ctx, _x, _y, data, _info, _time):
+        uris = data.get_uris()
+        if not uris:
+            return
+        path = Path(GLib.filename_from_uri(uris[0])[0])
+        self.slice_entry.set_text(str(path))
+        self._slice_run()
 
-        self.flow = Gtk.FlowBox()
-        self.flow.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self.flow.set_min_children_per_line(2)
-        self.flow.set_max_children_per_line(3)
-        self.flow.set_homogeneous(True)
-        self.flow.set_column_spacing(10)
-        self.flow.set_row_spacing(10)
-        self.flow.connect("selected-children-changed", self._on_selection)
-        self.flow.connect("button-press-event", self._on_flow_press)
-        # без нулевой минимальной высоты список тянет окно до 1148 px и шапка
-        # уезжает в щель между мониторами (верх правого экрана — y=200)
-        self.flow.set_size_request(-1, 0)
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scroll.add(self.flow)
-        left.pack_start(scroll, True, True, 0)
+    def _current_desk(self):
+        if self.desk is None:
+            try:
+                self.desk = wallfit.probe()
+            except (wallfit.WallfitMissing, wallfit.WallfitRefused,
+                      wallfit.WallfitGeometry) as exc:
+                self._say(f"стол не измерен: {exc}")
+        return self.desk
 
-        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        right.set_size_request(430, -1)
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        card.get_style_context().add_class("card")
-        title = Gtk.Label(label="ПРЕДПРОСМОТР")
-        title.get_style_context().add_class("card-title")
-        title.set_xalign(0)
-        card.pack_start(title, False, False, 0)
-        self.preview = Gtk.Image()
-        self.preview.set_size_request(400, 174)
-        card.pack_start(self.preview, False, False, 0)
-        self.preview_label = Gtk.Label(label="Ничего не выбрано")
-        self.preview_label.set_xalign(0)
-        self.preview_label.set_line_wrap(True)
-        self.preview_label.get_style_context().add_class("dim")
-        card.pack_start(self.preview_label, False, False, 0)
-        right.pack_start(card, False, False, 0)
+    def _source_pixbuf(self):
+        """Что показывать на панелях: выбранную картинку, иначе живой фон."""
+        path = self.selected.path if self.selected else desktop.current_path()
+        if path is None or not path.is_file():
+            return None
+        if self.pixmap is not None and self.pixmap_path == path:
+            return self.pixmap
+        try:
+            self.pixmap = GdkPixbuf.Pixbuf.new_from_file(str(path))
+        except Exception:
+            return None
+        self.pixmap_path = path
+        return self.pixmap
 
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.btn_apply = Gtk.Button(label="Поставить")
-        self.btn_apply.get_style_context().add_class("suggested-action")
-        self.btn_apply.connect("clicked", self._apply_selected)
-        self.btn_apply.set_sensitive(False)
-        buttons.pack_start(self.btn_apply, True, True, 0)
-        self.btn_delete = Gtk.Button(label="Удалить")
-        self.btn_delete.connect("clicked", self._delete_selected)
-        self.btn_delete.set_sensitive(False)
-        buttons.pack_start(self.btn_delete, True, True, 0)
-        right.pack_start(buttons, False, False, 0)
-
-        self.btn_delete_all = Gtk.Button(label="Удалить все сгенерированные")
-        self.btn_delete_all.get_style_context().add_class("destructive")
-        self.btn_delete_all.connect("clicked", self._delete_all)
-        right.pack_start(self.btn_delete_all, False, False, 0)
-
-        restore = Gtk.Button(label="Вернуть исходный фон")
-        restore.connect("clicked", self._restore_original)
-        right.pack_start(restore, False, False, 0)
-
-        pane = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        # 520 + 430 (минимум правой колонки) = 950 — стартовая ширина окна 960 px,
-        # при прежних 700 правая колонка обрезалась бы по край экрана.
-        pane.set_position(520)
-        pane.add1(left)
-        pane.add2(right)
-        outer.pack_start(pane, True, True, 0)
-        return outer
-
-    def _reload_flow(self):
-        for child in self.flow.get_children():
-            self.flow.remove(child)
-        query = (self.filter_entry.get_text() or "").strip().lower()
-        for item in self.items:
-            hay = f"{item.path.name} {item.title} {item.style}".lower()
-            if query and query not in hay:
+    def _on_stage_draw(self, area, cr):
+        alloc = area.get_allocation()
+        cr.set_source_rgb(*_rgb("#14161a"))
+        cr.rectangle(0, 0, alloc.width, alloc.height)
+        cr.fill()
+        cr.select_font_face("system-ui")
+        desk = self._current_desk()
+        if desk is None:
+            return False
+        view = deskview.fit_mm(desk, alloc.width, alloc.height)
+        pixbuf = self._source_pixbuf()
+        if pixbuf is None:
+            cr.set_source_rgb(*_rgb("#8b93a1"))
+            cr.set_font_size(12)
+            cr.move_to(24, 40)
+            cr.show_text("перетащите изображение на стадию")
+            return False
+        for panel, box in zip(desk.panels, deskview.panel_boxes(desk, view)):
+            x, y, w, h = box.crop
+            if w <= 0 or h <= 0 or box.w < 1 or box.h < 1:
                 continue
-            self.flow.add(self._make_child(item))
-        self.flow.show_all()
+            sx, sy = box.w / w, box.h / h
+            cr.save()
+            cr.rectangle(box.x, box.y, box.w, box.h)
+            cr.clip()
+            # кроп масштабируется в габарит панели, как blit в оболочке
+            cr.scale(sx, sy)
+            Gdk.cairo_set_source_pixbuf(cr, pixbuf, box.x / sx - x, box.y / sy - y)
+            cr.paint()
+            cr.restore()
+            # рамка корпуса — снаружи стекла, как безель в оболочке
+            if box.bezel > 0.5:
+                cr.set_line_width(1)
+                cr.set_source_rgb(*_rgb("#2b2f37"))
+                cr.rectangle(box.x - box.bezel, box.y - box.bezel,
+                             box.w + 2 * box.bezel, box.h + 2 * box.bezel)
+                cr.stroke()
+            cr.set_line_width(2)
+            cr.set_source_rgb(*_rgb("#4ec27f"))
+            cr.rectangle(box.x, box.y, box.w, box.h)
+            cr.stroke()
+            cr.set_source_rgb(*_rgb("#d8dce3"))
+            cr.set_font_size(11)
+            cr.move_to(box.x + 6, box.y + 18)
+            cr.show_text(f"{panel.name} · {panel.mm_rect[2]:g}×{panel.mm_rect[3]:g} мм")
+        cr.set_source_rgb(*_rgb("#8b93a1"))
+        cr.set_dash([5, 4])
+        cr.set_line_width(1)
+        cr.rectangle(view.x(desk.left_mm), view.y(desk.top_mm),
+                     desk.width_mm * view.scale, desk.height_mm * view.scale)
+        cr.stroke()
+        cr.set_dash([])
+        return False
 
-    def _make_child(self, item):
-        child = Gtk.FlowBoxChild()
-        child.item = item
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        box.set_border_width(6)
-        img = Gtk.Image()
-        img.set_size_request(240, 105)
-        box.pack_start(img, False, False, 0)
-        label = Gtk.Label(label=item.title)
-        label.set_ellipsize(Pango.EllipsizeMode.END)
-        box.pack_start(label, False, False, 0)
-        sub = Gtk.Label(label=f"{item.mode} · {item.size // 1024} KiB")
-        sub.get_style_context().add_class("dim")
-        sub.get_style_context().add_class("mono")
-        box.pack_start(sub, False, False, 0)
-        child.add(box)
-        child.get_style_context().add_class("thumb")
+    # ------------------------------------------------------------------
+    # Секция «кадр» — нарезка фото движком wallfit
 
-        thumb = self.thumbs.get(item.path)
-        if thumb:
-            img.set_from_pixbuf(thumb)
-        else:
-            self._load_thumb_async(item, img)
-        return child
+    def _build_frame_section(self):
+        box = self.sections["frame"]
+        box.pack_start(
+            self._label("поля секции = флаги `wallfit fit`; пусто — как у движка"),
+            False, False, 0)
 
-    def _load_thumb_async(self, item, img):
+        self.slice_entry = Gtk.Entry()
+        self.slice_entry.set_placeholder_text(str(Path.home() / "Изображения") + "/")
+        self.slice_entry.set_hexpand(True)
+        pick = Gtk.Button(label="файл…")
+        pick.set_valign(Gtk.Align.CENTER)
+        pick.connect("clicked", lambda *_: self._pick_file(self.slice_entry, save=False))
+        self._field_row(box, "фото", self.slice_entry, extra=pick)
+
+        self.slice_fields = {}
+        for field in slicer.FIELDS:
+            widget = self._slicer_field(field)
+            self.slice_fields[field.key] = widget
+            name = Gtk.Label(label=field.label)
+            name.set_xalign(0)
+            name.set_width_chars(14)
+            name.get_style_context().add_class("dim")
+            if field.help:
+                widget.set_tooltip_text(field.help)
+                name.set_tooltip_text(field.help)
+            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            line.get_style_context().add_class("row")
+            line.pack_start(name, False, False, 0)
+            line.pack_start(widget, True, True, 0)
+            box.pack_start(line, False, False, 0)
+
+        self.slice_apply = Gtk.CheckButton(label="сразу поставить на фон")
+        self.slice_apply.set_active(True)
+        box.pack_start(self.slice_apply, False, False, 0)
+
+        run = Gtk.Button(label="нарезать")
+        run.get_style_context().add_class("suggested-action")
+        run.connect("clicked", lambda *_: self._slice_run())
+        self.slice_run_btn = run
+        box.pack_start(run, False, False, 0)
+
+        self.slice_status = self._label("", "mono")
+        box.pack_start(self.slice_status, False, False, 0)
+
+    def _slicer_field(self, field):
+        if field.kind == "choice":
+            combo = Gtk.ComboBoxText()
+            for value in field.choices:
+                combo.append(value, value if value else "как у движка")
+            combo.set_active_id("")
+            return combo
+        entry = Gtk.Entry()
+        entry.set_hexpand(True)
+        if field.key == "monitors":
+            entry.set_text(str(wallfit.monitors_file()))
+        if field.hint:
+            entry.set_placeholder_text(field.hint)
+        if field.kind == "file":
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            row.pack_start(entry, True, True, 0)
+            pick = Gtk.Button(label="…")
+            pick.connect("clicked",
+                         lambda *_: self._pick_file(entry, save=field.key == "preview"))
+            row.pack_start(pick, False, False, 0)
+            return row
+        return entry
+
+    def _field_text(self, widget):
+        if isinstance(widget, Gtk.ComboBoxText):
+            return widget.get_active_id() or ""
+        if isinstance(widget, Gtk.Entry):
+            return widget.get_text()
+        entry = widget.get_children()[0]
+        return entry.get_text() if isinstance(entry, Gtk.Entry) else ""
+
+    def _pick_file(self, entry, save: bool):
+        action = Gtk.FileChooserAction.SAVE if save else Gtk.FileChooserAction.OPEN
+        dlg = Gtk.FileChooserDialog(title="Файл для нарезки", transient_for=self, action=action)
+        dlg.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        dlg.add_button("Сохранить" if save else "Выбрать", Gtk.ResponseType.OK)
+        start = Path(entry.get_text() or "").expanduser().parent
+        if not start.is_dir():
+            start = Path.home() / "Изображения"
+        if start.is_dir():
+            dlg.set_current_folder(str(start))
+        if save:
+            dlg.set_do_overwrite_confirmation(True)
+        if dlg.run() == Gtk.ResponseType.OK and dlg.get_filename():
+            entry.set_text(dlg.get_filename())
+        dlg.destroy()
+
+    def _slice_run(self):
+        raw = (self.slice_entry.get_text() or "").strip()
+        if not raw:
+            self.slice_status.set_text("скажите, какое фото нарезать")
+            return
+        photo = Path(raw).expanduser()
+        if not photo.is_file():
+            self.slice_status.set_text(f"фото не найдено: {photo}")
+            return
+        values = {key: self._field_text(widget) for key, widget in self.slice_fields.items()}
+        apply_after = self.slice_apply.get_active()
+        self.slice_run_btn.set_sensitive(False)
+        self.slice_status.set_text("нарезка…")
+
+        def done(text, ok):
+            self._say(text)
+            self.slice_status.set_text(text)
+            self.slice_status.get_style_context().remove_class("bad")
+            self.slice_status.get_style_context().remove_class("good")
+            self.slice_status.get_style_context().add_class("bad" if not ok else "good")
+            self.slice_run_btn.set_sensitive(True)
+            self.refresh_all()
+            return False
+
         def work():
             try:
-                path = service.make_thumb(item.path, 440)
-                pix = _pixbuf(path, 240, 105)
-            except Exception:
-                pix = None
-            if pix is not None:
-                GLib.idle_add(self._set_thumb, item.path, img, pix)
+                res = service.cut_photo(self.cfg, photo, values, apply_after=apply_after)
+            except Exception as exc:
+                GLib.idle_add(done, f"ошибка: {exc}", False)
+                return
+            canvas = (res.get("report") or {}).get("canvas") or {}
+            text = f"нарезано: {Path(res['path']).name}"
+            if canvas.get("w"):
+                text += f" · {canvas['w']}×{canvas['h']}"
+            text += " · фон обновлён" if res["applied"] else " · лежит в библиотеке"
+            GLib.idle_add(done, text, True)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _set_thumb(self, path, img, pix):
-        try:
-            img.set_from_pixbuf(pix)
-        except Exception:
-            pass
-        return False
-
-    def _on_selection(self, _flow):
-        children = self.flow.get_selected_children()
-        if not children:
-            return
-        item = getattr(children[0], "item", None)
-        if item is not None:
-            self.select_item(item)
-
-    def _on_flow_press(self, _widget, event):
-        if event.type == Gdk.EventType._2BUTTON_PRESS and self.selected:
-            self._apply_selected()
-        return False
-
-    def select_item(self, item):
-        self.selected = item
-        self.btn_apply.set_sensitive(True)
-        self.btn_delete.set_sensitive(item.kind == "generated")
-        try:
-            big = service.make_thumb(item.path, 800)
-            pix = _pixbuf(big, 400, 174)
-            if pix:
-                self.preview.set_from_pixbuf(pix)
-        except Exception:
-            pass
-        meta = service._png_meta(item.path)
-        metrics = ""
-        if meta and meta[0]:
-            style, seed = meta
-            metrics = f"стиль {style}, seed {seed}"
-        self.preview_label.set_text(
-            f"{item.title}\n{item.path.name}\n{item.mode} · {item.size // 1024} KiB"
-            + (f"\n{metrics}" if metrics else "")
-        )
-
-    def _apply_selected(self, *_):
-        if not self.selected:
-            return
-        try:
-            service.apply_path(self.cfg, self.selected.path, self.selected.style, self.selected.seed)
-            self._say("применено: " + self.selected.path.name)
-            self.refresh_status()
-        except Exception as exc:
-            self._say(f"ошибка: {exc}")
-
-    def _delete_selected(self, *_):
-        if not self.selected or self.selected.kind != "generated":
-            return
-        try:
-            self.selected.path.unlink()
-            self._say("удалено: " + self.selected.path.name)
-            self.refresh_all()
-        except Exception as exc:
-            self._say(f"ошибка: {exc}")
-
-    def _delete_all(self, *_):
-        count = sum(1 for i in self.items if i.kind == "generated")
-        if not count:
-            self._say("сгенерированных обоев нет")
-            return
-        dialog = Gtk.MessageDialog(
-            transient_for=self,
-            modal=True,
-            message_type=Gtk.MessageType.WARNING,
-            buttons=Gtk.ButtonsType.NONE,
-            text="Удалить все сгенерированные обои?",
-        )
-        dialog.format_secondary_text(
-            f"Будет удалено {count} файл(ов) из папок modern/ и classic/.\n"
-            "Если текущим фоном был сгенерированный файл, вернётся исходный."
-        )
-        dialog.add_button("Отмена", Gtk.ResponseType.CANCEL)
-        dialog.add_button("Удалить всё", Gtk.ResponseType.ACCEPT)
-        dialog.set_default_response(Gtk.ResponseType.CANCEL)
-        response = dialog.run()
-        dialog.destroy()
-        if response != Gtk.ResponseType.ACCEPT:
-            self._say("удаление отменено")
-            return
-        try:
-            removed = service.delete_generated(self.cfg)
-            self._say(f"удалено обоев: {len(removed)}")
-        except Exception as exc:
-            self._say(f"ошибка: {exc}")
-        self.refresh_all()
-
     # ------------------------------------------------------------------
-    # Генерация
+    # Секция «генерация»
 
-    def _build_generate(self):
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        outer.set_border_width(16)
+    def _build_generate_section(self):
+        box = self.sections["generate"]
 
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        card.get_style_context().add_class("card")
-        title = Gtk.Label(label="НОВЫЕ ОБОИ")
-        title.get_style_context().add_class("card-title")
-        title.set_xalign(0)
-        card.pack_start(title, False, False, 0)
-
-        grid = Gtk.Grid(column_spacing=12, row_spacing=10)
-        grid.set_column_homogeneous(False)
-
-        grid.attach(Gtk.Label(label="Режим", xalign=0), 0, 0, 1, 1)
         self.mode_combo = Gtk.ComboBoxText()
         for slug, text in MODES:
             self.mode_combo.append(slug, text)
         self.mode_combo.set_active_id(self.cfg.mode)
         self.mode_combo.connect("changed", self._on_mode_changed)
-        grid.attach(self.mode_combo, 1, 0, 1, 1)
+        self._field_row(box, "режим", self.mode_combo)
 
-        self.palette_label = Gtk.Label(label="Палитра", xalign=0)
-        self.palette_label.set_no_show_all(True)
-        grid.attach(self.palette_label, 0, 1, 1, 1)
-        self.palette_menu = Gtk.MenuButton()
-        self.palette_menu.set_no_show_all(True)
-        self.palette_menu.set_tooltip_text("цвета современных обоев и тема окна")
-        grid.attach(self.palette_menu, 1, 1, 1, 1)
-
-        grid.attach(Gtk.Label(label="Стиль", xalign=0), 0, 2, 1, 1)
         self.style_combo = Gtk.ComboBoxText()
-        grid.attach(self.style_combo, 1, 2, 1, 1)
+        self._rebuild_style_combo()
+        self._field_row(box, "стиль", self.style_combo)
 
-        grid.attach(Gtk.Label(label="Количество", xalign=0), 0, 3, 1, 1)
+        self.palette_menu = Gtk.MenuButton()
+        self.palette_menu.set_tooltip_text("цвета современных обоев")
+        self._rebuild_palette_menu()
+        self._field_row(box, "палитра", self.palette_menu)
+
         self.gen_spin = Gtk.SpinButton.new_with_range(1, service.MAX_BATCH, 1)
         self.gen_spin.set_value(1)
         self.gen_spin.set_numeric(True)
         self.gen_spin.set_tooltip_text("сколько картинок сгенерировать за один раз")
-        grid.attach(self.gen_spin, 1, 3, 1, 1)
+        self._field_row(box, "количество", self.gen_spin)
 
-        grid.attach(Gtk.Label(label="Seed", xalign=0), 0, 4, 1, 1)
         self.seed_entry = Gtk.Entry()
         self.seed_entry.set_placeholder_text("пусто — случайный")
-        grid.attach(self.seed_entry, 1, 4, 1, 1)
-        card.pack_start(grid, False, False, 0)
+        self._field_row(box, "seed", self.seed_entry)
 
-        scope = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
-        self.scope_selected = Gtk.RadioButton.new_with_label_from_widget(
-            None, "Выбранный стиль"
-        )
+        self.scope_selected = Gtk.RadioButton.new_with_label_from_widget(None, "этот стиль")
         self.scope_all = Gtk.RadioButton.new_with_label_from_widget(
-            self.scope_selected, "Все стили"
-        )
-        scope.pack_start(self.scope_selected, False, False, 0)
-        scope.pack_start(self.scope_all, False, False, 0)
-        card.pack_start(scope, False, False, 0)
+            self.scope_selected, "все стили")
+        box.pack_start(self.scope_selected, False, False, 0)
+        box.pack_start(self.scope_all, False, False, 0)
 
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.gen_btn = Gtk.Button(label="Сгенерировать")
+        self.gen_btn = Gtk.Button(label="сгенерировать")
         self.gen_btn.connect("clicked", lambda *_: self._generate(False))
-        row.pack_start(self.gen_btn, True, True, 0)
-        self.gen_apply_btn = Gtk.Button(label="Сгенерировать и поставить")
+        self.gen_apply_btn = Gtk.Button(label="сгенерировать и поставить")
         self.gen_apply_btn.get_style_context().add_class("suggested-action")
         self.gen_apply_btn.connect("clicked", lambda *_: self._generate(True))
-        row.pack_start(self.gen_apply_btn, True, True, 0)
-        self.gen_all_btn = Gtk.Button(label="Все стили")
+        self.gen_all_btn = Gtk.Button(label="все стили")
         self.gen_all_btn.connect("clicked", lambda *_: self._generate_all())
-        row.pack_start(self.gen_all_btn, True, True, 0)
-        card.pack_start(row, False, False, 0)
+        self._row(box, self.gen_btn)
+        self._row(box, self.gen_apply_btn)
+        self._row(box, self.gen_all_btn)
 
-        self.gen_status = Gtk.Label(label="")
-        self.gen_status.set_xalign(0)
-        self.gen_status.get_style_context().add_class("dim")
-        card.pack_start(self.gen_status, False, False, 0)
+        self.gen_status = self._label("", "mono")
+        box.pack_start(self.gen_status, False, False, 0)
 
-        self.gen_preview = Gtk.Image()
-        # Ширину не просим: 900 px не влезали в портретную панель 1024 px, а
-        # высота 392 — это естественный размер превью 16:9, он и есть минимум.
-        self.gen_preview.set_size_request(-1, 392)
-        # Превью — сразу под карточкой генерации: страница теперь прокручивается,
-        # и результат должен оставаться в первом экране, а не под «Оборотом».
-        outer.pack_start(card, False, False, 0)
-        outer.pack_start(self.gen_preview, True, True, 0)
-
-        оборот = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        оборот.get_style_context().add_class("card")
-        otitle = Gtk.Label(label="ОБОРОТ")
-        otitle.get_style_context().add_class("card-title")
-        otitle.set_xalign(0)
-        оборот.pack_start(otitle, False, False, 0)
-
-        grid2 = Gtk.Grid(column_spacing=12, row_spacing=10)
-        grid2.attach(Gtk.Label(label="Хранить файлов", xalign=0), 0, 0, 1, 1)
-        self.keep_spin = Gtk.SpinButton.new_with_range(1, 200, 1)
-        self.keep_spin.set_value(self.cfg.keep)
-        grid2.attach(self.keep_spin, 1, 0, 1, 1)
-        оборот.pack_start(grid2, False, False, 0)
-
-        self.regen_check = Gtk.CheckButton(label="Перегенерировать обои при каждой смене")
-        self.regen_check.set_active(self.cfg.regenerate)
-        оборот.pack_start(self.regen_check, False, False, 0)
-
-        self.style_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        style_scroll = Gtk.ScrolledWindow()
-        style_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        style_scroll.set_size_request(-1, 210)
-        style_scroll.add(self.style_box)
-        оборот.pack_start(style_scroll, False, False, 0)
-        self.style_checks = {}
-        self._rebuild_style_checks()
-
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        save = Gtk.Button(label="Сохранить оборот")
-        save.get_style_context().add_class("suggested-action")
-        save.connect("clicked", self._save_generation)
-        buttons.pack_start(save, True, True, 0)
-        now = Gtk.Button(label="Сменить сейчас")
-        now.set_tooltip_text("сгенерировать и поставить следующий кадр вручную")
-        now.connect("clicked", self._tick_now)
-        buttons.pack_start(now, True, True, 0)
-        оборот.pack_start(buttons, False, False, 0)
-        outer.pack_start(оборот, False, False, 0)
-
-        self._rebuild_style_combo()
-        self._rebuild_palette_menu()
-        self._update_palette_row()
-        # Страница несжимаема по содержимому (две карточки + превью), поэтому её
-        # минимум переносился на окно: 1146 px против 1080 px у DP-2. Скролл
-        # снимает минимум, а Viewport всё равно отдаёт детям всю высоту, когда
-        # она есть.
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroller.add(outer)
-        return scroller
+    def _field_row(self, box, label_text, widget, extra=None):
+        name = Gtk.Label(label=label_text)
+        name.set_xalign(0)
+        name.set_width_chars(14)
+        name.get_style_context().add_class("dim")
+        line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        line.get_style_context().add_class("row")
+        line.pack_start(name, False, False, 0)
+        widget.set_hexpand(True)
+        line.pack_start(widget, True, True, 0)
+        if extra is not None:
+            line.pack_start(extra, False, False, 0)
+        box.pack_start(line, False, False, 0)
 
     def _rebuild_style_combo(self):
         current = self.style_combo.get_active_id()
@@ -653,13 +690,8 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         self._set_palette(slug)
 
-    def _update_palette_row(self):
-        """Палитра — только для современных стилей, у классических своя."""
-        show = self.cfg.mode != "classic"
-        self.palette_label.set_visible(show)
-        self.palette_menu.set_visible(show)
-
     def _set_palette(self, slug):
+        """Палитра красит обои; окно от неё не зависит."""
         if not slug:
             return
         if slug != self.cfg.palette:
@@ -667,9 +699,7 @@ class MainWindow(Gtk.ApplicationWindow):
             save_config(self.cfg)
             self.variant = palettes.get(slug)
             apply_palette(self.variant.tokens)
-            self._apply_palette(self.variant)
             self._say(f"палитра: {self.variant.title}")
-        # меню пересобираем после обработки сигнала, иначе оно само себя убивает
         GLib.idle_add(self._rebuild_palette_menu)
 
     def _on_mode_changed(self, widget):
@@ -682,7 +712,6 @@ class MainWindow(Gtk.ApplicationWindow):
         save_config(self.cfg)
         self._rebuild_style_combo()
         self._rebuild_style_checks()
-        self._update_palette_row()
         self._say(f"режим: {dict(MODES).get(mode, mode)}")
 
     def _scope_styles(self):
@@ -729,7 +758,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 )
                 last = results[-1]
                 path = Path(last["path"])
-                pix = _pixbuf(service.make_thumb(path, 1100), 900, 392)
+                service.make_thumb(path, 1100)
             except Exception as exc:
                 GLib.idle_add(self._gen_done, None, f"ошибка: {exc}", count)
                 return
@@ -739,22 +768,171 @@ class MainWindow(Gtk.ApplicationWindow):
                 f"готово: {count} шт. · {last['style']} · {last['elapsed']:.2f} с · "
                 f"{last['size'] // 1024} KiB{extra}"
             )
-            GLib.idle_add(self._gen_done, pix, text, count)
+            GLib.idle_add(self._gen_done, path, text, count)
 
         threading.Thread(target=work, daemon=True).start()
 
     def _set_busy(self, busy: bool):
-        for btn in (self.gen_btn, self.gen_apply_btn, self.gen_all_btn):
+        for btn in (self.gen_btn, self.gen_apply_btn, self.gen_all_btn, self.slice_run_btn):
             btn.set_sensitive(not busy)
 
-    def _gen_done(self, pix, text, count=1):
-        if pix is not None:
-            self.gen_preview.set_from_pixbuf(pix)
+    def _gen_done(self, path, text, count=1):
+        if path is not None:
+            self.stage.queue_draw()
         self.gen_status.set_text(text)
         self._set_busy(False)
         self.refresh_library()
         self.refresh_status()
         return False
+
+    # ------------------------------------------------------------------
+    # Секция «библиотека»
+
+    def _build_library_section(self):
+        box = self.sections["library"]
+        self.filter_entry = Gtk.SearchEntry()
+        self.filter_entry.set_placeholder_text("поиск по имени…")
+        self.filter_entry.connect("search-changed", lambda *_: self._reload_lib())
+        box.pack_start(self.filter_entry, False, False, 0)
+
+        self.lib_store = Gtk.ListStore(str, object)
+        self.lib_view = Gtk.TreeView(model=self.lib_store)
+        self.lib_view.set_headers_visible(False)
+        renderer = Gtk.CellRendererText()
+        self.lib_view.append_column(Gtk.TreeViewColumn("обои", renderer, text=0))
+        self.lib_view.get_selection().connect("changed", self._on_lib_select)
+        self.lib_view.connect("row-activated", lambda *_: self._apply_selected())
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_size_request(-1, 180)
+        scroll.add(self.lib_view)
+        box.pack_start(scroll, False, False, 0)
+        self.lib_count = self._label("", "mono")
+        box.pack_start(self.lib_count, False, False, 0)
+
+    def _reload_lib(self):
+        keep = self.selected.path if self.selected else None
+        query = (self.filter_entry.get_text() or "").strip().lower()
+        self.lib_store.clear()
+        shown = 0
+        picked = None
+        for item in self.items:
+            hay = f"{item.path.name} {item.title} {item.style}".lower()
+            if query and query not in hay:
+                continue
+            shown += 1
+            row = self.lib_store.append(
+                [f"{item.title} · {item.mode} · {item.size // 1024} KiB", item]
+            )
+            if keep is not None and item.path == keep:
+                picked = row
+        self.lib_count.set_text(f"{shown} из {len(self.items)}")
+        if picked is not None:
+            self.lib_view.get_selection().select_iter(picked)
+
+    def _on_lib_select(self, selection):
+        model, tree_iter = selection.get_selected()
+        if tree_iter is None:
+            return
+        self.select_item(model.get_value(tree_iter, 1))
+
+    def select_item(self, item):
+        self.selected = item
+        self.pixmap = None
+        self.btn_apply.set_sensitive(True)
+        self.btn_delete.set_sensitive(item.kind == "generated")
+        self.stage.queue_draw()
+        meta = service._png_meta(item.path)
+        note = ""
+        if meta and meta[0]:
+            note = f"стиль {meta[0]}, seed {meta[1]}"
+        self._say(f"выбрано: {item.path.name}" + (f" · {note}" if note else ""))
+
+    def _apply_selected(self, *_):
+        if not self.selected:
+            return
+        try:
+            service.apply_path(self.cfg, self.selected.path, self.selected.style,
+                               self.selected.seed)
+            self._say("применено: " + self.selected.path.name)
+            self.pixmap = None
+            self.stage.queue_draw()
+            self.refresh_status()
+        except Exception as exc:
+            self._say(f"ошибка: {exc}")
+
+    def _delete_selected(self, *_):
+        if not self.selected or self.selected.kind != "generated":
+            return
+        try:
+            self.selected.path.unlink()
+            self._say("удалено: " + self.selected.path.name)
+            self.selected = None
+            self.refresh_all()
+        except Exception as exc:
+            self._say(f"ошибка: {exc}")
+
+    def _delete_all(self, *_):
+        count = sum(1 for i in self.items if i.kind == "generated")
+        if not count:
+            self._say("сгенерированных обоев нет")
+            return
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            modal=True,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.NONE,
+            text="Удалить все сгенерированные обои?",
+        )
+        dialog.format_secondary_text(
+            f"Будет удалено {count} файл(ов) из папок modern/ и classic/.\n"
+            "Срезы в sliced/ останутся: их удаляют по одному.\n"
+            "Если текущим фоном был сгенерированный файл, вернётся исходный."
+        )
+        dialog.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Удалить всё", Gtk.ResponseType.ACCEPT)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        response = dialog.run()
+        dialog.destroy()
+        if response != Gtk.ResponseType.ACCEPT:
+            self._say("удаление отменено")
+            return
+        try:
+            removed = service.delete_generated(self.cfg)
+            self._say(f"удалено обоев: {len(removed)}")
+        except Exception as exc:
+            self._say(f"ошибка: {exc}")
+        self.refresh_all()
+
+    # ------------------------------------------------------------------
+    # Секция «оборот»
+
+    def _build_rotation_section(self):
+        box = self.sections["rotation"]
+        self.keep_spin = Gtk.SpinButton.new_with_range(1, 200, 1)
+        self.keep_spin.set_value(self.cfg.keep)
+        self._field_row(box, "хранить", self.keep_spin)
+
+        self.regen_check = Gtk.CheckButton(label="перегенерировать при каждой смене")
+        self.regen_check.set_active(self.cfg.regenerate)
+        box.pack_start(self.regen_check, False, False, 0)
+
+        self.style_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        style_scroll = Gtk.ScrolledWindow()
+        style_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        style_scroll.set_size_request(-1, 150)
+        style_scroll.add(self.style_box)
+        box.pack_start(style_scroll, False, False, 0)
+        self.style_checks = {}
+        self._rebuild_style_checks()
+
+        save = Gtk.Button(label="сохранить оборот")
+        save.get_style_context().add_class("suggested-action")
+        save.connect("clicked", self._save_generation)
+        now = Gtk.Button(label="сменить сейчас")
+        now.set_tooltip_text("сгенерировать и поставить следующий кадр вручную")
+        now.connect("clicked", self._tick_now)
+        self._row(box, save, now)
 
     def _rebuild_style_checks(self):
         for child in self.style_box.get_children():
@@ -795,173 +973,67 @@ class MainWindow(Gtk.ApplicationWindow):
         threading.Thread(target=work, daemon=True).start()
 
     # ------------------------------------------------------------------
-    # Нарезка фото движком wallfit
+    # Секция «стол»
 
-    SLICER_W = 620
-    SLICER_H = 720
+    def _build_desk_section(self):
+        box = self.sections["desk"]
+        self.desk_summary = self._label("", "mono")
+        self.desk_notes = self._label("", "note")
+        box.pack_start(self.desk_summary, False, False, 0)
+        box.pack_start(self.desk_notes, False, False, 0)
+        self.desk_list = Gtk.TreeView()
+        self.desk_list.set_headers_visible(False)
+        self.desk_list.append_column(
+            Gtk.TreeViewColumn("панель", Gtk.CellRendererText(), text=0)
+        )
+        self.desk_store = Gtk.ListStore(str)
+        self.desk_list.set_model(self.desk_store)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_size_request(-1, 120)
+        scroll.add(self.desk_list)
+        box.pack_start(scroll, False, False, 0)
+        again = Gtk.Button(label="переснять стол")
+        again.set_tooltip_text("wallfit probe -o: снимок положения панелей заново")
+        again.connect("clicked", self._reprobe)
+        box.pack_start(again, False, False, 0)
 
-    def _open_slicer(self, *_):
-        dlg = self._slicer_dialog()
-        dlg.show_all()
-        dlg.run()
-        dlg.destroy()
-
-    def _slicer_dialog(self):
-        """Поля диалога — ровно флаги `wallfit fit`; пустое поле значит «как у движка».
-
-        Строк больше, чем выдерживает низкая панель, поэтому они под ScrolledWindow,
-        а запуск и ответ — вне прокрутки: тот же урок, что и со страницей «Генерация».
-        """
-        dlg = Gtk.Dialog(title="Нарезать фото под стол", transient_for=self, modal=True)
-        dlg.set_default_size(self.SLICER_W, self.SLICER_H)
-        dlg.add_button("Закрыть", Gtk.ResponseType.CLOSE)
-        content = dlg.get_content_area()
-
-        grid = Gtk.Grid(row_spacing=6, column_spacing=10)
-        grid.set_border_width(4)
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroller.add(grid)
-        content.pack_start(scroller, True, True, 0)
-
-        self.slice_fields = {}
-        row = 0
-
-        photo = Gtk.Entry()
-        photo.set_placeholder_text(str(Path.home() / "Изображения") + "/")
-        photo.set_hexpand(True)
-        photo_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        photo_row.pack_start(photo, True, True, 0)
-        pick = Gtk.Button(label="Файл…")
-        pick.connect("clicked", lambda *_: self._pick_file(photo, save=False))
-        photo_row.pack_start(pick, False, False, 0)
-        self._grid_row(grid, row, "фото", "любимый снимок; холст соберёт движок", photo_row)
-        self.slice_photo = photo
-        row += 1
-
-        for field in slicer.FIELDS:
-            widget = self._slicer_field(field)
-            self.slice_fields[field.key] = widget
-            self._grid_row(grid, row, field.label, field.help, widget)
-            row += 1
-
-        self.slice_apply = Gtk.CheckButton(label="сразу поставить на фон")
-        self.slice_apply.set_active(True)
-        self._grid_row(grid, row, "", "", self.slice_apply)
-        row += 1
-
-        self.slice_status = Gtk.Label(label="")
-        self.slice_status.set_xalign(0)
-        self.slice_status.set_line_wrap(True)
-        self.slice_status.get_style_context().add_class("dim")
-        content.pack_start(self.slice_status, False, False, 0)
-
-        run = Gtk.Button(label="Нарезать")
-        run.set_halign(Gtk.Align.END)
-        run.get_style_context().add_class("suggested-action")
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        box.pack_end(run, False, False, 0)
-        content.pack_start(box, False, False, 0)
-        run.connect("clicked", lambda *_: self._slice_start(dlg, run))
-        return dlg
-
-    def _slicer_field(self, field):
-        if field.kind == "choice":
-            combo = Gtk.ComboBoxText()
-            for value in field.choices:
-                combo.append(value, value if value else "как у движка")
-            combo.set_active_id("")
-            return combo
-        entry = Gtk.Entry()
-        entry.set_hexpand(True)
-        if field.key == "monitors":
-            entry.set_text(str(wallfit.monitors_file()))
-        if field.hint:
-            entry.set_placeholder_text(field.hint)
-        if field.kind == "file":
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            row.pack_start(entry, True, True, 0)
-            pick = Gtk.Button(label="…")
-            pick.connect("clicked",
-                         lambda *_: self._pick_file(entry, save=field.key == "preview"))
-            row.pack_start(pick, False, False, 0)
-            return row
-        return entry
-
-    @staticmethod
-    def _grid_row(grid, row, label, help_text, widget):
-        name = Gtk.Label(label=label)
-        name.set_xalign(0)
-        name.set_width_chars(18)
-        name.set_valign(Gtk.Align.CENTER)
-        if help_text:
-            widget.set_tooltip_text(help_text)
-            name.set_tooltip_text(help_text)
-        grid.attach(name, 0, row, 1, 1)
-        grid.attach(widget, 1, row, 1, 1)
-
-    def _field_text(self, widget):
-        if isinstance(widget, Gtk.ComboBoxText):
-            return widget.get_active_id() or ""
-        if isinstance(widget, Gtk.Entry):
-            return widget.get_text()
-        entry = widget.get_children()[0]
-        return entry.get_text() if isinstance(entry, Gtk.Entry) else ""
-
-    def _pick_file(self, entry, save: bool):
-        action = Gtk.FileChooserAction.SAVE if save else Gtk.FileChooserAction.OPEN
-        dlg = Gtk.FileChooserDialog(title="Файл для нарезки", transient_for=self, action=action)
-        dlg.add_button("Отмена", Gtk.ResponseType.CANCEL)
-        dlg.add_button("Сохранить" if save else "Выбрать", Gtk.ResponseType.OK)
-        start = Path(entry.get_text() or "").expanduser().parent
-        if not start.is_dir():
-            start = Path.home() / "Изображения"
-        if start.is_dir():
-            dlg.set_current_folder(str(start))
-        if save:
-            dlg.set_do_overwrite_confirmation(True)
-        if dlg.run() == Gtk.ResponseType.OK and dlg.get_filename():
-            entry.set_text(dlg.get_filename())
-        dlg.destroy()
-
-    def _slice_start(self, dlg, run):
-        raw = (self.slice_photo.get_text() or "").strip()
-        if not raw:
-            self.slice_status.set_text("скажите, какое фото нарезать")
+    def _reprobe(self, *_):
+        self.desk = None
+        try:
+            wallfit.write_layout()
+        except Exception as exc:
+            self._say(f"снимок не обновлён: {exc}")
             return
-        photo = Path(raw).expanduser()
-        if not photo.is_file():
-            self.slice_status.set_text(f"фото не найдено: {photo}")
-            return
-        values = {key: self._field_text(widget) for key, widget in self.slice_fields.items()}
-        apply_after = self.slice_apply.get_active()
-        state = {"alive": True}
-        dlg.connect("response", lambda *_: state.update(alive=False))
-        run.set_sensitive(False)
-        self.slice_status.set_text("нарезка…")
+        self.desk = wallfit.probe()
+        self.stage.queue_draw()
+        self.refresh_status()
+        self._say(f"стол переснят: {self.desk.width_mm:g}×{self.desk.height_mm:g} мм")
 
-        def done(text):
-            self._say(text)
-            if state["alive"]:
-                self.slice_status.set_text(text)
-                run.set_sensitive(True)
-            self.refresh_all()
-            return False
+    # ------------------------------------------------------------------
+    # Секция «действия»
 
-        def work():
-            try:
-                res = service.cut_photo(self.cfg, photo, values, apply_after=apply_after)
-            except Exception as exc:
-                GLib.idle_add(done, f"ошибка: {exc}")
-                return
-            canvas = (res.get("report") or {}).get("canvas") or {}
-            text = f"нарезано: {Path(res['path']).name}"
-            if canvas.get("w"):
-                text += f" · {canvas['w']}×{canvas['h']}"
-            text += " · фон обновлён" if res["applied"] else " · лежит в библиотеке"
-            GLib.idle_add(done, text)
-
-        threading.Thread(target=work, daemon=True).start()
+    def _build_actions_section(self):
+        box = self.sections["actions"]
+        self.btn_apply = Gtk.Button(label="поставить выбранное")
+        self.btn_apply.get_style_context().add_class("suggested-action")
+        self.btn_apply.connect("clicked", self._apply_selected)
+        self.btn_apply.set_sensitive(False)
+        self.btn_delete = Gtk.Button(label="удалить выбранное")
+        self.btn_delete.connect("clicked", self._delete_selected)
+        self.btn_delete.set_sensitive(False)
+        self.btn_delete_all = Gtk.Button(label="удалить все сгенерированные")
+        self.btn_delete_all.get_style_context().add_class("destructive")
+        self.btn_delete_all.connect("clicked", self._delete_all)
+        restore = Gtk.Button(label="вернуть исходный фон")
+        restore.connect("clicked", self._restore_original)
+        folder = Gtk.Button(label="открыть папку обоев")
+        folder.connect("clicked", lambda *_: desktop.open_folder(self.cfg.wall_path))
+        settings_btn = Gtk.Button(label="настройки…")
+        settings_btn.connect("clicked", self._open_settings)
+        for b in (self.btn_apply, self.btn_delete, self.btn_delete_all, restore,
+                  folder, settings_btn):
+            box.pack_start(b, False, False, 0)
 
     # ------------------------------------------------------------------
     # Настройки
@@ -981,14 +1053,7 @@ class MainWindow(Gtk.ApplicationWindow):
         grid = Gtk.Grid(column_spacing=14, row_spacing=10)
         grid.set_border_width(16)
 
-        grid.attach(Gtk.Label(label="Палитра", xalign=0), 0, 0, 1, 1)
-        pal_combo = Gtk.ComboBoxText()
-        for slug, var in palettes.VARIANTS.items():
-            pal_combo.append(slug, f"{var.title} — {var.tag}")
-        pal_combo.set_active_id(self.cfg.palette)
-        grid.attach(pal_combo, 1, 0, 1, 1)
-
-        row = 1
+        row = 0
         grid.attach(Gtk.Label(label="Мониторы", xalign=0), 0, row, 1, 1)
         grid.attach(Gtk.Label(label="рамка, мм", xalign=0), 1, row, 1, 1)
         grid.attach(Gtk.Label(label="верх панели, мм", xalign=0), 2, row, 1, 1)
@@ -1027,20 +1092,19 @@ class MainWindow(Gtk.ApplicationWindow):
             row += 1
 
         grid.attach(Gtk.Label(label="Комфорт", xalign=0), 0, row, 1, 1)
-        self.comfort_check = Gtk.CheckButton(label="Гасить яркость слишком контрастных обоев")
+        self.comfort_check = Gtk.CheckButton(label="гасить яркость слишком контрастных обоев")
         self.comfort_check.set_active(self.cfg.comfort)
         grid.attach(self.comfort_check, 1, row, 1, 1)
         row += 1
 
         hint = Gtk.Label(
-            label="Палитра меняет тему окна и акцент современных стилей. "
-            "Классические пресеты сохраняют свои ретро-палитры.\n"
-            "Рамка не закрывает пиксели экрана — она задаёт зазор между корпусами. "
+            label="Рамка не закрывает пиксели экрана — она задаёт зазор между корпусами. "
             "Картинка пишется в миллиметрах, поэтому на всех мониторах она "
             "одного масштаба, а стык не рвётся.\n"
             "Верх панели меряют линейкой вниз от самой высокой кромки стола. "
             "Без него стол считается по строкам канвы и ошибается на десятки "
-            "миллиметров; задавать его надо сразу у всех мониторов."
+            "миллиметров; задавать его надо сразу у всех мониторов.\n"
+            "Палитра — в секции «генерация»: она красит обои, но не окно."
         )
         hint.set_xalign(0)
         hint.set_line_wrap(True)
@@ -1061,7 +1125,6 @@ class MainWindow(Gtk.ApplicationWindow):
         dlg.show_all()
         response = dlg.run()
         if response == Gtk.ResponseType.APPLY:
-            self.cfg.palette = pal_combo.get_active_id() or self.cfg.palette
             self.cfg.bezels = {name: spin.get_value() for name, spin in self.bezel_spins.items()}
             self.cfg.top_mm = {
                 name: spin.get_value()
@@ -1070,11 +1133,8 @@ class MainWindow(Gtk.ApplicationWindow):
             }
             self.cfg.comfort = self.comfort_check.get_active()
             save_config(self.cfg)
-            self.variant = palettes.get(self.cfg.palette)
-            apply_palette(self.variant.tokens)
-            self._apply_palette(self.variant)
-            self._rebuild_palette_menu()
             self._say("настройки сохранены")
+            self.desk = None
             self.refresh_status()
         dlg.destroy()
 
@@ -1083,8 +1143,10 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _restore_original(self, *_):
         try:
-            uri = service.restore_original(self.cfg)
+            service.restore_original(self.cfg)
             self._say("исходный фон восстановлен")
+            self.pixmap = None
+            self.stage.queue_draw()
             self.refresh_status()
         except Exception as exc:
             self._say(f"ошибка: {exc}")
@@ -1114,22 +1176,11 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _say(self, text: str):
         self.status_label.set_text(text)
-        self.status_label.get_style_context().remove_class("accent")
-        self.status_label.get_style_context().add_class("accent")
-
-    def refresh_all(self):
-        self.refresh_library()
-        self.refresh_status()
 
     def _refresh_visible(self):
-        """Перечитывает то, что видно: папка меняется из CLI, таймера или вручную."""
-        name = self.stack.get_visible_child_name()
-        if name == "library":
-            self.refresh_library()
+        """Перечитывает то, что видно: папка и живой фон меняются из CLI или таймера."""
+        self.refresh_library()
         self.refresh_status()
-
-    def _on_page_changed(self, *_):
-        self._refresh_visible()
 
     def _on_focus_in(self, *_):
         self._refresh_visible()
@@ -1139,10 +1190,14 @@ class MainWindow(Gtk.ApplicationWindow):
         self._refresh_visible()
         return True
 
+    def refresh_all(self):
+        self.refresh_library()
+        self.refresh_status()
+
     def refresh_library(self):
         self.items = service.library(self.cfg)
         self.btn_delete_all.set_sensitive(any(i.kind == "generated" for i in self.items))
-        self._reload_flow()
+        self._reload_lib()
 
     def refresh_status(self):
         cfg = self.cfg
@@ -1158,13 +1213,30 @@ class MainWindow(Gtk.ApplicationWindow):
         parts = [
             f"сейчас: {cur.name if cur else '—'}",
             f"всего: {len(self.items)}",
+            f"срез: {service.status(cfg).get('sliced', 0)}",
             f"режим: {dict(MODES).get(cfg.mode, cfg.mode)}",
-        ]
-        parts.append(
             "пуск: " + (time.strftime("%Y-%m-%d %H:%M", time.localtime(state.last_tick))
-                        if state.last_tick else "—")
-        )
-        self.status_label.set_text("   ·   ".join(parts))
+                        if state.last_tick else "—"),
+        ]
+        self.status_label.set_text(" · ".join(parts))
+
+        desk = self._current_desk()
+        if desk is not None:
+            self.desk_summary.set_text(
+                f"стол {desk.width_mm:g}×{desk.height_mm:g} мм · "
+                f"полотно {desk.canvas_w}×{desk.canvas_h}"
+            )
+            self.desk_notes.set_text(
+                f"рамки: {_bezel_summary(cfg)} · верха: {_tops_summary(cfg)}"
+            )
+            self.desk_store.clear()
+            for p in desk.panels:
+                top = "—" if p.top_mm is None else f"{p.top_mm:g} мм"
+                self.desk_store.append(
+                    [f"{p.name} · {p.mm_rect[2]:g}×{p.mm_rect[3]:g} мм · "
+                     f"{p.canvas[2]}×{p.canvas[3]} px · рамка {p.bezel_mm:g} · верх {top}"]
+                )
+        self.stage.queue_draw()
 
 
 def main() -> int:

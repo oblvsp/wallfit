@@ -97,6 +97,52 @@ class LayoutBridge(unittest.TestCase):
             self.assertEqual(lay.as_dict()["desk"]["canvas"], {"w": 4024, "h": 1920})
 
 
+class WriteLayout(unittest.TestCase):
+    """Кнопка «переснять стол» обязана звать движок, а не рисовать своё мнение."""
+
+    def test_probe_out_writes_the_file_and_returns_the_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            binpath = tmp / "wallfit"
+            binpath.write_text("#!/bin/sh\nif [ \"$2\" = -o ]; then echo '{}' > \"$3\"; fi\n",
+                               encoding="utf-8")
+            binpath.chmod(0o755)
+            out = tmp / "новое-раскладка.json"
+            with unittest.mock.patch.dict(wallfit.os.environ, {"WALLFIT_BIN": str(binpath)}):
+                got = wallfit.write_layout(out)
+            self.assertEqual(got, out)
+            self.assertTrue(out.is_file())
+
+    def test_failure_leaves_no_file_and_names_the_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            binpath = tmp / "wallfit"
+            binpath.write_text("#!/bin/sh\necho 'wallfit: xrandr не найден' >&2\nexit 7\n",
+                               encoding="utf-8")
+            binpath.chmod(0o755)
+            out = tmp / "нет.json"
+            with unittest.mock.patch.dict(wallfit.os.environ, {"WALLFIT_BIN": str(binpath)}):
+                with self.assertRaises(wallfit.WallfitGeometry) as ctx:
+                    wallfit.write_layout(out)
+            self.assertFalse(out.exists())
+        self.assertEqual(ctx.exception.rc, 7)
+        self.assertIn("wallfit probe -o", str(ctx.exception))
+
+    def test_default_path_is_the_live_layout_file(self):
+        def pretend(args, *a, **kw):
+            Path(args[2]).write_text("{}", encoding="utf-8")
+            return (0, "", "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "живой.json"
+            with unittest.mock.patch.object(wallfit, "_run", side_effect=pretend) as run:
+                with unittest.mock.patch.object(wallfit, "monitors_file",
+                                                return_value=out):
+                    got = wallfit.write_layout()
+        self.assertEqual(got, out)
+        self.assertEqual(run.call_args[0][0], ["probe", "-o", str(out)])
+
+
 class StaleLayout(unittest.TestCase):
     def test_refusal_names_panel_and_pixels(self):
         declared = {"DP-2": (1024, 330), "HDMI-0": (0, 211), "DP-1": (2944, 0)}
