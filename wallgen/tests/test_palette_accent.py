@@ -17,10 +17,6 @@ from wallgen_app import classic, palettes, wallfit
 FIXTURE = Path(__file__).with_name("fixtures") / "probe-three.json"
 SEED = 7
 
-# Пресеты, чей полный рендер на фикстуре падает предсуществующим дефектом сцены
-# (задача #134). Обход сравнивает у них низкие буферы и пинует сам дефект.
-FIRE_BROKEN = ("04-fire",)
-
 
 def layout():
     """Фикстура, а не живая раскладка (R-19): иначе приёмка зависит от стола пользователя."""
@@ -47,51 +43,7 @@ class Ink(unittest.TestCase):
         for slug, _t, _tech, _pal in classic.PRESETS:
             if slug in classic.ACCENT_ROLES:
                 continue
-            if slug in FIRE_BROKEN:
-                self._assert_broken_scene(slug)
-                continue
             self.assertEqual(render(slug, "v1")[0], render(slug, "v3")[0], slug)
-
-    def _assert_broken_scene(self, slug):
-        """Сломанный сценой пресет: пин падения + побайтовое равенство низких буферов.
-
-        Пин идёт первым и он обязателен: полный `render_classic` обязан бросать
-        `ValueError: not enough image data`. Это предсуществующий дефект сцены
-        (задача #134), а не этой правки, и именно пин отвечает на «обход смолчит
-        после починки»: как только сцену починят, assertRaises упадёт и вернёт
-        пресет в общий цикл сравнения чернил.
-
-        Дальше — сравнение низких буферов между v1 и v3 побайтово. Формулировка
-        честная: это чернила низкого буфера по панелям, а не independence всего
-        кадра; полный кадр для этого пресета недоступен именно из-за пинованного
-        дефекта.
-
-        Измеренное условие дефекта: строка короче `w*3` ровно на панелях, где
-        `w % sw != 0` при `sw = max(24, w // 2)` (низ 213 → 636 вместо 639).
-        Ожидание намеренно не записано формулой `(w // sw) * sw * 3`: это
-        повторение выражения отрисовки, оно ничего не проверяет; проверяемый
-        факт — сам факт падения и равенство чернил.
-        """
-        lay = layout()
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(ValueError) as cm:
-                classic.render_classic(slug, SEED, Path(tmp) / f"{slug}.png",
-                                       layout=lay, scanlines=False,
-                                       variant=palettes.get("v1"))
-            self.assertIn("not enough image data", str(cm.exception))
-
-        geo = classic.Geometry.from_desk(lay.desk)
-        pal = classic.CLASSIC_STYLES[slug][2]
-        for i in range(len(geo.panels)):
-            low = geo.low(i)
-            rows = [
-                b"".join(bytes(r) for r in
-                         classic.t_fire(*low, SEED, i,
-                                        classic.ink_palette(pal, palettes.get(v), slug),
-                                        geo))
-                for v in ("v1", "v3")
-            ]
-            self.assertEqual(rows[0], rows[1], f"{slug} панель {i}")
 
     def test_number_of_colors_is_never_changed(self):
         for slug, _t, _tech, pal in classic.PRESETS:

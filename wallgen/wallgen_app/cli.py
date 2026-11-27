@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import desktop, service
 from .engine import STYLES, Layout, contact_sheet
-from .settings import ALL_STYLES, load_config, save_config
+from .settings import load_config, save_config
 
 
 def _print(obj):
@@ -19,7 +19,9 @@ def _print(obj):
 
 def cmd_generate(args):
     cfg = load_config()
-    styles = list(ALL_STYLES) if args.style == "all" else [args.style]
+    # `all` — стили того режима, который стоит в конфиге: в classic список другой,
+    # и modern-слаг там стал бы «неизвестным классическим пресетом».
+    styles = list(service.styles_for(cfg.mode)) if args.style == "all" else [args.style]
     results = []
     for style in styles:
         res = service.generate(

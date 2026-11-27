@@ -318,12 +318,16 @@ def t_fire(w, h, seed, panel, pal, geo):
                 v -= 1 + ((x * 13 + it * 5) % 11 == 0)
                 dst[x] = v if v > 0 else 0
     rows = []
+    scale = max(1, w // sw)
     for y in range(h):
         row = bytearray()
+        col = ramp(pal, 0.0)
         for x in range(1, sw + 1):
             col = ramp(pal, max(0.0, buf[y][x] / 255.0 - 0.04))
-            row += bytes(col) * (w // sw)
-        rows.append(row[: w * 3])
+            row += bytes(col) * scale
+        # sw*scale < w при нечётной ширине: хвост добивается последним столбцом,
+        # иначе compose() зовёт Image.frombytes на короткую строку и падает.
+        rows.append((bytes(row) + bytes(col) * w)[: w * 3])
     return rows
 
 
