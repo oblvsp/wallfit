@@ -36,9 +36,9 @@ class StubBinary(unittest.TestCase):
 class LayoutFor(StubBinary):
     def test_layout_comes_from_the_engine_json(self):
         layout = service.layout_for(self.cfg)
-        self.assertEqual(layout.width, 4224)
+        self.assertEqual(layout.width, 4024)
         self.assertEqual({m.name for m in layout.monitors}, {"HDMI-0", "DP-2", "DP-5"})
-        self.assertEqual(layout.desk.width_mm, 1281.0)      # из фикстуры probe --json
+        self.assertEqual(layout.desk.width_mm, 1203.0)      # из фикстуры probe --json
 
     def test_layout_no_longer_carries_bezels_or_tops(self):
         """Второй копии рамок и верхов в python нет (§2): полей просто не существует."""
@@ -61,4 +61,4 @@ class GenerateTakesLayout(StubBinary):
             with self.assertRaises(Stop):
                 service.generate(self.cfg, "dune", seed=1)
         self.assertIsNotNone(seen["layout"], "генерация осталась без полотна из движка")
-        self.assertEqual(seen["layout"].width, 4224)
+        self.assertEqual(seen["layout"].width, 4024)

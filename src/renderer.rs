@@ -42,7 +42,8 @@ fn decode_err(path: &Path) -> impl '_ + Fn(image::ImageError) -> Error {
     move |e| Error::ImageDecode { path: path.clone(), reason: e.to_string() }
 }
 
-/// Чёрный холст bounding box: мёртвые пиксели (например 1920x200 над DP-2)
+/// Чёрный холст bounding box: мёртвые пиксели (на столе 27.11.2026 —
+/// например 1920x469 над DP-2)
 /// не показывает ни один экран при `spanned`, поэтому белый/подмалёвка там —
 /// только шум. `--preview` заштриховывает их явно (Task 14).
 pub fn canvas(layout: &Layout) -> RgbaImage {

@@ -47,7 +47,7 @@ class ProbeThree(unittest.TestCase):
 
     def test_canvas_and_panel_count(self):
         desk = wallfit.parse_desk(self.raw)
-        self.assertEqual((desk.canvas_w, desk.canvas_h), (4224, 1280))
+        self.assertEqual((desk.canvas_w, desk.canvas_h), (4024, 1920))
         self.assertEqual(len(desk.panels), 3)
 
     def test_panel_canvas_equals_engine_json(self):
@@ -89,12 +89,12 @@ class LayoutBridge(unittest.TestCase):
             env = {"WALLFIT_BIN": str(binpath), "WALLFIT_MONITORS": str(FIXTURE)}
             with unittest.mock.patch.dict(wallfit.os.environ, env):
                 lay = wallfit.layout()
-            self.assertEqual(lay.width, 4224)
+            self.assertEqual(lay.width, 4024)
             self.assertEqual({m.name for m in lay.monitors}, {"HDMI-0", "DP-2", "DP-5"})
             raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
             self.assertEqual(lay.monitors[0].bezel_mm,
                              wallfit.parse_desk(raw).panels[0].bezel_mm)
-            self.assertEqual(lay.as_dict()["desk"]["canvas"], {"w": 4224, "h": 1280})
+            self.assertEqual(lay.as_dict()["desk"]["canvas"], {"w": 4024, "h": 1920})
 
 
 class StaleLayout(unittest.TestCase):
