@@ -39,6 +39,12 @@
 Состояние и кэш wallgen живут в XDG-каталогах (`~/.local/state/wallgen/history.json`,
 `~/.cache/wallgen`), от расположения репозитория не зависят.
 
+27.11.2026 в `main` перенесены 11 коммитов прежней ветки слияния, и связь замкнулась
+в обе стороны: миллиметры стола wallgen больше не считает сам, а берёт их из бинаря
+`wallfit` через адаптер `wallgen/wallgen_app/wallfit.py` (порядок поиска —
+`WALLFIT_BIN` → `PATH` → `target/release/wallfit`, python-фолбэка нет). Расписание и
+автозапуск из wallgen убраны, ротация — ручная команда `wallgenctl tick`.
+
 ## Возможности
 
 - раскладка из живого `xrandr --listmonitors` либо из файла `--monitors` (без X-сессии);
@@ -178,13 +184,14 @@ tests/
   fixtures/       JSON-раскладки и входные изображения
 docs/superpowers/specs/   спека (дизайн)
 docs/superpowers/plans/   план реализации
+.preflight              общий гейт слитого дерева: python-тесты wallgen + nextest + clippy
 tools/wallfit-desk.html   браузерный редактор раскладки и кадра
 Cargo.toml, rust-toolchain.toml, .gitignore
 wallgen/                  влитый 26.11.2026 репозиторий wallgen (Python): процедурные
-                          обои, 14 спокойных палитр, GUI и CLI
+                          обои, 14 спокойных стилей, GUI и CLI; мм — из бинаря wallfit
   wallgenctl, wallgen-gui точки входа (в ~/.local/bin — обёртки exec на эти файлы)
-  wallgen_app/            движок, палитры, сервис ротации, интеграция с gsettings
-  tools/, tests/, docs/   установка меню и иконки, тесты, документация wallgen
+  wallgen_app/            движок, палитры, сервис ротации, адаптер wallfit, gsettings
+  tools/, tests/, docs/   установка меню и иконки, 56 тестов, документация wallgen
 ```
 
 ## Документация
@@ -210,17 +217,30 @@ wallgen/                  влитый 26.11.2026 репозиторий wallgen
   md5) и шесть пунктов приёмки с тестами и мутационными контролями;
 - `docs/readme/return-codes.md` — коды возврата и причина снятия rc 9.
 
+Влитый генератор живёт своей документацией: `wallgen/README.md` и пять блоков в
+`wallgen/docs/readme/` — режимы и палитры, геометрия стола (мм отсюда, из бинаря
+`wallfit`), бюджет, сверка classic-пресетов с апстримом, установка в меню Mint.
+
 Спека и план реализации: `docs/superpowers/specs/2026-11-12-wallfit-design.md`,
 `docs/superpowers/plans/2026-11-12-wallfit.md`.
 
 ## Как проверить
 
-Автотесты и линтер (прогон 2026-11-24 на этой машине):
+Один гейт на слитое дерево — `./.preflight`: python-тесты `wallgen`, затем
+Rust nextest и clippy. Те же команды по отдельности (прогон 2026-11-27 на этой
+машине):
 
 ```bash
-~/.cargo/bin/cargo nextest run            # 275 тестов: 275 passed, 0 skipped (126.1 с)
+./.preflight                              # PASS, wallclock 85.3 с
+python3 -m unittest discover -s wallgen/tests -t wallgen   # Ran 56 tests in 22.178s, OK
+~/.cargo/bin/cargo nextest run            # 275 тестов: 275 passed, 0 skipped (62.628 с)
+~/.cargo/bin/cargo clippy --all-targets -- -D warnings     # rc 0
 ~/.cargo/bin/cargo clippy --all-targets -- -D clippy::unwrap_used -D clippy::expect_used -D warnings
 ```
+
+`src/` не содержит `unwrap`/`expect` (тесты и модули тестов помечены
+`#![allow(clippy::unwrap_used, clippy::expect_used)]`), поэтому отдельный
+lint-таргет не нужен: строгий запуск clippy выше — он же контроль, rc 0.
 
 `clippy` и `rustfmt` для `stable` установлены (`rustfmt 1.10.0-stable`,
 `clippy 0.1.99`), шлюз запускается без `rustup component add`. `cargo fmt` как
@@ -270,8 +290,17 @@ wallgen/                  влитый 26.11.2026 репозиторий wallgen
 
 ## Статус
 
-В работе · ветка `main` · дата сверки 2026-11-24
+В работе · ветка `main` · дата сверки 2026-11-27
 
+- Автотесты 2026-11-27: `./.preflight` — `PASS` за 85.3 с; Rust — 275 тестов,
+  275 passed, 0 skipped, 62.628 с (`~/.cargo/bin/cargo nextest run`), clippy rc 0;
+  Python-тесты wallgen — 56 за 22.178 с, `OK`.
+- 27.11.2026 в `main` перенесены 11 коммитов ветки слияния; ветка `origin/merge/wallgen`
+  на GitHub пока жива, слитое дерево принято именно этим гейтом, а не ею.
+- Живой путь геометрии wallgen не пройден: снимка раскладки
+  `~/.local/share/wallgen-app/live-layout.json` на машине нет, а в чужом `config.json`
+  измеренного верха `DP-5` нет — `wallfit probe` отказывает по правилу
+  «все или никто» (rc 4), и `wallgenctl status` честно это показывает.
 - Автотесты 2026-11-24: 275 тестов, 275 passed, 0 skipped, 126.1 с
   (`~/.cargo/bin/cargo nextest run`).
 - Живой вердикт приёмки «шов виден / не виден» на экранах не вынесен — пункт 5
