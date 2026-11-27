@@ -150,8 +150,17 @@ def _pixbuf(path: Path, width: int, height: int):
 class MainWindow(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="WallGen")
-        self.set_default_size(1280, 820)
-        self.set_size_request(1124, 680)
+        # 960x800 — чтобы стартовый размер влезал и в узкую панель 1024 px, и в
+        # низкую 1080 px вместе с тенью CSD (+52 по каждой оси). 1280x820 не
+        # влезал ни в одну портретную панель, и окно «нормально» открывалось
+        # только на центральной.
+        self.set_default_size(960, 800)
+        # Минимум через geometry hints, а не set_size_request: последний задаёт и
+        # желаемый размер тоже, поэтому снятие maximize сбрасывало окно к минимуму.
+        hints = Gdk.Geometry()
+        hints.min_width = 880
+        hints.min_height = 620
+        self.set_geometry_hints(None, hints, Gdk.WindowHints.MIN_SIZE)
         self.cfg = load_config()
         self.items = []
         self.selected = None
@@ -166,6 +175,10 @@ class MainWindow(Gtk.ApplicationWindow):
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.stack = Gtk.Stack()
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        # Стек по умолчанию homogeneous: скрытая страница добавляет свой минимум
+        # к размеру окна, и окно становилось выше любого монитора стола.
+        self.stack.set_vhomogeneous(False)
+        self.stack.set_hhomogeneous(False)
         self.stack.add_titled(self._build_library(), "library", "Библиотека")
         self.stack.add_titled(self._build_generate(), "generate", "Генерация")
         # Заголовок окна — сам HeaderBar: иначе Cinnamon рисует вторую полосу поверх.
@@ -311,7 +324,9 @@ class MainWindow(Gtk.ApplicationWindow):
         right.pack_start(restore, False, False, 0)
 
         pane = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        pane.set_position(700)
+        # 520 + 430 (минимум правой колонки) = 950 — стартовая ширина окна 960 px,
+        # при прежних 700 правая колонка обрезалась бы по край экрана.
+        pane.set_position(520)
         pane.add1(left)
         pane.add2(right)
         outer.pack_start(pane, True, True, 0)
@@ -537,8 +552,13 @@ class MainWindow(Gtk.ApplicationWindow):
         card.pack_start(self.gen_status, False, False, 0)
 
         self.gen_preview = Gtk.Image()
-        self.gen_preview.set_size_request(900, 392)
+        # Ширину не просим: 900 px не влезали в портретную панель 1024 px, а
+        # высота 392 — это естественный размер превью 16:9, он и есть минимум.
+        self.gen_preview.set_size_request(-1, 392)
+        # Превью — сразу под карточкой генерации: страница теперь прокручивается,
+        # и результат должен оставаться в первом экране, а не под «Оборотом».
         outer.pack_start(card, False, False, 0)
+        outer.pack_start(self.gen_preview, True, True, 0)
 
         оборот = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         оборот.get_style_context().add_class("card")
@@ -579,12 +599,17 @@ class MainWindow(Gtk.ApplicationWindow):
         оборот.pack_start(buttons, False, False, 0)
         outer.pack_start(оборот, False, False, 0)
 
-        outer.pack_start(self.gen_preview, True, True, 0)
-
         self._rebuild_style_combo()
         self._rebuild_palette_menu()
         self._update_palette_row()
-        return outer
+        # Страница несжимаема по содержимому (две карточки + превью), поэтому её
+        # минимум переносился на окно: 1146 px против 1080 px у DP-2. Скролл
+        # снимает минимум, а Viewport всё равно отдаёт детям всю высоту, когда
+        # она есть.
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.add(outer)
+        return scroller
 
     def _rebuild_style_combo(self):
         current = self.style_combo.get_active_id()
