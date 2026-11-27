@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import classic, desktop, palettes, wallfit
+from . import classic, desktop, palettes, slicer, wallfit
 from .engine import Layout, STYLES, apply_palette, render, seed_for
 from .settings import (
     Config,
@@ -73,7 +73,7 @@ def _png_meta(path: Path):
 
 
 def library(cfg: Config | None = None) -> list[Item]:
-    """Все обои приложения: современные и классические, независимо от текущего режима."""
+    """Все обои приложения: современные, классические и нарезанные из фото."""
     cfg = cfg or load_config()
     items: list[Item] = []
     for path in sorted(cfg.wall_path.glob("*.png")):
@@ -102,6 +102,13 @@ def library(cfg: Config | None = None) -> list[Item]:
                     st.st_mtime,
                     st.st_size,
                 )
+            )
+    if cfg.sliced_path.is_dir():
+        for path in sorted(cfg.sliced_path.glob("*.png")):
+            st = path.stat()
+            items.append(
+                Item(path, "sliced", "sliced", "", None,
+                     slicer.title_for(path), st.st_mtime, st.st_size)
             )
     items.sort(key=lambda i: i.mtime, reverse=True)
     return items
@@ -188,6 +195,19 @@ def generate_many(
             )
         )
     return out
+
+
+def cut_photo(cfg: Config, photo: Path, values: dict, apply_after: bool = False) -> dict:
+    """Нарезать фото под стол движком `wallfit`; фон меняется только по просьбе.
+
+    Отказ движка летит наружу до `apply_path`: на отказе фон не трогается, а
+    слово CLI остаётся словом CLI.
+    """
+    path, report = slicer.cut(cfg, photo, values)
+    applied = None
+    if apply_after:
+        applied = apply_path(cfg, path, style="sliced", seed=None)
+    return {"path": str(path), "report": report, "applied": applied}
 
 
 def apply_path(cfg: Config, path: Path, style: str = "", seed: int | None = None) -> str:
@@ -355,6 +375,7 @@ def status(cfg: Config | None = None) -> dict:
         "modern": sum(1 for i in items if i.mode == "modern"),
         "classic": sum(1 for i in items if i.mode == "classic"),
         "legacy": sum(1 for i in items if i.mode == "legacy"),
+        "sliced": sum(1 for i in items if i.mode == "sliced"),
         "layout": layout_for(cfg).as_dict(),
         "history": state.history[-10:],
         "last_tick": state.last_tick,

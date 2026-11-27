@@ -43,7 +43,9 @@
 в обе стороны: миллиметры стола wallgen больше не считает сам, а берёт их из бинаря
 `wallfit` через адаптер `wallgen/wallgen_app/wallfit.py` (порядок поиска —
 `WALLFIT_BIN` → `PATH` → `target/release/wallfit`, python-фолбэка нет). Расписание и
-автозапуск из wallgen убраны, ротация — ручная команда `wallgenctl tick`.
+автозапуск из wallgen убраны, ротация — ручная команда `wallgenctl tick`. Ночью 28.11.2026 тот же
+бинарь перестал быть для wallgen только источником миллиметров: кнопка «Нарезать» в GUI вызывает
+`wallfit fit` и режет любое фото под измеренный стол (подробности — `wallgen/README.md`).
 
 ## Возможности
 
@@ -195,8 +197,8 @@ Cargo.toml, rust-toolchain.toml, .gitignore
 wallgen/                  влитый 26.11.2026 репозиторий wallgen (Python): процедурные
                           обои, 14 спокойных стилей, GUI и CLI; мм — из бинаря wallfit
   wallgenctl, wallgen-gui точки входа (в ~/.local/bin — обёртки exec на эти файлы)
-  wallgen_app/            движок, палитры, сервис ротации, адаптер wallfit, gsettings
-  tools/, tests/, docs/   установка меню и иконки, 62 теста, документация wallgen
+  wallgen_app/            движок, палитры, сервис ротации, адаптер wallfit, нарезка фото, gsettings
+  tools/, tests/, docs/   установка меню и иконки, 88 тестов, документация wallgen
 ```
 
 ## Документация
@@ -232,13 +234,13 @@ wallgen/                  влитый 26.11.2026 репозиторий wallgen
 ## Как проверить
 
 Один гейт на слитое дерево — `./.preflight`: python-тесты `wallgen`, затем
-Rust nextest и clippy. Те же команды по отдельности (прогон 2026-11-27 вечером,
-после пересъёмки стола, на этой машине):
+Rust nextest и clippy. Прогон 2026-11-28 в 00:12–00:14 на этой машине — один запуск гейта под
+`/usr/bin/time`; строки ниже — те же команды и тот же вывод по частям:
 
 ```bash
-./.preflight                              # PASS, wallclock 92.5 с
-python3 -m unittest discover -s wallgen/tests -t wallgen   # Ran 62 tests in 26.590s, OK
-~/.cargo/bin/cargo nextest run            # 275 тестов: 275 passed, 0 skipped (65.404 с)
+./.preflight                              # PASS, wallclock 96.68 с
+python3 -m unittest discover -s wallgen/tests -t wallgen   # Ran 88 tests in 27.147s, OK
+~/.cargo/bin/cargo nextest run            # 275 тестов: 275 passed, 0 skipped (69.039 с)
 ~/.cargo/bin/cargo clippy --all-targets -- -D warnings     # rc 0
 ~/.cargo/bin/cargo clippy --all-targets -- -D clippy::unwrap_used -D clippy::expect_used -D warnings
 ```
@@ -295,11 +297,20 @@ lint-таргет не нужен: строгий запуск clippy выше �
 
 ## Статус
 
-В работе · ветка `main` · дата сверки 2026-11-27
+В работе · ветка `main` · дата сверки 2026-11-28
 
+- Автотесты 2026-11-28 (ночной прогон на финальном дереве кода): `./.preflight` под
+  `/usr/bin/time` — `PASS` за 96.68 с, пик RSS 332 152 kB; Python-тесты wallgen — 88 за 27.147 с,
+  `OK` (было 62); Rust — 275 тестов, 275 passed, 0 skipped, 69.039 с, clippy rc 0.
 - Автотесты 2026-11-27 (вечерний прогон): `./.preflight` — `PASS` за 92.5 с; Rust — 275 тестов,
   275 passed, 0 skipped, 65.404 с (`~/.cargo/bin/cargo nextest run`), clippy rc 0;
   Python-тесты wallgen — 62 за 26.590 с, `OK`.
+- Нарезка фото движком влита в GUI wallgen ночью 28.11.2026: кнопка «Нарезать» в шапке окна,
+  диалог из 13 флагов `fit`, холст в `~/Изображения/WallGen/sliced/`. На живом столе это
+  4024×1920 за 0.90 с через адаптер и 8 014 КиБ; на отказе движка (код 2 — спор `--focus`/`--gravity`, код 8 —
+  кадр мельче потолка, код 3 — guard адаптера на опцию вне `_FLAG`) файла нет, а фон не меняется. Размещение сверено по снимку корня: `HDMI-0` 0 отличий из 2 073 600, `DP-2` 78 720
+  (ровно 41-я строка панели Cinnamon), `DP-5` закрыта окном — не проверено. Подробности —
+  `wallgen/README.md` и `wallgen/memory-bank/`.
 - 27.11.2026 в `main` перенесены 11 коммитов ветки слияния; ветка `merge/wallgen` снята с
   `origin` тем же вечером (её кончик `db8d2f9` закрыт тегом `backup/merge-wallgen-2026-11-27`,
   ни один файл из `app/` не потерян — сверено `git diff --name-status db8d2f9:app main:wallgen`,

@@ -12,7 +12,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
-from . import __version__, desktop, engine, palettes, service  # noqa: E402
+from . import __version__, desktop, engine, palettes, service, slicer, wallfit  # noqa: E402
 from .engine import apply_palette  # noqa: E402
 from .settings import Config, load_config, load_state, save_config  # noqa: E402
 
@@ -212,10 +212,17 @@ class MainWindow(Gtk.ApplicationWindow):
         hb.props.title = "WallGen"
         hb.props.subtitle = "процедурные обои · Rust-геометрия + демосцена"
 
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
+        # «Нарезать» левее переключателя страниц: это действие над обеими страницами,
+        # а не третья страница — окно нарезки открывают и с «Библиотеки».
+        self.slice_btn = Gtk.Button(label="Нарезать")
+        self.slice_btn.set_tooltip_text("Нарезать фото под измеренный стол (движок wallfit)")
+        self.slice_btn.connect("clicked", self._open_slicer)
+        box.pack_start(self.slice_btn, False, False, 0)
         switcher = Gtk.StackSwitcher()
         switcher.set_stack(self.stack)
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
         box.pack_start(switcher, False, False, 0)
+        self.header_box = box
         hb.set_custom_title(box)
 
         menu = Gtk.MenuButton()
@@ -784,6 +791,175 @@ class MainWindow(Gtk.ApplicationWindow):
                 GLib.idle_add(self.refresh_all)
             except Exception as exc:
                 GLib.idle_add(self._say, f"ошибка: {exc}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # ------------------------------------------------------------------
+    # Нарезка фото движком wallfit
+
+    SLICER_W = 620
+    SLICER_H = 720
+
+    def _open_slicer(self, *_):
+        dlg = self._slicer_dialog()
+        dlg.show_all()
+        dlg.run()
+        dlg.destroy()
+
+    def _slicer_dialog(self):
+        """Поля диалога — ровно флаги `wallfit fit`; пустое поле значит «как у движка».
+
+        Строк больше, чем выдерживает низкая панель, поэтому они под ScrolledWindow,
+        а запуск и ответ — вне прокрутки: тот же урок, что и со страницей «Генерация».
+        """
+        dlg = Gtk.Dialog(title="Нарезать фото под стол", transient_for=self, modal=True)
+        dlg.set_default_size(self.SLICER_W, self.SLICER_H)
+        dlg.add_button("Закрыть", Gtk.ResponseType.CLOSE)
+        content = dlg.get_content_area()
+
+        grid = Gtk.Grid(row_spacing=6, column_spacing=10)
+        grid.set_border_width(4)
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.add(grid)
+        content.pack_start(scroller, True, True, 0)
+
+        self.slice_fields = {}
+        row = 0
+
+        photo = Gtk.Entry()
+        photo.set_placeholder_text(str(Path.home() / "Изображения") + "/")
+        photo.set_hexpand(True)
+        photo_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        photo_row.pack_start(photo, True, True, 0)
+        pick = Gtk.Button(label="Файл…")
+        pick.connect("clicked", lambda *_: self._pick_file(photo, save=False))
+        photo_row.pack_start(pick, False, False, 0)
+        self._grid_row(grid, row, "фото", "любимый снимок; холст соберёт движок", photo_row)
+        self.slice_photo = photo
+        row += 1
+
+        for field in slicer.FIELDS:
+            widget = self._slicer_field(field)
+            self.slice_fields[field.key] = widget
+            self._grid_row(grid, row, field.label, field.help, widget)
+            row += 1
+
+        self.slice_apply = Gtk.CheckButton(label="сразу поставить на фон")
+        self.slice_apply.set_active(True)
+        self._grid_row(grid, row, "", "", self.slice_apply)
+        row += 1
+
+        self.slice_status = Gtk.Label(label="")
+        self.slice_status.set_xalign(0)
+        self.slice_status.set_line_wrap(True)
+        self.slice_status.get_style_context().add_class("dim")
+        content.pack_start(self.slice_status, False, False, 0)
+
+        run = Gtk.Button(label="Нарезать")
+        run.set_halign(Gtk.Align.END)
+        run.get_style_context().add_class("suggested-action")
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        box.pack_end(run, False, False, 0)
+        content.pack_start(box, False, False, 0)
+        run.connect("clicked", lambda *_: self._slice_start(dlg, run))
+        return dlg
+
+    def _slicer_field(self, field):
+        if field.kind == "choice":
+            combo = Gtk.ComboBoxText()
+            for value in field.choices:
+                combo.append(value, value if value else "как у движка")
+            combo.set_active_id("")
+            return combo
+        entry = Gtk.Entry()
+        entry.set_hexpand(True)
+        if field.key == "monitors":
+            entry.set_text(str(wallfit.monitors_file()))
+        if field.hint:
+            entry.set_placeholder_text(field.hint)
+        if field.kind == "file":
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            row.pack_start(entry, True, True, 0)
+            pick = Gtk.Button(label="…")
+            pick.connect("clicked",
+                         lambda *_: self._pick_file(entry, save=field.key == "preview"))
+            row.pack_start(pick, False, False, 0)
+            return row
+        return entry
+
+    @staticmethod
+    def _grid_row(grid, row, label, help_text, widget):
+        name = Gtk.Label(label=label)
+        name.set_xalign(0)
+        name.set_width_chars(18)
+        name.set_valign(Gtk.Align.CENTER)
+        if help_text:
+            widget.set_tooltip_text(help_text)
+            name.set_tooltip_text(help_text)
+        grid.attach(name, 0, row, 1, 1)
+        grid.attach(widget, 1, row, 1, 1)
+
+    def _field_text(self, widget):
+        if isinstance(widget, Gtk.ComboBoxText):
+            return widget.get_active_id() or ""
+        if isinstance(widget, Gtk.Entry):
+            return widget.get_text()
+        entry = widget.get_children()[0]
+        return entry.get_text() if isinstance(entry, Gtk.Entry) else ""
+
+    def _pick_file(self, entry, save: bool):
+        action = Gtk.FileChooserAction.SAVE if save else Gtk.FileChooserAction.OPEN
+        dlg = Gtk.FileChooserDialog(title="Файл для нарезки", transient_for=self, action=action)
+        dlg.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        dlg.add_button("Сохранить" if save else "Выбрать", Gtk.ResponseType.OK)
+        start = Path(entry.get_text() or "").expanduser().parent
+        if not start.is_dir():
+            start = Path.home() / "Изображения"
+        if start.is_dir():
+            dlg.set_current_folder(str(start))
+        if save:
+            dlg.set_do_overwrite_confirmation(True)
+        if dlg.run() == Gtk.ResponseType.OK and dlg.get_filename():
+            entry.set_text(dlg.get_filename())
+        dlg.destroy()
+
+    def _slice_start(self, dlg, run):
+        raw = (self.slice_photo.get_text() or "").strip()
+        if not raw:
+            self.slice_status.set_text("скажите, какое фото нарезать")
+            return
+        photo = Path(raw).expanduser()
+        if not photo.is_file():
+            self.slice_status.set_text(f"фото не найдено: {photo}")
+            return
+        values = {key: self._field_text(widget) for key, widget in self.slice_fields.items()}
+        apply_after = self.slice_apply.get_active()
+        state = {"alive": True}
+        dlg.connect("response", lambda *_: state.update(alive=False))
+        run.set_sensitive(False)
+        self.slice_status.set_text("нарезка…")
+
+        def done(text):
+            self._say(text)
+            if state["alive"]:
+                self.slice_status.set_text(text)
+                run.set_sensitive(True)
+            self.refresh_all()
+            return False
+
+        def work():
+            try:
+                res = service.cut_photo(self.cfg, photo, values, apply_after=apply_after)
+            except Exception as exc:
+                GLib.idle_add(done, f"ошибка: {exc}")
+                return
+            canvas = (res.get("report") or {}).get("canvas") or {}
+            text = f"нарезано: {Path(res['path']).name}"
+            if canvas.get("w"):
+                text += f" · {canvas['w']}×{canvas['h']}"
+            text += " · фон обновлён" if res["applied"] else " · лежит в библиотеке"
+            GLib.idle_add(done, text)
 
         threading.Thread(target=work, daemon=True).start()
 

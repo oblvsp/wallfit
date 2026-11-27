@@ -31,6 +31,15 @@ def _gtk():
     return Gio, Gtk
 
 
+def _has_scrolled_window(widget, Gtk):
+    """Есть ли в дереве виджета прокручиваемая область (Viewport считается)."""
+    if isinstance(widget, Gtk.ScrolledWindow):
+        return True
+    if not isinstance(widget, Gtk.Container):
+        return False
+    return any(_has_scrolled_window(child, Gtk) for child in widget.get_children())
+
+
 class WindowSizingTest(unittest.TestCase):
     seq = 0
 
@@ -94,6 +103,32 @@ class WindowSizingTest(unittest.TestCase):
         self.assertFalse(
             win.stack.get_vhomogeneous(),
             "vhomogeneous stack считает минимум по скрытой странице «Генерация»",
+        )
+
+    def test_slice_button_sits_left_of_the_page_switcher(self):
+        """Кнопка нарезки — действие, а не страница: она левее переключателя."""
+        win = self.make_window()
+        kids = win.header_box.get_children()
+        self.assertIn(win.slice_btn, kids, "кнопки нарезки в шапке нет вовсе")
+        switchers = [k for k in kids if isinstance(k, self.Gtk.StackSwitcher)]
+        self.assertEqual(len(switchers), 1)
+        self.assertLess(
+            kids.index(win.slice_btn),
+            kids.index(switchers[0]),
+            "кнопка «Нарезать» правее переключателя страниц",
+        )
+
+    def test_slicer_dialog_stays_inside_the_panel(self):
+        """Строк в диалоге больше, чем выносливая высота панели, — поэтому прокрутка."""
+        win = self.make_window()
+        dlg = win._slicer_dialog()
+        self.addCleanup(dlg.destroy)
+        width, height = dlg.get_default_size()
+        self.assertLessEqual(width, MAX_MIN_WIDTH, "диалог шире узкой панели")
+        self.assertLessEqual(height, MAX_MIN_HEIGHT, "диалог выше низкой панели")
+        self.assertTrue(
+            _has_scrolled_window(dlg, self.Gtk),
+            "поля диалога без ScrolledWindow вытянут окно за край экрана",
         )
 
 

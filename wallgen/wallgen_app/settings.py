@@ -85,6 +85,15 @@ class Config:
         return self.wall_path / "classic"
 
     @property
+    def sliced_path(self) -> Path:
+        """Холсты из фото: их не создаёт ни один из двух движков.
+
+        Папки нет в `mode_paths` намеренно — иначе `prune()` и «Удалить все
+        сгенерированные» начали бы выбрасывать нарезанные пользователем обои.
+        """
+        return self.wall_path / "sliced"
+
+    @property
     def mode_paths(self) -> tuple[Path, Path]:
         """Папки обоев обоих движков — библиотека показывает их вместе."""
         return (self.modern_path, self.classic_path)
