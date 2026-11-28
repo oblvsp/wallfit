@@ -1,6 +1,11 @@
 /target
 *.png
 !tests/fixtures/*.png
+# Превью в README и иконка приложения — тоже картинки, но их надо коммитить:
+# без этих строк обновлённый скриншот молча не попадёт в `git add`.
+!docs/**/*.png
+!wallgen/docs/*.png
+!wallgen/wallgen_app/assets/*.png
 /.worktrees
 __pycache__/
 docs/superpowers/tables/accent-frames/
