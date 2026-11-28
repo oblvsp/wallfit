@@ -231,7 +231,7 @@ class Lock:
                 if time.time() > deadline:
                     self.fh.close()
                     self.fh = None
-                    raise TimeoutError("занято другим процессом WallGen")
+                    raise TimeoutError("занято другим процессом WallStudio")
                 time.sleep(0.2)
         Lock._owner = pid
         Lock._depth = 1

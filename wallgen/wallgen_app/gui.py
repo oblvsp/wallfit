@@ -1,17 +1,18 @@
-"""Графический интерфейс WallGen (GTK3).
+"""Графический интерфейс WallStudio (GTK3).
 
 Раскладка повторяет `tools/wallfit-desk.html`: слева рельс шириной 340 px, справа
 стадия (стол в миллиметрах) и под ней полоса статуса, а под стадией — дека с
-транспортом (фото/папка/‹ ›/WallFit), центрированная по оси центрального монитора.
+транспортом (фото/папка/‹ ›/WallSlice), центрированная по оси центрального монитора.
 Между блоками и от края окна — один физический сантиметр стола (`deskview.cm_px`), не
 аппаратные 96 dpi. В рельсе — страница одного из трёх режимов с полями («wallfit» —
 нарезка, «wallgen» — генерация, «wallai» — заготовка под генерацию AI); четвёртый
 режим «библиотека» рельс не меняет, он занимает место предпросмотра сеткой четырёх
 готовых ковров.
-Режим и библиотека обоев лежат в списке кнопки «WallStudio» в шапке, раскладка стола —
+Режим и библиотека обоев лежат в списке кнопки режима в шапке, раскладка стола —
 в меню «⋮» рядом с «о программе», полоса прокрутки не видна нигде (правки владельца
-28.11.2026, утро и вечер, п. 1–6). Математика стадии — в `deskview` (без GTK,
-тестируется без дисплея); здесь только виджеты и отрисовка.
+28.11.2026, утро и вечер, п. 1–6; подпись кнопки — текущий режим, правка 29.11).
+Математика стадии — в `deskview` (без GTK, тестируется без дисплея); здесь только
+виджеты и отрисовка.
 """
 
 from __future__ import annotations
@@ -49,13 +50,26 @@ PAGES = (
 LIBRARY_MODE = "library"
 MODE_NAMES = tuple(name for name, _ in PAGES) + (LIBRARY_MODE,)
 
-# подписи в списке «WallStudio» — те же строки, что `name=mode` в макете
+# подписи в списке кнопки режима — те же строки, что `name=mode` в макете
 MODE_TITLES = {
     "wallfit": "нарезка (wallfit)",
     "wallgen": "генерация (wallgen)",
     "wallai": "AI (wallai)",
     LIBRARY_MODE: "библиотека",
 }
+
+# Правка владельца 29.11.2026: кнопка показывает текущий режим, а не имя программы —
+# `MODE_BTN` в макете. Имя программы при этом остаётся в заголовке окна.
+MODE_BTN_LABELS = {
+    "wallfit": "WallFit",
+    "wallgen": "WallGen",
+    "wallai": "WallAI",
+    LIBRARY_MODE: "WallVault",
+}
+
+# Вывеска (правка 29.11). Только отображаемое имя: `application_id`, каталог конфига
+# `wallgen-app`, пакет `wallgen_app`, шимы и `Icon=` — поведение, а не вывеска.
+APP_NAME = "WallStudio"
 
 # библиотека — вне страниц и вне рельса: список обоев живёт в списке шапки (п. 1),
 # а ковры — на месте предпросмотра (п. 3)
@@ -255,7 +269,7 @@ class MainWindow(Gtk.ApplicationWindow):
     START_SIZE = (960, 800)
 
     def __init__(self, app):
-        super().__init__(application=app, title="WallGen")
+        super().__init__(application=app, title=APP_NAME)
         # 960x800 — чтобы стартовый размер влезал и в узкую панель 1024 px, и в
         # низкую 1080 px вместе с тенью CSD (+52 по каждой оси).
         self.set_default_size(*self.START_SIZE)
@@ -358,6 +372,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._build_ai_section()
         self._build_library_section()
 
+        self._fullscreen = False
         self.header = self._build_header()
         self.root.pack_start(self.rail, False, False, 0)
         self.root.pack_start(self.stage_column, True, True, 0)
@@ -377,9 +392,28 @@ class MainWindow(Gtk.ApplicationWindow):
         # титулбар не отнимал ни пикселя).
         self.shell.connect("size-allocate", self._on_size_allocate)
         self.connect("focus-in-event", self._on_focus_in)
+        self.connect("window-state-event", self._on_window_state)
         self.connect("key-press-event", self._on_key)
         GLib.timeout_add_seconds(30, self._on_tick_refresh)
+        self._sync_header()
         self.syncing = False
+
+    # ------------------------------------------------------------------
+    # Шапка и состояние окна
+
+    def _on_window_state(self, _win, event):
+        """Fullscreen — не то, что просит код, а то, что вернул оконный менеджер."""
+        self._fullscreen = bool(event.new_window_state & Gdk.WindowState.FULLSCREEN)
+        self._sync_header()
+        return False
+
+    def _sync_header(self):
+        """Оконный режим: имя и кнопки несёт титлбар WM (`_NET_FRAME_EXTENTS
+        0,0,32,0`), поэтому наша строка их повторяет только в fullscreen, где GTK
+        титулбар не рисует вовсе (правка 29.11, п. A — по скриншоту с двумя
+        «WallGen» и двумя парами `– ▢ ✕`)."""
+        self.header.set_show_close_button(self._fullscreen)
+        self.header.props.title = APP_NAME if self._fullscreen else ""
 
     # ------------------------------------------------------------------
     # Каркас
@@ -400,10 +434,9 @@ class MainWindow(Gtk.ApplicationWindow):
         """Шапка = переключатель режима слева, заголовок и меню справа."""
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
-        hb.props.title = "WallGen"
-        hb.props.subtitle = "стол измерен линейкой · нарезка и генерация в левом рельсе"
+        hb.props.title = APP_NAME
 
-        self.mode_btn = self._build_mode_button()
+        self._build_mode_button()
         hb.pack_start(self.mode_btn)
 
         menu = Gtk.MenuButton()
@@ -439,15 +472,18 @@ class MainWindow(Gtk.ApplicationWindow):
         return hb
 
     def _build_mode_button(self):
-        """«WallStudio» вместо глифа «w»: в её списке — режимы и библиотека обоев.
+        """Кнопка режима с подписью текущего режима: в её списке — режимы и библиотека.
 
         Правка владельца 28.11.2026, п. 1–2: кнопка в accent-стиле главных действий
         (в макете `#studioBtn` и `#wfSave` делят `#18251d`/`#2f5c43`/`--ok`), потому
         что «w» не говорила, что внутри. Список несёт библиотеку: в рельсе под
-        складкой на 299 px от неё оставалось две строки полей.
+        складкой на 299 px от неё оставалось две строки полей. Правка 29.11: подпись
+        = текущий режим (`MODE_BTN_LABELS`), имя программы — в заголовке окна.
         """
         btn = Gtk.MenuButton()
-        btn.set_label("WallStudio")
+        # до построения списка: `set_active` ниже вызывает `_apply_mode`, а тот читает подпись
+        self.mode_btn = btn
+        btn.set_label(MODE_BTN_LABELS[DEFAULT_MODE])
         btn.get_style_context().add_class("suggested-action")
         btn.set_tooltip_text("Режим и библиотека обоев")
 
@@ -478,7 +514,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.set_mode(name)
 
     def set_mode(self, name: str):
-        """Режим списка «WallStudio»: остальные меняют страницу рельса, библиотека —
+        """Режим списка кнопки: остальные меняют страницу рельса, библиотека —
         место предпросмотра (правка 28.11, вечер, п. 3), поэтому рельс при ней
         остаётся таким, каким был."""
         self.library_mode = name == LIBRARY_MODE
@@ -508,7 +544,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.deck.show()
         else:
             self.deck.hide()
-        self.slice_run_btn.set_label("Поставить" if lib else "WallFit")
+        self.mode_btn.set_label(MODE_BTN_LABELS[self.current_mode()])
+        self.slice_run_btn.set_label("Поставить" if lib else "WallSlice")
         self.slice_run_btn.set_tooltip_text("поставить выбранный ковёр на фон" if lib
                                            else "нарезать кадр движком wallfit")
         # rc 8 к выбору ковра отношения не имеет: в библиотеке кнопка жива, пока есть
@@ -577,7 +614,7 @@ class MainWindow(Gtk.ApplicationWindow):
         for btn, delta in ((self.prev_btn, -1), (self.next_btn, 1)):
             btn.connect("clicked", lambda _w, d=delta: self._step_file(d))
             btn.set_sensitive(False)
-        self.slice_run_btn = Gtk.Button(label="WallFit")
+        self.slice_run_btn = Gtk.Button(label="WallSlice")
         self.slice_run_btn.get_style_context().add_class("suggested-action")
         self.slice_run_btn.connect("clicked", lambda *_: self.deck_action())
         self.folder_count = self._label(slicer.count_label(0, 0, None), "dim")
@@ -1199,7 +1236,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.slice_entry.set_hexpand(True)
         self.slice_entry.connect("changed", self._on_photo_typed)
         # Правка владельца 28.11.2026 (вечер), п. 2: кнопки «фото», «папка», «‹ ›»,
-        # счётчик и «WallFit» ушли в деку под предпросмотром — здесь остаются только
+        # счётчик и «WallSlice» ушли в деку под предпросмотром — здесь остаются только
         # поля, которые читает нарезка.
         self._field_row(box, "фото", self.slice_entry)
 
@@ -2013,7 +2050,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def _settings_dialog(self):
         """Диалог собирается, но не запускается: `run()` блокирует до ответа, а тест
         обязан заглянуть внутрь панелей."""
-        dlg = Gtk.Dialog(title="Настройки WallGen", transient_for=self, modal=True)
+        dlg = Gtk.Dialog(title=f"Настройки {APP_NAME}", transient_for=self, modal=True)
         dlg.set_default_size(660, -1)
         dlg.add_button("Отмена", Gtk.ResponseType.CANCEL)
         dlg.add_button("Применить", Gtk.ResponseType.APPLY)
@@ -2150,7 +2187,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _about(self, *_):
         dialog = Gtk.AboutDialog(transient_for=self, modal=True)
-        dialog.set_program_name("WallGen")
+        dialog.set_program_name(APP_NAME)
         dialog.set_version(__version__)
         dialog.set_comments(
             "Процедурные обои для Linux Mint / Cinnamon.\n"

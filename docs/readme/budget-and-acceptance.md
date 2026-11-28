@@ -303,3 +303,50 @@ rc 0, замечаний 0; `./.preflight` — `PASS`. `py_compile` по 42 Pyth
 45 Python-файлам (11 233 строки) — rc 0. Стадии продублированы отдельными прогонами с полным
 логом (не `tail -4`, у конвейера с `tail` rc ничего не доказывает): Python — 297 за 155.641 с
 (00:05:59–00:08:35), nextest — 276 за 68.828 с (00:08:56–00:10:05).
+
+## Дополнение 29.11.2026 (ночь): шапка без дубля, WallStudio, подписи режимов
+
+Правки приняты по двум скриншотам владельца, на которых имя и кнопки окна видны дважды.
+Тесты — `wallgen/tests/test_owner_edits_2911.py`, 15 тестов за 57.632 с (`OK`, пропусков 0,
+прогон 2026-11-29 в 01:21:19–01:22:17): 6 по макету, 3 по отображаемому имени, 6 по живому окну.
+
+Живой замер — `wallgen/tools/measure_header.py` с песочницей `XDG_CONFIG_HOME=/tmp/wallgen-sandbox`
+(живой `~/.config/wallgen-app/config.json` не тронут, фон не менялся), окно 1150×940, восемь
+строк: четыре режима окном + четыре в fullscreen. Полный вывод — `/tmp/hdr-2911.json`,
+снимки — `/tmp/hdr-2911/`.
+
+| строка | `wm_title` | `wm_buttons` | кнопка режима | дека | высота шапки | `_NET_FRAME_EXTENTS` |
+|---|---|---|---|---|---|---|
+| win-wallfit | `''` | False | `WallFit` | `WallSlice` | 47 px | `0, 0, 32, 0` |
+| win-wallgen | `''` | False | `WallGen` | `WallSlice` | 47 px | `0, 0, 32, 0` |
+| win-wallai | `''` | False | `WallAI` | `WallSlice` | 47 px | `0, 0, 32, 0` |
+| win-library | `''` | False | `WallVault` | «Поставить» | 47 px | `0, 0, 32, 0` |
+| fs-wallfit | `WallStudio` | True | `WallFit` | `WallSlice` | 47 px | `0, 0, 0, 0` |
+| fs-wallgen | `WallStudio` | True | `WallGen` | `WallSlice` | 47 px | `0, 0, 0, 0` |
+| fs-wallai | `WallStudio` | True | `WallAI` | `WallSlice` | 47 px | `0, 0, 0, 0` |
+| fs-library | `WallStudio` | True | `WallVault` | «Поставить» | 47 px | `0, 0, 0, 0` |
+
+Заголовок окна (`win.get_title()`) во всех строках — `WallStudio`, он не зависит от режима:
+именно его печатает титлбар WM в оконном режиме, поэтому наша строка там молчит. В оконном
+режиме видна одна строка с `WallFit` и меню «⋮» (`/tmp/hdr-2911/win-wallfit-top.png`), в
+fullscreen — `WallStudio` по центру, меню и кнопки `– ▢ ✕`
+(`/tmp/hdr-2911/fs-wallfit-top.png`). Высота шапки не меняется ни при смене режима, ни при
+смене состояния окна — скачка, из-за которого шапку вообще пересаживали в содержимое, нет.
+
+Вечерняя запись 28.11 («в этой сессии Muffin не разворачивает окно по `fullscreen`») на этом
+прогоне не подтвердилась: `fullscreen()` дал `Gdk.WindowState.FULLSCREEN` = `True` и
+`_NET_FRAME_EXTENTS` = `0, 0, 0, 0`, поэтому тест `WindowChrome` читает флаг из настоящего окна
+и не был пропущен.
+
+Самопроверка макета — 163/163 PASS (headless chromium `--dump-dom`, 2026-11-29 в 01:33).
+Число проверок выросло не из-за правки имён: строки `#tbNote` в самопроверке не было,
+переименованы три существующие (`шапка = одна кнопка режима`, `п. 2: кнопка режима = акцент
+в цвет #wfSave`, `WallSlice: кнопка названа WallSlice и стоит в деке`), их живые значения —
+`[["WallFit"],false,false]`, `["rgb(24, 37, 29)","rgb(47, 92, 67)","rgb(78, 194, 127)",true,true,true]`
+и `["WallSlice",true,false]`.
+
+Гейт на этом дереве: `./.preflight` — rc 0 (2026-11-29, 01:28:58–01:33:22) — Python
+`Ran 312 tests in 195.156s`, `OK`, пропусков 0; `cargo nextest run` — 276 tests run: 276 passed,
+0 skipped, `Summary [ 67.397s]`; clippy в этом прогоне прошёл по кэшу (`Rust` не менялся
+после отдельного запуска после `touch $(git ls-files 'src/*.rs' 'tests/*.rs')` — 19 файлов,
+rc 0, предупреждений нет). `py_compile` по 46 Python-файлам (11 551 строка) — rc 0.

@@ -3,7 +3,7 @@
 Единственный источник правды по GUI — `tools/wallfit-desk.html`: там правки записаны
 и проверены самопроверкой макета (160 checks). Здесь те же решения перенесены в
 GTK-окно и проверяются по числам и пикселям, а не «на глаз»: п. 1–2 — библиотека и
-режимы в списке кнопки «WallStudio», п. 3 — обрезаемое видно полупрозрачным за зелёными
+режимы в списке кнопки режима, п. 3 — обрезаемое видно полупрозрачным за зелёными
 рамками, п. 4 — полос прокрутки нет, п. 5–6 — листание папки с превью и нарезка в одном
 блоке «кадр», п. 7 — поля `config.json` апстрима в окне нет. П. 8 считается в `deskview`
 и проверяется в `tests/test_deskview.py`.
@@ -118,13 +118,14 @@ class Base(unittest.TestCase):
             self.assertLessEqual(abs(a - b), tol, f"{got} не близко к {want}")
 
 
-class WallStudioList(Base):
-    """П. 1–2: кнопка «WallStudio» вместо «w», режимы и библиотека — в её списке."""
+class ModeButtonList(Base):
+    """П. 1–2: кнопка режима вместо «w», режимы и библиотека — в её списке."""
 
-    def test_the_header_button_is_named_wallstudio_and_accented(self):
+    def test_the_header_button_is_named_by_mode_and_accented(self):
         win = self.make_window()
         btn = win.mode_btn
-        self.assertEqual(btn.get_label(), "WallStudio")
+        # Правка 29.11: подпись = текущий режим (стартует окно в wallfit).
+        self.assertEqual(btn.get_label(), "WallFit")
         self.assertIn("suggested-action", btn.get_style_context().list_classes(),
                       "кнопка не в accent-стиле «нарезать»/«поставить»")
         bar = win.header
@@ -204,7 +205,7 @@ class FrameBlock(Base):
     предпросмотром, поэтому здесь проверяется именно отсутствие их в рельсе.
     """
 
-    def test_the_cut_button_is_wallfit_and_lives_on_the_deck(self):
+    def test_the_cut_button_is_wallslice_and_lives_on_the_deck(self):
         """Вечер 28.11 (п. 2): акцентная нарезка уехала с рельса на деку под предпросмотр.
 
         Название кнопки и её стиль — из макета, поэтому проверка осталась здесь, хотя
@@ -214,7 +215,7 @@ class FrameBlock(Base):
         self.assertTrue(any(w is win.slice_run_btn for w in self.walk(win.deck)))
         self.assertFalse(any(w is win.slice_run_btn
                              for w in self.walk(win.sections["frame"])))
-        self.assertEqual(win.slice_run_btn.get_label(), "WallFit")
+        self.assertEqual(win.slice_run_btn.get_label(), "WallSlice")
         self.assertIn("suggested-action",
                       win.slice_run_btn.get_style_context().list_classes())
 

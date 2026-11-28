@@ -4,7 +4,7 @@
 решения проверяются числами: п. 1 — рельс стоит в 1 физическом см от края, зазор
 между рельсом и предпросмотром тоже 1 см, и предпросмотр отступает 1 см от
 противоположного края (см считается по стеклу центрального монитора, не по
-аппаратным 96 dpi); п. 2 — кнопки `фото`, `папка`, `‹ ›` и `WallFit` уходят из
+аппаратным 96 dpi); п. 2 — кнопки `фото`, `папка`, `‹ ›` и `WallSlice` уходят из
 рельса в дека под предпросмотром, дека центрируется по оси центрального монитора
 и не резервирует ширину под пустоту (V1-A); п. 3 — библиотека становится
 отдельным режимом с четырьмя готовыми коврами, каждый показан мини-столом с
@@ -268,7 +268,7 @@ class WindowTest(unittest.TestCase):
 
     def test_the_deck_button_is_the_accented_action(self):
         win = self.make_window()
-        self.assertEqual(win.slice_run_btn.get_label(), "WallFit")
+        self.assertEqual(win.slice_run_btn.get_label(), "WallSlice")
         self.assertIn("suggested-action",
                       win.slice_run_btn.get_style_context().list_classes())
 
@@ -324,7 +324,7 @@ class WindowTest(unittest.TestCase):
         win.set_mode("library")
         self.assertEqual(win.slice_run_btn.get_label(), "Поставить")
         win.set_mode("wallfit")
-        self.assertEqual(win.slice_run_btn.get_label(), "WallFit")
+        self.assertEqual(win.slice_run_btn.get_label(), "WallSlice")
 
     def test_a_layout_change_during_a_cut_keeps_the_button_off(self):
         """`_apply_mode` вызывается и на смене складки: он не вправе включать кнопку прогона.
@@ -393,7 +393,7 @@ class WindowTest(unittest.TestCase):
 
         Замер 28.11.2026: `get_titlebar().get_mapped()` — `True` окном, `False` на
         весь экран и снова `True` после выхода. Пока шапка была титулбаром, в
-        fullscreen не было ни «WallStudio» со списком режимов, ни меню «⋮» с
+        fullscreen не было ни кнопки режима со списком, ни меню «⋮» с
         «раскладка…» — правки владельца оказались реализованы и недостижимы.
         Пересадка в рантайме невозможна (`gtk_window_set_titlebar()` на реальзованном
         окне — «called on a realized window»), поэтому шапка лежит в содержимом всегда.

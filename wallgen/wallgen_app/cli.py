@@ -166,7 +166,7 @@ def cmd_bench(args):
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="wallgenctl", description="WallGen: процедурные обои")
+    ap = argparse.ArgumentParser(prog="wallgenctl", description="WallStudio: процедурные обои")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     g = sub.add_parser("generate", help="сгенерировать обои")

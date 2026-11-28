@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""Добавление WallGen в меню Mint (Cinnamon): иконка, .desktop, кэши.
+"""Добавление WallStudio в меню Mint (Cinnamon): иконка, .desktop, кэши.
 
 Запуск:  python3 tools/install-menu.py
+
+В меню программа называется WallStudio (вывеска, правка 29.11), а файл, иконка и
+WM-класс остаются `wallgen*`: по `StartupWMClass` Cinnamon подбирает окно, и его
+смена рассоединила бы значок меню с запущенным процессом.
 """
 
 from __future__ import annotations
@@ -22,8 +26,8 @@ DESKTOP_FILE = APPLICATIONS / "wallgen.desktop"
 
 DESKTOP_ENTRY = """[Desktop Entry]
 Type=Application
-Name=WallGen
-Name[ru]=WallGen
+Name=WallStudio
+Name[ru]=WallStudio
 GenericName=Обои рабочего стола
 GenericName[ru]=Обои рабочего стола
 Comment=Процедурная генерация и установка обоев

@@ -17,9 +17,9 @@
   * { box-sizing:border-box; }
   body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg);
          color:var(--fg); font:13px/1.5 system-ui,sans-serif; }
-  /* Шапка (правка владельца 28.11, п. 2): единственная кнопка режима — не
-     глиф «w», а «WallStudio» в цвет главных действий окна; её список несёт
-     режимы и библиотеку (п. 1), поэтому самой секции «библиотека» в рельсе
+  /* Шапка (правка владельца 28.11, п. 2, и 29.11): единственная кнопка режима — не
+     глиф «w», а подпись текущего режима в цвет главных действий окна; её список
+     несёт режимы и библиотеку (п. 1), поэтому самой секции «библиотека» в рельсе
      больше нет. */
   #topbar { flex:0 0 auto; display:flex; align-items:center; gap:10px;
             padding:8px 14px; border-bottom:1px solid var(--line);
@@ -63,7 +63,7 @@
          grid-template-columns:340px minmax(0,1fr); gap:var(--cm); padding:0 var(--cm); }
   /* Дека (правка владельца 28.11, вечер, п. 2): транспорт — под предпросмотром,
      а не в рельсе. Ширина по содержимому (вариант V1-A): с фиксированной
-     шириной между `WallFit` и счётчиком образовалась пустота, и владелец её
+     шириной между акцентной кнопкой и счётчиком образовалась пустота, и владелец её
      забраковал. Центр совмещён с осью центрального монитора: `margin-left`
      считает `deskview.deck_axis_x`, `translateX(-50%)` доводит до оси. */
   #stagecol { min-width:0; display:flex; flex-direction:column; gap:10px; }
@@ -211,8 +211,7 @@
 </head>
 <body>
 <header id="topbar">
-  <button id="studioBtn" aria-expanded="false" onclick="togStudio()">WallStudio</button>
-  <span id="tbNote" class="note">стол измерен линейкой · нарезка и генерация в левом рельсе</span>
+  <button id="studioBtn" aria-expanded="false" onclick="togStudio()">WallFit</button>
   <div id="studioPop" hidden>
     <div class="pop-h">режим</div>
     <label class="pop-i"><input type="radio" name="mode" value="wallfit" checked
@@ -250,7 +249,7 @@
       <div class="row"><span class="k">мм на пиксель источника</span>
         <input type="number" id="mpp" step="0.0001" oninput="onMpp(this.value)"></div>
       <div class="row"><canvas id="thumb" width="160" height="90"></canvas></div>
-      <!-- Правка владельца 28.11, вечер, п. 2: `фото`, `папка`, `‹ ›` и `WallFit`
+      <!-- Правка владельца 28.11, вечер, п. 2: `фото`, `папка`, `‹ ›` и `WallSlice`
            ушли из рельса в деку под предпросмотром; счётчик папки переехал туда же,
            в `deckCount`. В рельсе остались только поля кадра, поэтому `saveNote`
            больше не подписан кнопкой. -->
@@ -311,7 +310,7 @@
         <span id="budget">замер CLI: 0.75 с · ~305 МиБ (release, 27.11.2026, холст 4024x1920)</span></div>
     </div>
     <!-- Библиотека (п. 3) занимает место предпросмотра: режим выбирается в
-         списке «WallStudio». Разметка ниже — зафиксированный вид четырёх
+         списке кнопки режима. Разметка ниже — зафиксированный вид четырёх
          ковров (рамки посчитаны от стола 1203×530 мм: DP-5 0/66 270×340,
          DP-2 295/72 598×336, HDMI-0 903/0 300×530); `renderLibGrid()`
          перестраивает те же карточки по живому списку обоев. -->
@@ -352,7 +351,7 @@
         <button id="wfPrev" onclick="stepFile(-1)" disabled title="назад"><span class="gl bar"></span><span class="gl tri l"></span></button>
         <button id="wfNext" onclick="stepFile(1)" disabled title="вперёд"><span class="gl tri r"></span><span class="gl bar"></span></button>
         <span class="sep"></span>
-        <button id="wfSave" onclick="deckAction()" disabled>WallFit</button>
+        <button id="wfSave" onclick="deckAction()" disabled>WallSlice</button>
       </div>
       <span id="deckCount">картинок не выбрано</span>
     </div>
@@ -416,7 +415,7 @@ const S = {
   json: "{}",                // текст config.json: считается, но не показывается (п. 7)
   thumbRect: null,           // окно стола в пикселях превью, [x, y, w, h]
   outDir: null,              // handle папки сохранения: память текущей сессии
-  lastSave: "",              // чем закончился последний нажатый WallFit
+  lastSave: "",              // чем закончился последний нажатый WallSlice
   /* Полоса (R165): `band` — то, что набрал человек (пусто = «считать с кадра»),
      `colors` — пара преобладающих цветов последнего кадра. Цвета считаются по
      ВСЕМУ кадру, поэтому тяга и зум их не меняют. `bandOn` (R180) — само
@@ -605,7 +604,7 @@ function bandTarget(plan) {
 }
 
 /* Геометрия полосы в пикселях ХОЛСТА (не кадра): панель, её габарит и две
-   толщины. Общее место для превью на экране и для PNG кнопки WallFit, чтобы
+   толщины. Общее место для превью на экране и для PNG кнопки WallSlice, чтобы
    одно не расходилось с другим. Переключатель (R180) живёт здесь одной дверью:
    у выключенной полосы геометрии нет, и оба потребителя молчат сами. */
 function bandGeom(plan) {
@@ -933,7 +932,7 @@ function drawThumb() {
 }
 
 /* Единственный судья: код возврата, которым руководствуются и строка
-   состояния, и кнопка WallFit. Двери те же, что в `fit`: стол не накрыт
+   состояния, и кнопка WallSlice. Двери те же, что в `fit`: стол не накрыт
    (полпикселя окна допуска) либо апскейл выше --allow-upscale. */
 function rcOf(sum) {
   return sum.plan.some(p => !p.covered) || sum.upscale > MAX_UPSCALE + 0.0001 ? 8 : 0;
@@ -1059,7 +1058,7 @@ function splitPx(v, img) {
 
 /* ------------------------------------------------- имя вывода и его котировка
    Полей «куда» и «папка кадра» с R164 нет: имя обоев выводится из имени кадра, а
-   папку для записи человек выбирает в момент нажатия WallFit. Редактор байтов не
+   папку для записи человек выбирает в момент нажатия WallSlice. Редактор байтов не
    пишет, когда печатает команду, — аргументы съедает shell, поэтому котировка
    та же: одинарные кавычки с `'\''` (в двойных `$(id)` из имени файла
    раскрылся бы в команду), тильда ВНЕ кавычек (в кавычках shell её не раскрывает,
@@ -1217,7 +1216,7 @@ function renderExport(sum) {
 }
 
 /* ------------------------------------------------------------- обои в браузере
-   Кнопка WallFit рисует обои сама, без терминала. Геометрия — та же, что
+   Кнопка WallSlice рисует обои сама, без терминала. Геометрия — та же, что
    считает страница: окно панели берётся из `srcRect`, а режется оно ровно как
    `crop_src` (src/render.rs:64): пересечение с кадром, начало вниз (`floor`),
    размер округлением, усечение по правому/нижнему краю. Под панелями лежит
@@ -1462,7 +1461,7 @@ function stepFile(d) {
   loadFile(S.files[S.fi]);
   renderLib();
 }
-/* ------------------------------------------------- шапка: WallStudio (п. 1–2)
+/* ------------------------------------------------- шапка: кнопка режима (п. 1–2)
    Список открывается по кнопке и закрывается по кнопке же, по Esc и по клику
    мимо него: в GTK это `Gtk.MenuButton` с popup, здесь — `hidden` + обработчик
    на документе. Библиотека живёт в этом же списке, секции в рельсе больше нет.
@@ -1470,6 +1469,10 @@ function stepFile(d) {
    папке (`S.files`): состав и порядок те же, что в окне, а «поставить» там
    пишет фон через `gsettings` — страница этого делать не может и только
    выбирает кадр. */
+/* Правка владельца 29.11: кнопка показывает текущий режим, а не имя программы —
+   вывеска и так стоит в заголовке окна, а четыре режима в одной кнопке теряются. */
+const MODE_BTN = {wallfit: "WallFit", wallgen: "WallGen", wallai: "WallAI",
+                  library: "WallVault"};
 function togStudio(force) {
   const pop = document.getElementById("studioPop"), btn = document.getElementById("studioBtn");
   const open = force !== undefined ? force : pop.hidden;
@@ -1479,7 +1482,7 @@ function togStudio(force) {
 }
 function setMode(name) { S.mode = name; applyMode(); draw(); }
 /* Предпросмотр и библиотека делят одно место: в режиме `library` холст
-   прячется, сетка ковров показывается, дека остаётся — `WallFit` в этом
+   прячется, сетка ковров показывается, дека остаётся — акцент деки в этом
    режиме ставит выбранный ковёр, а не режет кадр. */
 function applyMode() {
   const lib = S.mode === "library";
@@ -1493,7 +1496,8 @@ function applyMode() {
      поэтому и доступен он по другому условию: rc 8 к выбору ковра отношения не
      имеет, а `draw()` с спрятанным холстом возвращается раньше `renderStatus`. */
   const btn = document.getElementById("wfSave");
-  btn.textContent = lib ? "Поставить" : "WallFit";
+  btn.textContent = lib ? "Поставить" : "WallSlice";
+  document.getElementById("studioBtn").textContent = MODE_BTN[S.mode] || "WallFit";
   if (lib) { btn.disabled = !S.files.length; btn.title = "поставить выбранный ковёр на фон"; }
   if (lib) renderLibGrid(); else draw();
 }
@@ -1959,14 +1963,14 @@ function runSelftest() {
       S.img = img; readGeo("f"); return r; })(),
     [false, 0, "3840x2160 px · x<b id=\"xss\">y</b>", "3840x2160 px · x<b id=\"xss\">y</b>", 1]);
   /* Шапка вернулась 28.11 (правка владельца п. 2), но не как панель инструментов
-     выбора кадра, а как одна кнопка режима + подпись. Проверка идёт и по живому
-     тексту страницы, и по исходнику: мёртвая запись в несуществующий узел
-     бросила бы TypeError при первой же загрузке файла. */
-  t("шапка = одна кнопка WallStudio: ни трёх старых строк, ни узла #src",
+     выбора кадра, а как одна кнопка режима с подписью текущего режима (29.11).
+     Проверка идёт и по живому тексту страницы, и по исходнику: мёртвая запись в
+     несуществующий узел бросила бы TypeError при первой же загрузке файла. */
+  t("шапка = одна кнопка режима: ни трёх старых строк, ни узла #src",
     [[...document.querySelectorAll("#topbar > button")].map(b => b.textContent.trim()),
      /стойка двух экранов|перетащите изображение|картинка:|источник раскладки/
        .test(document.body.innerText),
-     !!document.getElementById("src")], [["WallStudio"], false, false]);
+     !!document.getElementById("src")], [["WallFit"], false, false]);
   /* Исходник грепом не проверить: тот же греп нашёл бы и собственное тело этой
      проверки, и строку холста ниже. Зато видна сигнатура: у useLayout остался
      один параметр, значит имя файла ему больше не нужно. */
@@ -2073,14 +2077,14 @@ function runSelftest() {
      typeof jsonText],
     [true, ["Prompt", "отчёт"], "function"]);
   /* Правки владельца 28.11, п. 1–2 и 4: библиотека унесена из рельса в список
-     кнопки `WallStudio`; сама кнопка — акцентная, в цвет главных действий окна
-     (`#wfSave` = «нарезать», в окне так же подсвечен «поставить»); полосы
+     кнопки режима; сама кнопка — акцентная, в цвет главных действий окна
+     (`#wfSave` = «WallSlice», в окне так же подсвечен «поставить»); полосы
      прокрутки не показываем. Замер — по computed style, а не по классам:
      классы могут совпасть при разном финальном цвете. */
-  t("п. 2: WallStudio = акцент в цвет #wfSave",
+  t("п. 2: кнопка режима = акцент в цвет #wfSave",
     (() => { const A = document.getElementById("studioBtn"), W = document.getElementById("wfSave"),
       was = W.disabled;
-      // Сравнение только что включённой кнопки: без кадра WallFit лежит
+      // Сравнение только что включённой кнопки: без кадра WallSlice лежит
       // disabled, и его computed-цвета — из правила `:disabled`.
       W.disabled = false;
       const a = getComputedStyle(A), b = getComputedStyle(W);
@@ -2196,7 +2200,7 @@ function runSelftest() {
     [Math.abs(x0 * mRec - rec[0]) < 1e-3, Math.abs(y0 * mRec - rec[1]) < 1e-3], [true, true]);
   /* ------------------------------------------------------- имя и место вывода
      Полей путей с R164 нет: имя обоев выводится из имени кадра суффиксом
-     `_WallFit`, а папку для записи выбирает человек в момент нажатия WallFit.
+     `_WallFit`, а папку для записи выбирает человек в момент нажатия WallSlice.
      Меряются поэтому три вещи: напечатанный `-o`, относительный `-i` из
      `webkitRelativePath` и маршрут сохранения. Абсолютный путь страница узнать
      по прежнему не может (в Chromium у `File` нет свойства `path`, у
@@ -2571,7 +2575,7 @@ function runSelftest() {
         parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth) +
         parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom)); }),
     [true, true]);
-  /* ------------------------------------------------------------ кнопка WallFit
+  /* ------------------------------------------------------------ кнопка WallSlice
      Кнопка сохраняет обои сама, без терминала: рисует те же окна, что считает
      страница, и отдаёт их браузерной загрузкой. Отказ rc 8 она повторяет:
      CLI в этом случае файл не пишет, и страница не должна обещать обратное. */
@@ -2603,7 +2607,7 @@ function runSelftest() {
      { x: 995, y: 0, w: 5, h: 10 }, { x: 1000, y: 0, w: 0, h: 10 }]);
   /* ------------------------------------------------------- зеркало Lanczos3
      `panel_patch` (src/render.rs:89) масштабирует крой одним вызовом
-     `imageops::resize(..., Lanczos3)`, поэтому растр кнопки WallFit обязан
+     `imageops::resize(..., Lanczos3)`, поэтому растр кнопки WallSlice обязан
      совпасть с растром CLI, а не быть «примерно таким». Эталонные строки
      напечатаны Rust (image 0.25.10) с тех же байтов источника, что строит
      lzSrc: даунскейл 6x5→4x3 и 13x8→5x3, апскейл 4x3→6x5, оси в разные
@@ -3152,11 +3156,12 @@ function runSelftest() {
       return b; })(),
     { mm: 40, edge_mm: 2, fill: "#0a141e", edge: "#c80a0a", panel: "DP-2" });
   const wfBtn = document.getElementById("wfSave");
-  /* Правка владельца 28.11, вечер, п. 2: акцентная кнопка переехала из рельса
-     в деку под предпросмотром — имя то же, место другое. */
-  t("WallFit: кнопка названа WallFit и стоит в деке, не в рельсе",
+  /* Правка владельца 28.11, вечер, п. 2, и 29.11: акцентная кнопка переехала из
+     рельса в деку под предпросмотром и называется `WallSlice`, чтобы не спорить
+     с подписью кнопки режима. */
+  t("WallSlice: кнопка названа WallSlice и стоит в деке, не в рельсе",
     [wfBtn && wfBtn.textContent.trim(), !!wfBtn && !!wfBtn.closest("#deck"),
-     !!wfBtn && !!wfBtn.closest("#railL")], ["WallFit", true, false]);
+     !!wfBtn && !!wfBtn.closest("#railL")], ["WallSlice", true, false]);
   renderRead(summary(at(coverMpp(f)), f));
   t("WallFit: при rc 0 кнопка активна", wfBtn.disabled, false);
   renderRead(summary({ mmPerPx: coverMpp(f), xPx: -600, yPx: 0 }, f));

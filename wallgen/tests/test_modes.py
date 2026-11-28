@@ -1,9 +1,9 @@
-"""Режимы окна: три страницы рельса и список «WallStudio» в шапке.
+"""Режимы окна: три страницы рельса и список кнопки режима в шапке.
 
 Решение владельца от 28.11.2026 (правки, п. 1–2): шесть секций в одном рельсе
 превратились в восемь экранов, до библиотеки нельзя было доползти, а кадр резался
 вслепую. Теперь рельс = страница одного из трёх режимов, а режим и библиотека
-обоев лежат в списке кнопки «WallStudio» в левом углу шапки. Вечером того же дня
+обоев лежат в списке кнопки режима в левом углу шапки. Вечером того же дня
 (п. 3) в список добавился четвёртый пункт — «библиотека»: он не страница, а режим,
 занимающий место предпросмотра, поэтому страниц стека по-прежнему три.
 """
@@ -91,12 +91,13 @@ class ModesTest(unittest.TestCase):
 
     # ------------------------------------------------------- переключатель
 
-    def test_the_mode_button_is_wallstudio_on_the_left(self):
+    def test_the_mode_button_is_the_default_mode_on_the_left(self):
         win = self.make_window()
         bar = win.header
         btn = win.mode_btn
         self.assertIsInstance(btn, self.Gtk.MenuButton)
-        self.assertEqual(btn.get_label(), "WallStudio")
+        # Правка 29.11: подпись кнопки — текущий режим, а не имя программы.
+        self.assertEqual(btn.get_label(), "WallFit")
         # `child_get_property` возвращает int, а не член enum
         self.assertEqual(bar.child_get_property(btn, "pack-type"),
                          int(self.Gtk.PackType.START))

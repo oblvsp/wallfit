@@ -86,13 +86,13 @@ class OneScreenTest(unittest.TestCase):
     # ---------------------------------------------------------- структура
 
     def test_the_pages_have_no_switcher_bar(self):
-        """Переключатель — «WallStudio» в шапке: полоска вкладок отняла бы высоту рельса."""
+        """Переключатель — кнопка режима в шапке: полоска вкладок отняла бы высоту рельса."""
         win = self.make_window()
         self.assertIsInstance(win.pages, self.Gtk.Stack)
         self.assertFalse(_has(win, self.Gtk.StackSwitcher, self.Gtk))
 
     def test_header_holds_the_title_and_two_buttons(self):
-        """Оболочка вообще без шапки: в окне от неё — title, «WallStudio» и меню."""
+        """Оболочка вообще без шапки: в окне от неё — title, кнопка режима и меню."""
         win = self.make_window()
         bar = win.header
         self.assertIsInstance(bar, self.Gtk.HeaderBar)
