@@ -5,7 +5,15 @@
 <title>wallfit: стойка столов</title>
 <style>
   :root { --bg:#14161a; --fg:#d8dce3; --dim:#8b93a1; --ok:#4ec27f; --cut:#3fa7ff; --ext:#ff6b57;
-          --line:#2b2f37; }
+          --line:#2b2f37;
+          /* Сантиметр (правка владельца 28.11, вечер, п. 1): поля окна отмеряются
+             линейкой по стеклу центрального монитора. DP-2 = 1920 px при 598 мм,
+             значит 1 см = 32,1 px. В окне число считает `deskview.cm_px` из
+             `wallfit probe`, здесь оно зафиксировано как токен макета. */
+          --cm:32px;
+          /* Ось деки (п. 2): X центра DP-2 в координатах предпросмотра; пишет JS
+             из той же раскладки, по умолчанию — замер 28.11.2026. */
+          --axis:724px; }
   * { box-sizing:border-box; }
   body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg);
          color:var(--fg); font:13px/1.5 system-ui,sans-serif; }
@@ -52,14 +60,66 @@
      растягивает страницу». Проверено: этого ряда достаточно, дублировать
      тот же запрет через min-height у #stage/#wrap не требуется. */
   main { flex:1 1 auto; min-height:0; display:grid; grid-template-rows:minmax(0,1fr);
-         grid-template-columns:340px minmax(0,1fr); gap:0; }
-  #stage { min-width:0; display:grid; grid-template-rows:minmax(180px,1fr) auto; }
+         grid-template-columns:340px minmax(0,1fr); gap:var(--cm); padding:0 var(--cm); }
+  /* Дека (правка владельца 28.11, вечер, п. 2): транспорт — под предпросмотром,
+     а не в рельсе. Ширина по содержимому (вариант V1-A): с фиксированной
+     шириной между `WallFit` и счётчиком образовалась пустота, и владелец её
+     забраковал. Центр совмещён с осью центрального монитора: `margin-left`
+     считает `deskview.deck_axis_x`, `translateX(-50%)` доводит до оси. */
+  #stagecol { min-width:0; display:flex; flex-direction:column; gap:10px; }
+  #stage { flex:1 1 auto; min-height:0; min-width:0; display:grid;
+           grid-template-rows:minmax(180px,1fr) auto; }
+  #deck { flex:0 0 auto; align-self:flex-start; width:max-content;
+          margin-left:var(--axis); transform:translateX(-50%);
+          display:flex; align-items:center; gap:6px; padding:8px 10px;
+          background:#11141a; border:1px solid var(--line); border-radius:6px; }
+  #deck .sep { width:1px; height:26px; flex:0 0 1px; background:var(--line); margin:0 4px; }
+  #deck button { min-width:44px; }
+  #deckCount { color:var(--dim); font-size:11px; margin-left:8px; white-space:nowrap; }
+  /* Глифы деки рисуются рамками, а не шрифтом: эмодзи в системном шрифте
+     выглядят по-разному на X11 и в браузере, а символы транспорта обязаны
+     совпадать с тем, что рисует окно. */
+  .gl { display:inline-block; vertical-align:middle; }
+  .gl.pic { width:18px; height:14px; border:2px solid var(--fg); border-radius:2px;
+            position:relative; }
+  .gl.pic::after { content:''; position:absolute; right:2px; top:2px; width:4px;
+                   height:4px; border-radius:50%; background:var(--fg); }
+  .gl.dir { width:16px; height:12px; border:2px solid var(--fg); border-radius:2px;
+            border-bottom-width:5px; }
+  .gl.bar { width:3px; height:16px; background:var(--fg); margin-right:5px; }
+  .gl.tri { width:0; height:0; border-top:8px solid transparent;
+            border-bottom:8px solid transparent; }
+  .gl.tri.l { border-right:11px solid var(--fg); }
+  .gl.tri.r { border-left:11px solid var(--fg); }
+  /* Библиотека как режим (правка владельца 28.11, вечер, п. 3): не список в
+     шапке, а сетка готовых обоев на месте предпросмотра. Четыре ковра — не
+     один: слово владельца «только не 1, а можно по 4 на одном экране». Каждый
+     ковёр показан мини-столом: три зелёные рамки — те же панели, что на холсте,
+     а метка сверху говорит, откуда обои (wallgen / фото / AI / нарезка). */
+  #libGrid { flex:1 1 auto; min-height:0; overflow:auto;
+             display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--cm);
+             align-content:start; }
+  #libGrid[hidden] { display:none; }
+  .libItem { min-width:0; border:1px solid var(--line); border-radius:6px; background:#11141a;
+             padding:8px; cursor:pointer; }
+  .libItem:hover { border-color:#4a5364; }
+  .libItem.on { border-color:var(--ok); }
+  .libBadge { display:block; font-size:11px; color:var(--dim); margin-bottom:6px;
+              white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .libItem.on .libBadge { color:var(--ok); }
+  /* Соотношение сторон ковра — отношение стола (1203×530 мм из `probe`), иначе
+     рамки едут относительно того, что рисует холст. */
+  .libDesk { position:relative; aspect-ratio:1203/530; background:#0d0f12;
+             border-radius:4px; overflow:hidden; }
+  .libMon { position:absolute; border:1px solid var(--ok); background-size:cover; }
   #wrap { overflow:hidden; position:relative; }
   canvas { display:block; width:100%; height:100%; cursor:grab; }
   canvas.drag { cursor:grabbing; }
   /* Рельс скроллится сам, а не растягивает страницу: иначе статус-бар
-     уезжал бы за нижний край окна. */
-  aside { overflow:auto; min-width:0; padding:14px 14px 16px; }
+     уезжал бы за нижний край окна. Поле по горизонтали 16 px с обеих сторон
+     (правка владельца 28.11, вечер, п. 1): блок инструментов центрирован в
+     треке 340 px, 340 − 16 − 16 − 1 рамка = 307 px содержимого. */
+  aside { overflow:auto; min-width:0; padding:14px 16px 16px; }
   /* Воздух (R164): соседние блоки раньше слипались — у каждого h2 срабатывал
      `margin-top:0` как у первого ребёнка секции, и следующий блок начинался
      ровно там, где кончился предыдущий (замер 0 px). 16 px — ровно столько,
@@ -86,9 +146,10 @@
   button:hover { border-color:#4a5364; }
   button.on { border-color:var(--ok); color:var(--ok); }
   button:disabled { color:var(--dim); }
-  /* Главная кнопка страницы: те же окна, что на холсте, только байты пишет
-     браузер, и в терминал за этим идти не надо. */
-  #wfSave { width:100%; padding:10px 12px; font-size:14px; font-weight:600;
+  /* Главная кнопка деки: те же окна, что на холсте, только байты пишет
+     браузер, и в терминал за этим идти не надо. Ширины у неё нет — в деке
+     `width:max-content` растягивала бы её на всю деку. */
+  #wfSave { padding:10px 12px; font-size:14px; font-weight:600;
             background:#18251d; border-color:#2f5c43; color:var(--ok); }
   #wfSave:hover:not(:disabled) { border-color:var(--ok); }
   #wfSave:disabled { background:#1a1d23; border-color:var(--line); color:var(--dim);
@@ -154,6 +215,8 @@
            onchange="setMode(this.value)">генерация (wallgen)</label>
     <label class="pop-i"><input type="radio" name="mode" value="wallai"
            onchange="setMode(this.value)">AI (wallai)</label>
+    <label class="pop-i"><input type="radio" name="mode" value="library"
+           onchange="setMode(this.value)">библиотека</label>
     <div class="pop-h">библиотека</div>
     <div class="pop-line">
       <input type="text" id="libSearch" placeholder="поиск…" style="flex:1;width:auto"
@@ -180,14 +243,11 @@
       <div class="row"><input type="range" id="zoom" min="0.05" max="2" step="0.0005" oninput="onZoom(this.value)"></div>
       <div class="row"><span class="k">мм на пиксель источника</span>
         <input type="number" id="mpp" step="0.0001" oninput="onMpp(this.value)"></div>
-      <div class="row"><canvas id="thumb" width="160" height="90"></canvas>
-        <div id="srcNote" class="note"></div></div>
-      <div class="row">
-        <button id="pickBtn" onclick="pick()">Source</button>
-        <button id="prevBtn" onclick="stepFile(-1)" disabled>Prev</button>
-        <button id="nextBtn" onclick="stepFile(1)" disabled>Next</button>
-      </div>
-      <div class="row"><button id="wfSave" onclick="saveWallpaper()" disabled>WallFit</button></div>
+      <div class="row"><canvas id="thumb" width="160" height="90"></canvas></div>
+      <!-- Правка владельца 28.11, вечер, п. 2: `фото`, `папка`, `‹ ›` и `WallFit`
+           ушли из рельса в деку под предпросмотром; счётчик папки переехал туда же,
+           в `deckCount`. В рельсе остались только поля кадра, поэтому `saveNote`
+           больше не подписан кнопкой. -->
       <div id="saveNote" class="note"></div>
     </section>
 
@@ -237,13 +297,60 @@
         <div class="body"><div id="st"></div></div></details>
     </section>
   </aside>
-  <div id="stage">
-    <div id="wrap"><canvas id="cv"></canvas><div id="drop">отпустите — картинку</div></div>
-    <div id="status"><span id="rc">rc — кадр не загружен</span>
-      <span class="k" id="dsize"></span>
-      <span id="budget">замер CLI: 0.75 с · ~305 МиБ (release, 27.11.2026, холст 4024x1920)</span></div>
+  <div id="stagecol">
+    <div id="stage">
+      <div id="wrap"><canvas id="cv"></canvas><div id="drop">отпустите — картинку</div></div>
+      <div id="status"><span id="rc">rc — кадр не загружен</span>
+        <span class="k" id="dsize"></span>
+        <span id="budget">замер CLI: 0.75 с · ~305 МиБ (release, 27.11.2026, холст 4024x1920)</span></div>
+    </div>
+    <!-- Библиотека (п. 3) занимает место предпросмотра: режим выбирается в
+         списке «WallStudio». Разметка ниже — зафиксированный вид четырёх
+         ковров (рамки посчитаны от стола 1203×530 мм: DP-5 0/66 270×340,
+         DP-2 295/72 598×336, HDMI-0 903/0 300×530); `renderLibGrid()`
+         перестраивает те же карточки по живому списку обоев. -->
+    <div id="libGrid" hidden>
+      <div class="libItem" data-i="0"><span class="libBadge">wallgen · 28.11 14:02</span>
+        <div class="libDesk">
+          <span class="libMon" style="left:0%;top:12.5%;width:22.4%;height:64.1%"></span>
+          <span class="libMon" style="left:24.5%;top:13.6%;width:49.7%;height:63.4%"></span>
+          <span class="libMon" style="left:75.1%;top:0%;width:24.9%;height:100%"></span>
+        </div></div>
+      <div class="libItem" data-i="1"><span class="libBadge">фото · stars.png</span>
+        <div class="libDesk">
+          <span class="libMon" style="left:0%;top:12.5%;width:22.4%;height:64.1%"></span>
+          <span class="libMon" style="left:24.5%;top:13.6%;width:49.7%;height:63.4%"></span>
+          <span class="libMon" style="left:75.1%;top:0%;width:24.9%;height:100%"></span>
+        </div></div>
+      <div class="libItem" data-i="2"><span class="libBadge">AI · gpt-image-1</span>
+        <div class="libDesk">
+          <span class="libMon" style="left:0%;top:12.5%;width:22.4%;height:64.1%"></span>
+          <span class="libMon" style="left:24.5%;top:13.6%;width:49.7%;height:63.4%"></span>
+          <span class="libMon" style="left:75.1%;top:0%;width:24.9%;height:100%"></span>
+        </div></div>
+      <div class="libItem" data-i="3"><span class="libBadge">нарезка · stars.png</span>
+        <div class="libDesk">
+          <span class="libMon" style="left:0%;top:12.5%;width:22.4%;height:64.1%"></span>
+          <span class="libMon" style="left:24.5%;top:13.6%;width:49.7%;height:63.4%"></span>
+          <span class="libMon" style="left:75.1%;top:0%;width:24.9%;height:100%"></span>
+        </div></div>
+    </div>
+    <!-- Дека (п. 2): транспорт лежит под предпросмотром и центрирован по оси
+         центрального монитора. Подписей нет ровно по той причине, по которой их
+         просили убрать, — у каждой кнопки title на русском. -->
+    <div id="deck">
+      <button id="wfPhoto" onclick="pickOne()" title="фото"><span class="gl pic"></span></button>
+      <button id="wfFolder" onclick="pick()" title="папка"><span class="gl dir"></span></button>
+      <span class="sep"></span>
+      <button id="wfPrev" onclick="stepFile(-1)" disabled title="назад"><span class="gl bar"></span><span class="gl tri l"></span></button>
+      <button id="wfNext" onclick="stepFile(1)" disabled title="вперёд"><span class="gl tri r"></span><span class="gl bar"></span></button>
+      <span class="sep"></span>
+      <button id="wfSave" onclick="deckAction()" disabled>WallFit</button>
+      <span id="deckCount">картинок не выбрано</span>
+    </div>
   </div>
 </main>
+<input type="file" id="fileOne" accept="image/*" style="display:none" onchange="onPickOne(this)">
 <input type="file" id="file" webkitdirectory multiple accept="image/*" style="display:none"
        onchange="onPick(this)">
 
@@ -320,6 +427,26 @@ const S = {
 const desk = () => S.layout.desk;
 const panels = () => desk().panels;
 const worstPxPerMm = L => Math.max(...L.monitors.flatMap(m => m.px_per_mm.filter(Number.isFinite)));
+/* Центральный монитор — ближайший к середине стола (в окне тот же выбор делает
+   `deskview.central_panel`): по его стеклу меряется и сантиметр полей, и ось
+   деки. Аппаратные 96 dpi здесь запрещены: на DP-2 они дают 3,78 px/мм против
+   измеренных по EDID 3,21. */
+function centralPanel() {
+  const d = desk(), mid = d.left_mm + d.width_mm / 2;
+  return panels().reduce((a, p) =>
+    Math.abs(p.mm_rect[0] + p.mm_rect[2] / 2 - mid) <
+    Math.abs(a.mm_rect[0] + a.mm_rect[2] / 2 - mid) ? p : a);
+}
+/* Поля окна и ось деки пересчитываются из раскладки: токен `--cm` в :root —
+   только значение до первого `draw()`, чтобы макет выглядел правильно и без
+   JS. Перетащенный `probe --json` меняет и то, и другое. */
+function syncAxis() {
+  const p = centralPanel(), mm = p.mm_rect, st = document.getElementById("stagecol").style;
+  st.setProperty("--axis", `${X(mm[0] + mm[2] / 2)}px`);
+  const mon = (S.layout.monitors || []).find(m => m.name === p.name);
+  const pxmm = mon && mon.px_per_mm && Number.isFinite(mon.px_per_mm[0]) ? mon.px_per_mm[0] : 3.2107;
+  st.setProperty("--cm", `${Math.round(pxmm * 10)}px`);
+}
 
 function srcRect(v, p, d = desk()) {
   const inv = 1 / v.mmPerPx;
@@ -683,6 +810,7 @@ function draw() {
   const k = Math.min((W - 34) / d.width_mm, (H - 34) / d.height_mm);
   world = { k, ox: (W - d.width_mm * k) / 2 - d.left_mm * k,
             oy: (H - d.height_mm * k) / 2 - d.top_mm * k };
+  syncAxis();
   if (!S.img) { g.fillStyle = "#7d8697"; g.font = "15px system-ui";
     g.fillText("перетащите изображение на эту страницу", 24, 40);
     /* Пустое состояние обязан проходить весь рендер-путь, а не только рисунок:
@@ -984,10 +1112,11 @@ function srcLabel() {
   return `${S.fi + 1}/${n} · ${rel.includes("/") ? rel.split("/")[0] : "перетаскиванием"}`;
 }
 function syncFiles() {
-  document.getElementById("srcNote").textContent = srcLabel();
+  document.getElementById("deckCount").textContent = srcLabel();
   const can = S.files.length > 1;
-  document.getElementById("prevBtn").disabled = !can;
-  document.getElementById("nextBtn").disabled = !can;
+  document.getElementById("wfPrev").disabled = !can;
+  document.getElementById("wfNext").disabled = !can;
+  renderLibGrid();
 }
 
 /* Три флага полосы в напечатанной команде: ширина всегда физическая (40 мм),
@@ -1305,6 +1434,10 @@ async function saveWallpaper() {
 
 /* ------------------------------------------------------------- события */
 function pick() { document.getElementById("file").click(); }
+/* «фото» берёт один файл, «папка» — весь каталог: у одиночного кадра список
+   из одного элемента, поэтому счётчик покажет «1/1», а `‹ ›` останутся серыми. */
+function pickOne() { document.getElementById("fileOne").click(); }
+function onPickOne(input) { const list = pickImages(input.files); input.value = ""; setFiles(list); }
 /* Папка отдаётся браузером в порядке обхода и вместе с мусором, поэтому
    список фильтруется и сортируется один раз при выборе, а Prev/Next просто
    шагают по нему по кругу. Object URL предыдущего кадра освобождается сразу:
@@ -1336,7 +1469,92 @@ function togStudio(force) {
   btn.setAttribute("aria-expanded", open ? "true" : "false");
   if (open) renderLib();
 }
-function setMode(name) { S.mode = name; draw(); }
+function setMode(name) { S.mode = name; applyMode(); draw(); }
+/* Предпросмотр и библиотека делят одно место: в режиме `library` холст
+   прячется, сетка ковров показывается, дека остаётся — `WallFit` в этом
+   режиме ставит выбранный ковёр, а не режет кадр. */
+function applyMode() {
+  const lib = S.mode === "library";
+  document.getElementById("stage").style.display = lib ? "none" : "";
+  document.getElementById("libGrid").hidden = !lib;
+  /* Акцент деки в режиме библиотеки ставит выбранный ковёр, а не режет кадр,
+     поэтому и доступен он по другому условию: rc 8 к выбору ковра отношения не
+     имеет, а `draw()` с спрятанным холстом возвращается раньше `renderStatus`. */
+  const btn = document.getElementById("wfSave");
+  btn.textContent = lib ? "Поставить" : "WallFit";
+  if (lib) { btn.disabled = !S.files.length; btn.title = "поставить выбранный ковёр на фон"; }
+  if (lib) renderLibGrid(); else draw();
+}
+function deckAction() { if (S.mode === "library") applyLib(); else saveWallpaper(); }
+function libBadge(f, i) {
+  const rel = relOf(f) || "";
+  const kind = /^sliced\//.test(rel) ? "нарезка" : /ai/i.test(rel) ? "AI" : "фото";
+  return `${kind} · ${(rel.split("/").pop() || "кадр")}` + (i === S.fi ? " · выбран" : "");
+}
+/* Позиции рамок считаются от стола, а не переписываются руками: тот же стол,
+   что читает `deskview.panel_boxes`, иначе ковёр разойдётся с холстом. */
+function paintLibGrid() {
+  const d = desk(), list = libShown().slice(0, 4);
+  const box = document.getElementById("libGrid");
+  box.textContent = "";
+  for (const o of list) {
+    const it = document.createElement("div");
+    it.className = "libItem" + (o.i === S.fi ? " on" : "");
+    it.dataset.i = o.i;
+    const bd = document.createElement("span");
+    bd.className = "libBadge";
+    bd.textContent = libBadge(o.f, o.i);
+    const dk = document.createElement("div");
+    dk.className = "libDesk";
+    for (const p of panels()) {
+      const [x, y, w, h] = p.mm_rect, m = document.createElement("span");
+      m.className = "libMon";
+      m.style.left = `${(x - d.left_mm) / d.width_mm * 100}%`;
+      m.style.top = `${(y - d.top_mm) / d.height_mm * 100}%`;
+      m.style.width = `${w / d.width_mm * 100}%`;
+      m.style.height = `${h / d.height_mm * 100}%`;
+      dk.append(m);
+    }
+    it.append(bd, dk);
+    it.onclick = () => pickLib(o.i);
+    box.append(it);
+    paintCarpet(it, o.f);
+  }
+  if (!list.length) {
+    const n = document.createElement("div");
+    n.className = "note";
+    n.textContent = "библиотека пуста: выберите папку кнопкой «папка»";
+    box.append(n);
+  }
+}
+function renderLibGrid() { if (S.mode === "library") paintLibGrid(); }
+/* Ковёр — это тот же кадр, что рисует холст, только уменьшенный: окно
+   источника для каждой панели берётся `srcRect` при дефолтном взгляде окна
+   (`edgesView`, п. 8), поэтому ковёр и предпросмотр не разъезжаются. Картинки
+   грузятся асинхронно: переключение режима не должно ждать четыре декода. */
+function loadImg(f) {
+  return new Promise(res => {
+    if (!f || typeof f.arrayBuffer !== "function") return res(null);
+    const url = URL.createObjectURL(f), el = new Image();
+    el.onload = () => res({ el, w: el.naturalWidth, h: el.naturalHeight, url });
+    el.onerror = () => { URL.revokeObjectURL(url); res(null); };
+    el.src = url;
+  });
+}
+async function paintCarpet(item, f) {
+  const im = await loadImg(f);
+  if (!im || !document.body.contains(item)) return void URL.revokeObjectURL(im.url);
+  const v = edgesView(im);
+  const mons = [...item.querySelectorAll(".libMon")];
+  for (let i = 0; i < mons.length && i < panels().length; i++) {
+    const p = panels()[i], mm = p.mm_rect, r = srcRect(v, p), c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(mm[2] * 2)); c.height = Math.max(1, Math.round(mm[3] * 2));
+    c.getContext("2d").drawImage(im.el, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
+    mons[i].style.backgroundImage = `url(${c.toDataURL("image/jpeg", 0.7)})`;
+    mons[i].style.backgroundSize = "100% 100%";
+  }
+  URL.revokeObjectURL(im.url);
+}
 function libShown() {
   const q = (document.getElementById("libSearch").value || "").trim().toLowerCase();
   return S.files.map((f, i) => ({ f, i })).filter(o =>
@@ -1573,16 +1791,19 @@ function runSelftest() {
     [...document.querySelectorAll("#railL h2")].map(h => h.textContent.trim()),
     ["кадр", "стол", "слои", "полоса", "экспорт", "geometry selftest"]);
   const railSecs = [...document.querySelectorAll("#railL section")];
-  t("п. 5–6: листание папки, масштаб и WallFit — в одном первом блоке",
-    [railSecs[0].contains(document.getElementById("pickBtn")),
-     railSecs[0].contains(document.getElementById("nextBtn")),
-     railSecs[0].contains(document.getElementById("zoom")),
+  /* Правка владельца 28.11, вечер, п. 2: в первом блоке остались поля кадра, а
+     транспорт — `фото`, `папка`, `‹ ›` и акцентная кнопка — лежит в деке под
+     предпросмотром, то есть вне `#railL`. */
+  t("п. 2: поля кадра в рельсе, транспорт в деке и не в рельсе",
+    [railSecs[0].contains(document.getElementById("zoom")),
      railSecs[0].contains(document.getElementById("mpp")),
      railSecs[0].contains(document.getElementById("thumb")),
-     railSecs[0].contains(document.getElementById("wfSave")),
+     ["wfPhoto", "wfFolder", "wfPrev", "wfNext", "wfSave"].every(id =>
+       document.getElementById("deck").contains(document.getElementById(id)) &&
+       !railSecs[0].contains(document.getElementById(id))),
      railSecs.length],
     // седьмой блок — таблица «что видно» без заголовка
-    [true, true, true, true, true, true, 7]);
+    [true, true, true, true, 7]);
   /* Панель «вывод» снесена (слово пользователя от 15.11): текстовых полей путей
      в рельсе не остаётся ни одного, а состояние больше ничего о путях не знает.
      Меряется и живым DOM, и сигнаатурой JS: мёртвый `setPath`, вызывающий
@@ -1640,29 +1861,28 @@ function runSelftest() {
       const secGap = Math.min(...secs.slice(1).map(s => Math.round(r(s).top - r(secs[secs.indexOf(s) - 1]).bottom)));
       const rowH = Math.max(...[...document.querySelectorAll("#read tr")].map(tr => Math.round(r(tr.cells[0]).height)));
       const btn = id => document.getElementById(id);
-      const btnGap = btn("pickBtn") && btn("prevBtn")
-        ? Math.round(r(btn("prevBtn")).left - r(btn("pickBtn")).right) : "нет кнопки Prev";
+      const btnGap = Math.round(r(btn("wfFolder")).left - r(btn("wfPhoto")).right);
       const h2 = r(document.querySelector("#railL h2"));
       const headGap = Math.round(r(document.querySelector("#railL h2 + *")).top - h2.bottom);
       const statPad = Math.round(parseFloat(getComputedStyle(document.getElementById("status")).paddingTop));
       S.img = imgA;
       return [secGap, rowH, btnGap, headGap, statPad];
-    })(), [16, 31, 8, 9, 9]);
+    })(), [16, 31, 6, 9, 9]);
   /* Воздух добавляет высоты, а рельс остаётся единственной панелью
-     инструментов: после п. 5–6 главная кнопка живёт в ПЕРВОМ блоке, поэтому
-     она обязана быть видна без прокрутки, а доезжать прокруткой надо до
-     последнего блока. С `overflow:hidden` самопроверка оказалась бы навсегда
-     вне экрана. */
-  t("рельс: WallFit виден без прокрутки, последний блок достижим прокруткой",
+     инструментов: доезжать прокруткой надо до последнего блока. С
+     `overflow:hidden` самопроверка оказалась бы навсегда вне экрана.
+     Правка владельца 28.11, вечер, п. 2: акцентная кнопка ушла из рельса в
+     деку, поэтому проверяется дека — она обязана помещаться под предпросмотром
+     целиком, без прокрутки страницы. */
+  t("рельс: последний блок достижим прокруткой, дека влезает целиком",
     (() => { const a = document.getElementById("railL"), before = a.scrollTop;
-      a.scrollTop = 0;
-      const ar = a.getBoundingClientRect(), wf = document.getElementById("wfSave").getBoundingClientRect();
-      const wfVisible = wf.top >= ar.top - 1 && wf.bottom <= ar.bottom + 1;
       a.scrollTop = a.scrollHeight;
       const last = [...document.querySelectorAll("#railL section")].pop().getBoundingClientRect();
-      const lastVisible = last.bottom <= ar.bottom + 1;
+      const lastVisible = last.bottom <= a.getBoundingClientRect().bottom + 1;
       a.scrollTop = before;
-      return [getComputedStyle(a).overflowY, wfVisible, lastVisible]; })(),
+      const dk = document.getElementById("deck").getBoundingClientRect();
+      return [getComputedStyle(a).overflowY, lastVisible,
+              dk.top >= 0 && dk.bottom <= innerHeight + 1 && dk.right <= innerWidth + 1]; })(),
     ["auto", true, true]);
 
   /* ----------------------------------------------- шапка и таблица «что видно»
@@ -1753,22 +1973,34 @@ function runSelftest() {
       return /перетащите изображение на эту страницу/.test(seen.join("\n")); })(), true);
   /* Скрытый input файла живёт ВНЕ шапки (под `</main>`): в шапке от выбора
      кадра ничего не осталось, а сам узел обязан пережить переезд, иначе
-     `pick()` и загрузка перетаскиванием отсекутся. */
-  t("скрытый input файла вне шапки, кнопки в рельсе на месте",
-    [!!document.getElementById("file"), !!document.getElementById("pickBtn"),
-     !!document.getElementById("file").closest("header")], [true, true, false]);
+     `pick()` и загрузка перетаскиванием отсекутся. Правка владельца 28.11,
+     вечер, п. 2: у деки два input — папка и одиночное фото, и кнопки транспорта
+     живут в деке, а не в рельсе. */
+  t("скрытые input файла вне шапки, транспорт деки на месте",
+    [!!document.getElementById("file"), !!document.getElementById("fileOne"),
+     !!document.getElementById("wfPhoto"), !!document.getElementById("wfFolder"),
+     !!document.getElementById("file").closest("header"),
+     !!document.getElementById("fileOne").closest("header")],
+    [true, true, true, true, false, false]);
   const wrap0 = document.getElementById("wrap").getBoundingClientRect();
   const rail0 = document.getElementById("railL").getBoundingClientRect();
   /* Узкое окно (<1080 px) переходит на складку: рельс уходит НАД холстом, и
      проверять там соседство колонок бессмысленно — тот же приём, что и с
      «окно ≥600 px» ниже. */
   if (innerWidth >= 1080) {
-    t("панели инструментов: рельс слева, холст — самое широкое поле до правого края",
-      [rail0.left <= 1, rail0.right <= wrap0.left + 1, wrap0.width > rail0.width,
-       wrap0.right >= document.documentElement.clientWidth - 1], [true, true, true, true]);
-    t("панели инструментов: правее левого края холста нет ни одного управляющего узла",
+    /* Правка владельца 28.11, вечер, п. 1: рельс и предпросмотр отступают от
+       краёв окна и друг от друга на физический сантиметр стекла, поэтому
+       «левый край рельса = 0» больше неверно — меряется числом, а не словами. */
+    const cm = parseFloat(getComputedStyle(document.querySelector("main")).paddingLeft);
+    const deck0 = document.getElementById("deck").getBoundingClientRect();
+    t("панели инструментов: рельс, зазор и холст — по сантиметру; холст до правого края зазора",
+      [Math.round(rail0.left), Math.round(wrap0.left - rail0.right),
+       Math.round(document.documentElement.clientWidth - wrap0.right), Math.round(cm),
+       wrap0.width > rail0.width, Math.round(deck0.top - wrap0.bottom) >= 0],
+      [32, 32, 32, 32, true, true]);
+    t("панели инструментов: управляющие узлы — только рельс и дека (п. 2)",
       [...document.querySelectorAll("main button, main input, main textarea, main table, main h2, main summary")]
-        .filter(e => e.getBoundingClientRect().left > wrap0.left + 1).length, 0);
+        .filter(e => !e.closest("#railL") && !e.closest("#deck")).length, 0);
   }
   if (innerWidth < 1080) {
     /* Складка (<1080 px): рельс и холст — две тянущиеся полосы, и холст обязан
@@ -1776,9 +2008,10 @@ function runSelftest() {
        сжимался до 150 px на окне 980x900 (15.11). */
     const w1 = document.getElementById("wrap").getBoundingClientRect();
     const l1 = document.getElementById("railL").getBoundingClientRect();
+    const pad1 = 2 * parseFloat(getComputedStyle(document.querySelector("main")).paddingLeft);
     t("складка <1080 px: рельс над холстом, холст — самая высокая полоса",
       [l1.bottom <= w1.top + 1, w1.height >= l1.height,
-       w1.width >= document.documentElement.clientWidth - 1], [true, true, true]);
+       w1.width >= document.documentElement.clientWidth - pad1 - 1], [true, true, true]);
   }
   /* Статус-бар — единственное место, где редактор называет код возврата, и
      называет его так же, как CLI: не «плохо», а rc 8 и без файла на диске. */
@@ -1810,12 +2043,15 @@ function runSelftest() {
      выделяется мышью, а сам прогон идёт при загрузке страницы. Меряется живым
      DOM и точным списком кнопок — он ловит и возвращение ярлыка, и лишнюю
      кнопку, и то, что выбор файла снова уехал в шапку. */
-  /* Порядок совпадает с разметкой после п. 5–6: сначала прескалы и ползунок,
-     потом превью с листанием папки, потом нарезка. Слои и полоса — ниже. */
-  t("кнопки рельса: три прескала, три источника кадра, WallFit, два слоя, полоса с auto",
+  /* Порядок совпадает с разметкой после п. 5–6 и переезда транспорта в деку
+     (вечер 28.11, п. 2): в рельсе остались прескалы, ползунок, превью, слои и
+     полоса; `фото`, `папка`, `‹ ›` и акцентная кнопка — в деке под предпросмотром. */
+  t("кнопки рельса: три прескала, два слоя, полоса с auto",
     [...document.querySelectorAll("aside button")].map(b => b.textContent.trim()),
-    ["cover", "contain", "1:1", "Source", "Prev", "Next", "WallFit",
-     "обрезать", "подписи", "полоса", "auto"]);
+    ["cover", "contain", "1:1", "обрезать", "подписи", "полоса", "auto"]);
+  t("п. 2: дека несёт транспорт в порядке разметки",
+    [...document.querySelectorAll("#deck button")].map(b => b.id),
+    ["wfPhoto", "wfFolder", "wfPrev", "wfNext", "wfSave"]);
   /* Правка владельца 28.11, п. 7: config.json больше не узел интерфейса.
      Проверяется и отсутствием поля, и тем, что текст никуда не делся:
      `jsonText()` обязан отдавать тот же JSON, что считает `renderExport`. */
@@ -1847,10 +2083,38 @@ function runSelftest() {
      [...document.querySelectorAll("#railL button")].map(b => b.textContent.trim())
        .filter(x => /поставить|удалить/i.test(x)).length],
     [["режим", "библиотека"], false, 0]);
-  t("п. 1: список закрыт, три режима, выбор — wallfit",
+  t("п. 1+3: список закрыт, четыре режима с библиотекой, выбор — wallfit",
     [document.getElementById("studioPop").hidden,
      [...document.querySelectorAll("#studioPop input[name=mode]")].map(r => r.value),
-     S.mode], [true, ["wallfit", "wallgen", "wallai"], "wallfit"]);
+     S.mode], [true, ["wallfit", "wallgen", "wallai", "library"], "wallfit"]);
+  /* П. 3: библиотека — режим, а не список в шапке. Разметка `#libGrid` —
+     зафиксированный вид четырёх ковров (по три рамки стола и метке
+     происхождения), а `setMode("library")` обязан спрятать предпросмотр и
+     показать сетку: на пустом списке сетка перестраивается в словами-заглушку,
+     поэтому живой счёт берётся до переключения режима. */
+  t("п. 3: сетка — четыре ковра по три зелёные рамки и метке",
+    (() => { const items = [...document.querySelectorAll("#libGrid .libItem")],
+      mon = [...document.querySelectorAll("#libGrid .libMon")];
+      return [items.length, items.every(it => it.querySelectorAll(".libMon").length === 3),
+              items.every(it => !!it.querySelector(".libBadge")), mon.length,
+              // цвета рамок печатаются в отчёте: на `!=` видно, каким именно
+              // тоном рисует браузер, а не только «не то»
+              [...new Set(mon.map(m => getComputedStyle(m).borderTopColor))].sort(),
+              [...new Set(mon.map(m => getComputedStyle(m).borderTopWidth))].sort()]; })(),
+    [4, true, true, 12, ["rgb(78, 194, 127)"], ["1px"]]);
+  /* Живой счёт сетки берётся на пустом списке: `paintLibGrid()` обязан
+     сообщить словами, что обоев нет, а не оставить четыре карточки разметки. */
+  t("п. 3: режим библиотеки прячет предпросмотр, пустой список — словами",
+    (() => { const mode0 = S.mode, files0 = S.files, fi0 = S.fi;
+      S.files = []; S.fi = 0; setMode("library");
+      const r = [document.getElementById("stage").style.display === "none",
+                 !document.getElementById("libGrid").hidden,
+                 document.querySelectorAll("#libGrid .libItem").length,
+                 /библиотека пуста/.test(document.getElementById("libGrid").textContent),
+                 document.getElementById("deckCount").textContent];
+      setMode(mode0); S.files = files0; S.fi = fi0; syncFiles();
+      return [r, document.getElementById("libGrid").hidden]; })(),
+    [[true, true, 0, true, "картинок не выбрано"], true]);
   t("п. 1: клик по кнопке открывает и закрывает список",
     (() => { togStudio(); const open = !document.getElementById("studioPop").hidden,
       expanded = document.getElementById("studioBtn").getAttribute("aria-expanded");
@@ -2008,7 +2272,7 @@ function runSelftest() {
      выглядит рабочей кнопкой, которая ничего не меняет. */
   t("Prev и Next выключены, пока в списке меньше двух кадров",
     typeof syncFiles === "function" ? (() => { const files0 = S.files, fi0 = S.fi; const b = () =>
-        [document.getElementById("prevBtn").disabled, document.getElementById("nextBtn").disabled];
+        [document.getElementById("wfPrev").disabled, document.getElementById("wfNext").disabled];
       S.files = []; syncFiles(); const zero = b();
       S.files = [{ name: "a" }]; S.fi = 0; syncFiles(); const one = b();
       S.files = [{ name: "a" }, { name: "b" }, { name: "c" }]; syncFiles(); const three = b();
@@ -2876,8 +3140,11 @@ function runSelftest() {
       return b; })(),
     { mm: 40, edge_mm: 2, fill: "#0a141e", edge: "#c80a0a", panel: "DP-2" });
   const wfBtn = document.getElementById("wfSave");
-  t("WallFit: кнопка названа WallFit и стоит в левом рельсе",
-    [wfBtn && wfBtn.textContent.trim(), !!wfBtn && !!wfBtn.closest("#railL")], ["WallFit", true]);
+  /* Правка владельца 28.11, вечер, п. 2: акцентная кнопка переехала из рельса
+     в деку под предпросмотром — имя то же, место другое. */
+  t("WallFit: кнопка названа WallFit и стоит в деке, не в рельсе",
+    [wfBtn && wfBtn.textContent.trim(), !!wfBtn && !!wfBtn.closest("#deck"),
+     !!wfBtn && !!wfBtn.closest("#railL")], ["WallFit", true, false]);
   renderRead(summary(at(coverMpp(f)), f));
   t("WallFit: при rc 0 кнопка активна", wfBtn.disabled, false);
   renderRead(summary({ mmPerPx: coverMpp(f), xPx: -600, yPx: 0 }, f));
