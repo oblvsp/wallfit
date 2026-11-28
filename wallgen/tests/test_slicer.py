@@ -94,8 +94,17 @@ class EnvCase(unittest.TestCase):
 
 class Fields(EnvCase):
     def test_field_keys_are_real_engine_flags(self):
-        """Ни одного выдуманного флага: что есть в секции, то движок понимает."""
-        self.assertEqual(set(slicer.keys()) - {"monitors"}, set(wallfit._FLAG))
+        """Ни одного выдуманного флага: что есть в секции, то движок понимает.
+
+        Равенства с `_FLAG` больше нет: п. 5 снял с экрана лист предпросмотра, а
+        п. 6 увёл раскладку в меню, поэтому секция — подмножество флагов движка.
+        """
+        self.assertTrue(set(slicer.keys()) <= set(wallfit._FLAG),
+                        f"секция просит флагов, которых у движка нет: "
+                        f"{set(slicer.keys()) - set(wallfit._FLAG)}")
+        self.assertTrue(slicer.LAYOUT_KEY in wallfit._FLAG or
+                        slicer.LAYOUT_KEY == "monitors",
+                        "раскладка из меню не имеет права уехать под другим именем")
 
     def test_every_field_is_named_in_russian(self):
         for field in slicer.FIELDS:
@@ -105,9 +114,13 @@ class Fields(EnvCase):
 
 class Options(EnvCase):
     def test_blank_fields_never_reach_the_engine(self):
-        """Пустое поле — не «--band-mm », а «пользователь молчит, действуй по умолчанию»."""
-        opts = slicer.options({"band_mm": "   ", "gravity": " golden "})
-        self.assertEqual(opts, {"gravity": "golden"})
+        """Пустое поле без `default` движку не отправляется вовсе."""
+        opts = slicer.options({"bezels": "  ", "gravity": " golden "})
+        self.assertEqual(opts, {"gravity": "golden", "band_mm": "0"})
+
+    def test_blank_band_means_no_band_not_the_engines_forty(self):
+        """П. 4: молчание про полосу = `--band-mm 0`; движковские 40 мм сами не включаются."""
+        self.assertEqual(slicer.options({})["band_mm"], "0")
 
     def test_option_order_follows_the_dialog(self):
         opts = slicer.options({"band_mm": "30", "gravity": "golden", "focus": "0.5,0.4"})
@@ -118,8 +131,7 @@ class Argv(EnvCase):
     def test_cut_passes_monitors_input_out_and_only_filled_flags(self):
         with self.env(self.echo), self.subTest():
             res = service.cut_photo(
-                self.cfg, self.photo,
-                {"gravity": "golden", "band_mm": "30", "preview": str(self.tmp / "sheet.png")},
+                self.cfg, self.photo, {"gravity": "golden", "band_mm": "30"},
             )
         out = Path(res["path"])
         self.assertEqual(
@@ -129,8 +141,7 @@ class Argv(EnvCase):
              "--input", str(self.photo),
              "--out", str(out),
              "--gravity", "golden",
-             "--band-mm", "30",
-             "--preview", str(self.tmp / "sheet.png")],
+             "--band-mm", "30"],
         )
 
     def test_explicit_layout_file_overrides_the_default(self):

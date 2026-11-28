@@ -1,20 +1,24 @@
-"""Режимы окна: три страницы и список «WallStudio» в шапке.
+"""Режимы окна: три страницы рельса и список «WallStudio» в шапке.
 
 Решение владельца от 28.11.2026 (правки, п. 1–2): шесть секций в одном рельсе
 превратились в восемь экранов, до библиотеки нельзя было доползти, а кадр резался
 вслепую. Теперь рельс = страница одного из трёх режимов, а режим и библиотека
-обоев лежат в списке кнопки «WallStudio» в левом углу шапки.
+обоев лежат в списке кнопки «WallStudio» в левом углу шапки. Вечером того же дня
+(п. 3) в список добавился четвёртый пункт — «библиотека»: он не страница, а режим,
+занимающий место предпросмотра, поэтому страниц стека по-прежнему три.
 """
 
 import os
 import sys
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.test_window_sizing import _walk  # noqa: E402
 
 MODES = ("wallfit", "wallgen", "wallai")
+SHELL = Path(__file__).resolve().parents[2] / "tools" / "wallfit-desk.html"
 
 
 class ModesTest(unittest.TestCase):
@@ -89,7 +93,7 @@ class ModesTest(unittest.TestCase):
 
     def test_the_mode_button_is_wallstudio_on_the_left(self):
         win = self.make_window()
-        bar = win.get_titlebar()
+        bar = win.header
         btn = win.mode_btn
         self.assertIsInstance(btn, self.Gtk.MenuButton)
         self.assertEqual(btn.get_label(), "WallStudio")
@@ -97,13 +101,20 @@ class ModesTest(unittest.TestCase):
         self.assertEqual(bar.child_get_property(btn, "pack-type"),
                          int(self.Gtk.PackType.START))
 
-    def test_the_mode_list_names_the_three_modes(self):
-        """Список = `#studioPop`: три `input[name=mode]`, а не меню из «w»."""
+    def test_the_mode_list_names_the_modes_and_the_library(self):
+        """Список = `#studioPop`: четыре `input[name=mode]`, а не меню из «w».
+
+        Четвёртый — «библиотека» (правка 28.11, вечер, п. 3): он не страница рельса,
+        а режим, занимающий место предпросмотра, поэтому страниц стека остаётся три.
+        """
         win = self.make_window()
         self.assertIsNone(win.mode_btn.get_popup(), "от «w» осталась выпадающая менюшка")
         labels = [w.get_label() for w in _walk(win.mode_btn.get_popover(), self.Gtk)
                   if isinstance(w, self.Gtk.RadioButton)]
-        self.assertEqual(len(labels), len(MODES))
+        self.assertEqual(len(labels), len(MODES) + 1)
+        self.assertEqual(
+            len(SHELL.read_text(encoding="utf-8").split('name="mode"')) - 1, len(labels),
+            "число режимов в окне разошлось с макетом")
         for name in MODES:
             self.assertIn(True, [name in text for text in labels],
                           f"режима {name} нет в списке: {labels}")

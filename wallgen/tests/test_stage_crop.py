@@ -203,15 +203,25 @@ class StageCropTest(unittest.TestCase):
 
     # --------------------------------------------------------- метка магнита
 
-    def paint(self, win):
-        """Стадия на бумажный surface — те же координаты, что видит экран."""
+    def paint(self, win, marks: bool = True):
+        """Стадия на бумажный surface — те же координаты, что видит экран.
+
+        `marks=False` — тот же кадр без меток: сравнивать их нужно между собой, иначе
+        «розовый» ищется в произвольном пикселе обоев, а не в том, что изменила линия.
+        """
         from types import SimpleNamespace
 
         import cairo
         alloc = win.stage.get_allocation()
         surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, alloc.width, alloc.height)
-        win._on_stage_draw(SimpleNamespace(get_allocation=lambda: alloc),
-                           cairo.Context(surface))
+        held = win.snap_marks
+        if not marks:
+            win.snap_marks = []
+        try:
+            win._on_stage_draw(SimpleNamespace(get_allocation=lambda: alloc),
+                               cairo.Context(surface))
+        finally:
+            win.snap_marks = held
         surface.flush()
         return surface, alloc
 
@@ -222,20 +232,21 @@ class StageCropTest(unittest.TestCase):
 
     @staticmethod
     def is_mark(rgb):
-        """`#ff4fd8` независимо от покрытия: при дробном крае линии cairo даёт 60–85 %.
+        """Розовый при любом покрытии: у `#ff4fd8` и r, и b заметно больше g.
 
-        Оттенки различаются по соотношению каналов, а не по абсолютным числам: под
-        меткой лежат и зелёная рамка панели, и безель, и фон стадии.
+        Прежний признак `g / r <= 0,5` ловил линию только над тёмным кадром: при 60 %
+        покрытия линией пикселя светлых обоев выходит (164, 96, 156) — g/r 0,59.
+        Зелёную рамку панели (`#4ec27f`, r < g) и серый текст он не путает с меткой.
         """
         r, g, b = rgb
-        return r > 120 and 0.7 <= b / r <= 1.0 and g / r <= 0.5
+        return r - g > 40 and b - g > 30
 
     def mark_column(self, surface, vx, y):
         """Пять пикселей вокруг расчётного края: {x: rgb} — метка тоньше пикселя."""
         return {x: self.pixel(surface, x, int(y)) for x in range(int(vx) - 2, int(vx) + 3)}
 
     def test_a_snapped_edge_is_marked_on_the_stage(self):
-        """Метка прилипания из макета (752): линия `#ff4fd8` ровно по краю панели."""
+        """Метка прилипания из макета (880): линия `#ff4fd8` ровно по краю панели."""
         win = self.make_window()
         pixbuf = self.show_frame(win)
         mpp = deskview.fit_cover(self.desk, PHOTO_W, PHOTO_H).mm_per_px
@@ -249,6 +260,7 @@ class StageCropTest(unittest.TestCase):
         self.release(win, 80.0, 80.0)
 
         surface, alloc = self.paint(win)
+        bare, _ = self.paint(win, marks=False)
         view = deskview.fit_mm(self.desk, alloc.width, alloc.height)
         self.assertEqual([(m.axis, m.mm) for m in win.snap_marks],
                          [("x", 913.0), ("y", 0.0)])
@@ -257,9 +269,11 @@ class StageCropTest(unittest.TestCase):
         for part in (0.1, 0.35, 0.6, 0.85):
             y = view.y(self.desk.top_mm + part * self.desk.height_mm)
             col = self.mark_column(surface, vx, y)
-            hits = [x for x, rgb in col.items() if self.is_mark(rgb)]
+            hits = [x for x, rgb in col.items()
+                    if self.is_mark(rgb) and not self.is_mark(self.pixel(bare, x, y))]
             with self.subTest(доля=y / alloc.height):
-                self.assertTrue(hits, f"на высоте {part:.0%} линии прилипания нет: {col}")
+                self.assertTrue(hits, f"на высоте {part:.0%} линии прилипания нет: "
+                               f"{col} против {self.mark_column(bare, vx, y)}")
                 self.assertLessEqual(min(abs(x - vx) for x in hits), 1.5,
                                      f"линия в {min(hits) - vx:+.1f} px от края DP-2")
 

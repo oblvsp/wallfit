@@ -127,7 +127,7 @@ class WallStudioList(Base):
         self.assertEqual(btn.get_label(), "WallStudio")
         self.assertIn("suggested-action", btn.get_style_context().list_classes(),
                       "кнопка не в accent-стиле «нарезать»/«поставить»")
-        bar = win.get_titlebar()
+        bar = win.header
         # child_get_property отдаёт int, а не член enum
         self.assertEqual(bar.child_get_property(btn, "pack-type"),
                          int(self.Gtk.PackType.START))
@@ -198,12 +198,22 @@ class HiddenScrollbars(Base):
 
 
 class FrameBlock(Base):
-    """П. 5–7: листание с превью и нарезка — под полями кадра; поля config.json нет."""
+    """П. 5–7: превью под полями кадра; поля config.json нет.
 
-    def test_the_cut_button_is_wallfit_and_sits_in_the_frame_block(self):
+    Вечер 28.11 (п. 2) увёл из блока «кадр» листание и нарезку — они стали декой под
+    предпросмотром, поэтому здесь проверяется именно отсутствие их в рельсе.
+    """
+
+    def test_the_cut_button_is_wallfit_and_lives_on_the_deck(self):
+        """Вечер 28.11 (п. 2): акцентная нарезка уехала с рельса на деку под предпросмотр.
+
+        Название кнопки и её стиль — из макета, поэтому проверка осталась здесь, хотя
+        ряд секции «кадр» её больше не содержит.
+        """
         win = self.make_window()
-        self.assertTrue(any(w is win.slice_run_btn
-                            for w in self.walk(win.sections["frame"])))
+        self.assertTrue(any(w is win.slice_run_btn for w in self.walk(win.deck)))
+        self.assertFalse(any(w is win.slice_run_btn
+                             for w in self.walk(win.sections["frame"])))
         self.assertEqual(win.slice_run_btn.get_label(), "WallFit")
         self.assertIn("suggested-action",
                       win.slice_run_btn.get_style_context().list_classes())
@@ -218,10 +228,11 @@ class FrameBlock(Base):
 
         fields = row_of(win.slice_fields["mm_per_px"])
         self.assertLess(fields, row_of(win.thumb), "превью не под полями кадрирования")
-        self.assertLess(fields, row_of(win.prev_btn),
-                        "листание папки не под полями кадрирования")
-        self.assertLess(row_of(win.prev_btn), row_of(win.slice_run_btn),
-                        "нарезка ушла из блока «кадр»")
+        # листание и нарезка теперь под холстом, а не под полями: блок «кадр» обязан
+        # остаться только полями с превью
+        self.assertNotIn(win.prev_btn, list(self.walk(win.sections["frame"])))
+        deck_row = win.stage_column.get_children()
+        self.assertGreater(deck_row.index(win.deck), deck_row.index(win.stage))
 
     def test_the_preview_is_the_mockup_canvas_size(self):
         self.assertIn('<canvas id="thumb" width="160" height="90">',

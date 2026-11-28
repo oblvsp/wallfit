@@ -12,9 +12,10 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .wallfit import Desk
+from .wallfit import Desk, PanelDesk
 
 RAIL_W = 340          # ширина левого рельса, как `grid-template-columns:340px`
+RAIL_PAD = 16         # симметричное поле блока инструментов внутри рельса (28.11, п. 1)
 PAD = 34              # воздух вокруг стола: по 17 px с каждой стороны
 FOLD_MAX_W = 1080     # при этой ширине и уже — одна колонка (`@media (max-width:1080px)`)
 STAGE_MIN_H = 180     # минимум холста: `#stage { grid-template-rows: minmax(180px,1fr) auto }`
@@ -92,6 +93,56 @@ def rail_height(view_h: int) -> int:
     перестало бы ужиматься ниже текущей высоты.
     """
     return max(view_h // 3, 0)
+
+
+# ---------------------------------------------------------------------------
+# Сантиметр и ось деки (правка владельца 28.11, вечер: п. 1 и п. 2)
+
+
+def central_panel(desk: Desk) -> PanelDesk:
+    """Панель, центр которой ближе всех к середине стола по горизонтали.
+
+    «Монитор по центру» — это про стекло, а не про порядок в `probe --json` и не
+    про primary: на собранном столе так выходит DP-2, и именно по его стеклу
+    владелец отмеряет сантиметры линейкой.
+    """
+    mid = desk.left_mm + desk.width_mm / 2
+    return min(desk.panels, key=lambda p: abs(p.mm_rect[0] + p.mm_rect[2] / 2 - mid))
+
+
+def cm_px(desk: Desk) -> float:
+    """Пикселей в одном физическом сантиметре: правка п. 1 отмеряет поля линейкой.
+
+    Аппаратные 96 dpi здесь запрещены — они дают 3,78 px/мм вместо измеренных
+    3,21 px/мм, и «1 см от края» превратился бы в 27 px.
+    """
+    return central_panel(desk).px_per_mm[0] * 10.0
+
+
+# До первого `probe` окно не знает, сколько в столе пикселей на сантиметр, а поля
+# обязаны быть с первой отрисовки: это зафиксированное число макета (`:root{--cm:32px}`),
+# а не вывод из 96 dpi.
+CM_DEFAULT = 32
+
+
+def deck_margins(stage_w: int, axis: float) -> tuple[int, int]:
+    """Поля деки, при которых её центр встанет на ось: (левое, правое).
+
+    `margin-left:var(--axis); transform:translateX(-50%)` в CSS GTK повторить не
+    может, но центр остаётся тот же: ребёнок с `halign=CENTER` занимает середину
+    полосы `[start, w - end]`, то есть `(start + w - end) / 2 == axis` по
+    построению и не зависит от собственной ширины. Отрицательного поля нет — при
+    оси вне стадии дека встанет к ближнему краю.
+    """
+    skew = int(round(2 * axis - stage_w))
+    return (skew, 0) if skew >= 0 else (0, -skew)
+
+
+def deck_axis_x(stage_w: int, stage_h: int, desk: Desk) -> float:
+    """Ось деки: центрального монитора в координатах стадии (правка п. 2)."""
+    panel = central_panel(desk)
+    view = fit_mm(desk, stage_w, stage_h)
+    return view.x(panel.mm_rect[0] + panel.mm_rect[2] / 2)
 
 
 # ---------------------------------------------------------------------------

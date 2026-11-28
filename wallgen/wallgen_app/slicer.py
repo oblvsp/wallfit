@@ -32,11 +32,15 @@ class Field:
     kind: str = "text"                # "text" | "file" | "choice"
     choices: tuple[str, ...] = ()
     hint: str = ""                    # образец формата в пустом поле
+    default: str = ""                 # что отправляем, когда поле пусто
 
 
+# Правки владельца 28.11 (вечер): поля `лист предпросмотра` и `масштаб листа`
+# удалены (п. 5), а `раскладка` ушла из рельса в меню «⋮» (п. 6) — её значение
+# окно несёт отдельно от секции, поэтому в FIELDS её нет, но `options()` по-
+# прежнему передаёт движку. Полоса по умолчанию выключена (п. 4): пустое поле
+# означает `--band-mm 0`, а не движковский 40 мм.
 FIELDS: tuple[Field, ...] = (
-    Field("monitors", "--monitors", "раскладка",
-          "файл стола из `wallfit probe -o`; пусто — живой снимок", "file"),
     Field("config", "--config", "config.json апстрима",
           "чужой конфиг как источник рамок; обычно не нужен", "file"),
     Field("bezels", "--bezels", "рамки",
@@ -54,16 +58,15 @@ FIELDS: tuple[Field, ...] = (
     Field("allow_upscale", "--allow-upscale", "потолок растяжения",
           "во сколько раз допустимо увеличивать источник (у движка 2)", hint="1"),
     Field("band_mm", "--band-mm", "полоса, мм",
-          "ширина полосы под верхнюю панель; 0 — без полосы (у движка 40)", hint="40"),
+          "ширина полосы под верхнюю панель; 0 — без полосы (у движка 40)",
+          hint="40", default="0"),
     Field("band_color", "--band-color", "цвет полосы",
           "#rrggbb; пусто — посчитать по кадру", hint="#101418"),
     Field("band_edge_color", "--band-edge-color", "цвет линии",
           "#rrggbb между полосой и кадром; пусто — посчитать по кадру", hint="#101418"),
-    Field("preview", "--preview", "лист предпросмотра",
-          "куда положить контактный лист; пусто — без листа", "file"),
-    Field("preview_px_per_mm", "--preview-px-per-mm", "масштаб листа",
-          "пикселей на миллиметр в листе предпросмотра (у движка 4)", hint="4"),
 )
+
+LAYOUT_KEY = "monitors"               # значение из меню «раскладка…», не из секции
 
 
 def keys() -> tuple[str, ...]:
@@ -71,12 +74,20 @@ def keys() -> tuple[str, ...]:
 
 
 def options(values: dict) -> dict:
-    """Заполненные поля по порядку секции; пустые движку не отправляются."""
+    """Заполненные поля по порядку секции; пустое поле берёт `default`.
+
+    Молчание про полосу — это «полосы нет» (п. 4), а не движковские 40 мм,
+    поэтому `--band-mm 0` уезжает всегда. Раскладки в секции нет, но её выбор
+    из меню обязан доехать до движка и попасть в хеш имени.
+    """
     out = {}
-    for key in keys():
-        text = str(values.get(key) or "").strip()
+    for field in FIELDS:
+        text = str(values.get(field.key) or "").strip() or field.default
         if text:
-            out[key] = text
+            out[field.key] = text
+    layout = str(values.get(LAYOUT_KEY) or "").strip()
+    if layout:
+        out[LAYOUT_KEY] = layout
     return out
 
 

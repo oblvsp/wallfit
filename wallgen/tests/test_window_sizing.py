@@ -94,7 +94,7 @@ class OneScreenTest(unittest.TestCase):
     def test_header_holds_the_title_and_two_buttons(self):
         """Оболочка вообще без шапки: в окне от неё — title, «WallStudio» и меню."""
         win = self.make_window()
-        bar = win.get_titlebar()
+        bar = win.header
         self.assertIsInstance(bar, self.Gtk.HeaderBar)
         self.assertIsNone(bar.get_custom_title(),
                           "свой виджет в custom_title вытесняет заголовок окна")
@@ -155,8 +155,11 @@ class OneScreenTest(unittest.TestCase):
         # Минимум стадии — полоса из CSS, а не содержимое: именно так прежнее
         # окно вырастало до 1299 px и не влезало ни в одну панель.
         self.assertEqual(win.stage.get_size_request()[1], deskview.STAGE_MIN_H)
-        self.assertLessEqual(
-            win.stage_column.get_preferred_size()[0].height, deskview.STAGE_MIN_H + 120)
+        # Под стадией лег второй ряд — статус (60 px) и дека (66 px при замере
+        # 28.11.2026, всего с двумя разрывами по 10 px колонка просит 326 px).
+        # Дека — транспорт, а не второй холст: своей полосы стадии ей не положено.
+        self.assertLess(win.deck.get_preferred_size()[0].height, deskview.STAGE_MIN_H)
+        self.assertLessEqual(win.stage_column.get_preferred_size()[0].height, 340)
 
     def test_status_strip_sits_under_the_stage(self):
         win = self.make_window()

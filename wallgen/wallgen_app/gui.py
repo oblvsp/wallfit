@@ -1,13 +1,17 @@
 """Графический интерфейс WallGen (GTK3).
 
 Раскладка повторяет `tools/wallfit-desk.html`: слева рельс шириной 340 px, справа
-стадия (стол в миллиметрах) и под ней полоса статуса. В рельсе — страница одного из
-трёх режимов («wallfit» — нарезка, «wallgen» — генерация, «wallai» — заготовка под
-генерацию AI). Режим и библиотека обоев лежат в списке кнопки «WallStudio» в шапке,
-полос прокрутки не видно нигде (правки владельца 28.11.2026, п. 1–2 и 4): рельс при
-своей ширине держит все панели инструментов, а список обоев отнимал у них треть
-высоты. Оборот живёт в диалоге настроек, действия — в его меню. Математика стадии — в
-`deskview` (без GTK, тестируется без дисплея); здесь только виджеты и отрисовка.
+стадия (стол в миллиметрах) и под ней полоса статуса, а под стадией — дека с
+транспортом (фото/папка/‹ ›/WallFit), центрированная по оси центрального монитора.
+Между блоками и от края окна — один физический сантиметр стола (`deskview.cm_px`), не
+аппаратные 96 dpi. В рельсе — страница одного из трёх режимов с полями («wallfit» —
+нарезка, «wallgen» — генерация, «wallai» — заготовка под генерацию AI); четвёртый
+режим «библиотека» рельс не меняет, он занимает место предпросмотра сеткой четырёх
+готовых ковров.
+Режим и библиотека обоев лежат в списке кнопки «WallStudio» в шапке, раскладка стола —
+в меню «⋮» рядом с «о программе», полоса прокрутки не видна нигде (правки владельца
+28.11.2026, утро и вечер, п. 1–6). Математика стадии — в `deskview` (без GTK,
+тестируется без дисплея); здесь только виджеты и отрисовка.
 """
 
 from __future__ import annotations
@@ -39,19 +43,31 @@ PAGES = (
     ("wallgen", (("generate", "генерация"),)),
     ("wallai", (("ai", "генерация через AI"),)),
 )
+# Правка владельца 28.11.2026 (вечер), п. 3: библиотека — четвёртый режим, но своей
+# страницы в рельсе у неё нет: в макете `library` меняет не панель инструментов, а
+# место предпросмотра (`#stage` ↔ `#libGrid`), поэтому список режимов шире страниц.
+LIBRARY_MODE = "library"
+MODE_NAMES = tuple(name for name, _ in PAGES) + (LIBRARY_MODE,)
 
-# подписи в списке «WallStudio» — те же три строки, что `name=mode` в макете
+# подписи в списке «WallStudio» — те же строки, что `name=mode` в макете
 MODE_TITLES = {
     "wallfit": "нарезка (wallfit)",
     "wallgen": "генерация (wallgen)",
     "wallai": "AI (wallai)",
+    LIBRARY_MODE: "библиотека",
 }
 
-# библиотека — вне страниц и вне рельса: список обоев живёт в списке шапки (п. 1)
+# библиотека — вне страниц и вне рельса: список обоев живёт в списке шапки (п. 1),
+# а ковры — на месте предпросмотра (п. 3)
 LIBRARY_TITLE = "библиотека"
 POP_W = 296           # `#studioPop { width:296px }`
 LIB_LIST_H = 184      # `#libList { max-height:184px }`
+LIB_CARPETS = 4       # `#libGrid`: «только не 1, а можно по 4 на одном экране»
 DEFAULT_MODE = "wallfit"
+
+# Метка происхождения ковра = `libBadge` из макета: откуда обои, а не только имя.
+ORIGINS = {"sliced": "нарезка", "modern": "wallgen", "classic": "wallgen",
+           "legacy": "wallgen", "ai": "AI"}
 
 # Вуаль «это отрежется» (п. 3) и затемнение вне окна стола на превью (п. 5) —
 # те же два слоя, что `mask("#0d0f12", …)` при `globalAlpha = .55` и `#0000008c`.
@@ -78,6 +94,12 @@ def _tops_summary(cfg) -> str:
     return ", ".join(f"{name} {value:g} мм" for name, value in sorted(tops.items()))
 
 
+def origin_badge(item, selected: bool) -> str:
+    """Метка происхождения ковра = `libBadge`: откуда обои и какой из них выбран."""
+    kind = ORIGINS.get(item.mode, "фото")
+    return f"{kind} · {item.path.name}" + (" · выбран" if selected else "")
+
+
 # Токены — из :root и правил `tools/wallfit-desk.html`; палитра обоев на них не
 # влияет (окно оболочки не перекрашивается от выбора цвета картинки).
 # `font:` со слэшем GTK3 не понимает, поэтому размер и семейство отдельными
@@ -86,8 +108,9 @@ CSS = """
 window, .background { background-color: #14161a; color: #d8dce3;
   font-family: system-ui, sans-serif; font-size: 13px; }
 
-/* рельс */
-.rail { background-color: #14161a; padding: 14px; }
+/* рельс: поле по горизонтали = `aside { padding:14px 16px 16px }` (правка 28.11,
+   вечер, п. 1) — блок инструментов центрирован в треке 340 px симметрично. */
+.rail { background-color: #14161a; padding: 14px 16px 16px; }
 .rail section { margin-top: 16px; }
 .section-title { color: #8b93a1; font-size: 11px; letter-spacing: 1px; }
 .dim { color: #8b93a1; }
@@ -107,6 +130,24 @@ window, .background { background-color: #14161a; color: #d8dce3;
 .bad { color: #ff6b57; }
 .good { color: #4ec27f; }
 entry.bad, spinbutton.bad { border: 1px solid #ff6b57; }
+
+/* Дека (правка владельца 28.11, вечер, п. 2) = `#deck`: ширину по содержимому и
+   центр на оси центрального монитора задаёт не CSS, а `deskview.deck_margins` —
+   GTK не умеет `width:max-content` + `translateX(-50%)` одним свойством. */
+.deck { background-color: #11141a; border: 1px solid #2b2f37; border-radius: 6px;
+  padding: 8px 10px; }
+.deck button { min-width: 44px; padding: 8px 10px; }
+.deck label { color: #8b93a1; font-size: 11px; margin-left: 8px; }
+separator.deck-sep { background-color: #2b2f37; min-width: 1px; margin: 0 4px; }
+
+/* Библиотека как режим (п. 3) = `#libGrid` + `.libItem`: карточка с меткой
+   происхождения над мини-столом; выделенный ковёр — тем же зелёным, что рамки. */
+.libitem { background-color: #11141a; border: 1px solid #2b2f37; border-radius: 6px;
+  padding: 8px; }
+.libitem:hover { border-color: #4a5364; }
+.libitem.on { border-color: #4ec27f; }
+.libbadge { color: #8b93a1; font-size: 11px; }
+.libitem.on .libbadge { color: #4ec27f; }
 
 /* таблицы: одна колонка с значением, как `td.v` в оболочке */
 treeview.view { background-color: #14161a; color: #d8dce3;
@@ -236,10 +277,19 @@ class MainWindow(Gtk.ApplicationWindow):
         self.pixmap = None        # полотно обоев: сбрасывается при смене источника
         self.pixmap_path = None
         self._folded = None
+        self._stage_size = (0, 0)  # последний видимый размер стадии — для оси деки
         self._drag = None         # (x, y, кадр) на время тяги стадии
         self.snap_marks = ()      # края, к которым встал кадр, — `S.snapMark` макета
         self._snap_key = None     # напечатанный рецепт, для которого сняты метки
         self._settings_dlg = None
+        # Правка владельца 28.11.2026 (вечер): п. 3 — библиотека занимает место
+        # предпросмотра; п. 6 — раскладка больше не поле рельса, а выбор из меню «⋮»,
+        # и по умолчанию это живой снимок стола (`wallfit.monitors_file()`).
+        self.library_mode = False
+        self._slicing = False       # прогонов нарезки у кнопки деки не перебивают
+        self.carpets = []
+        self._carpet_pixbufs = {}
+        self.layout_path = str(wallfit.monitors_file())
 
         self.variant = palettes.get(self.cfg.palette)
         apply_palette(self.variant.tokens)
@@ -249,10 +299,19 @@ class MainWindow(Gtk.ApplicationWindow):
         self.rail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.rail.get_style_context().add_class("rail")
         self.rail.set_size_request(deskview.RAIL_W, -1)
+        # Пин обеих осей, а не только ширины: `GtkBox` делит слабину по
+        # `compute_expand`, а тот наследуется от содержимого (скролл-панель и ряды
+        # полей сами `hexpand`/`vexpand=True`). Без пина рельс считается тянущимся,
+        # забирает половину слабины и центрируется в ней — на `DP-2` дало `x=265`
+        # вместо поля в 1 см и предпросмотр 1018 px вместо 1484 (замер 28.11.2026).
+        self.rail.set_hexpand(False)
+        self.rail.set_vexpand(False)
         self.rail_scroll = _bare_scroll(Gtk.ScrolledWindow())
         # Полоса скрыта, прокрутка осталась — как `scrollbar-width:none` в макете (п. 4).
         self.rail_scroll.set_vexpand(True)
         self.stage_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        # `#stagecol { gap:10px }`: предпросмотр, ковры и дека лежат в одной колонке
+        self.stage_column.set_spacing(10)
         self.stage_column.set_vexpand(True)
         self.stage = Gtk.DrawingArea()
         self.stage.get_style_context().add_class("stage")
@@ -272,8 +331,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self._enable_drop()
 
         self.status_strip = self._build_status()
+        self.lib_grid = self._build_library_grid()
+        self.deck = self._build_deck()
+        # Порядок как в макете: `#stage` (с `#status` внутри) → `#libGrid` → `#deck`.
         self.stage_column.pack_start(self.stage, True, True, 0)
         self.stage_column.pack_start(self.status_strip, False, False, 0)
+        self.stage_column.pack_start(self.lib_grid, True, True, 0)
+        self.stage_column.pack_start(self.deck, False, False, 0)
 
         self.sections = {}
         self.pages = Gtk.Stack()
@@ -292,13 +356,24 @@ class MainWindow(Gtk.ApplicationWindow):
         self._build_ai_section()
         self._build_library_section()
 
-        self.set_titlebar(self._build_header())
+        self.header = self._build_header()
         self.root.pack_start(self.rail, False, False, 0)
         self.root.pack_start(self.stage_column, True, True, 0)
-        self.add(self.root)
+        # Шапка — ряд содержимого, а не CSD-титулбар: в fullscreen GTK не рисует
+        # титулбар (замер 28.11.2026: `get_titlebar().get_mapped()` — `False`), а в
+        # нём живут список режимов и меню «⋮» с «раскладка…». Пересадка в рантайме
+        # невозможна — `gtk_window_set_titlebar()` на реальзованном окне даёт
+        # «called on a realized window», — поэтому шапка лежит здесь всегда.
+        self.shell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.shell.pack_start(self.header, False, False, 0)
+        self.shell.pack_start(self.root, True, True, 0)
+        self.add(self.shell)
 
         self._apply_layout(*self.START_SIZE)
-        self.connect("size-allocate", self._on_size_allocate)
+        # Меряем не окно, а `shell`: с шапкой внутри содержимого высота окна больше
+        # не совпадает с высотой, которую делят рельс и стадия (в fullscreen раньше
+        # титулбар не отнимал ни пикселя).
+        self.shell.connect("size-allocate", self._on_size_allocate)
         self.connect("focus-in-event", self._on_focus_in)
         self.connect("key-press-event", self._on_key)
         GLib.timeout_add_seconds(30, self._on_tick_refresh)
@@ -345,6 +420,9 @@ class MainWindow(Gtk.ApplicationWindow):
             ("вернуть исходный фон", self._restore_original),
             ("удалить все сгенерированные", self._delete_all),
             ("пересобрать превью", self._rebuild_thumbs),
+            # Правка владельца 28.11.2026 (вечер), п. 6: раскладка ушла из рельса
+            # сюда — окно с ней работает на том же правиле «протухла = отказ».
+            ("раскладка…", self._pick_layout),
             ("о программе", self._about),
         ):
             item = Gtk.MenuItem(label=label)
@@ -377,7 +455,7 @@ class MainWindow(Gtk.ApplicationWindow):
         box.pack_start(self._label("РЕЖИМ", "section-title"), False, False, 0)
         self.mode_radios = {}
         first = None
-        for name, _sections in PAGES:
+        for name in MODE_NAMES:
             radio = Gtk.RadioButton.new_with_label_from_widget(first, MODE_TITLES[name])
             first = first or radio
             radio.connect("toggled", self._on_mode_toggled, name)
@@ -398,10 +476,45 @@ class MainWindow(Gtk.ApplicationWindow):
             self.set_mode(name)
 
     def set_mode(self, name: str):
-        self.pages.set_visible_child_name(name)
+        """Режим списка «WallStudio»: остальные меняют страницу рельса, библиотека —
+        место предпросмотра (правка 28.11, вечер, п. 3), поэтому рельс при ней
+        остаётся таким, каким был."""
+        self.library_mode = name == LIBRARY_MODE
+        if not self.library_mode:
+            self.pages.set_visible_child_name(name)
+        self._apply_mode()
         self._say(f"режим: {name}")
         self._repaint()
         return False
+
+    def current_mode(self) -> str:
+        """Режим для логики окна, а не имя видимой страницы стека."""
+        return LIBRARY_MODE if self.library_mode else self.pages.get_visible_child_name()
+
+    def _apply_mode(self):
+        """`applyMode` макета: холст ↔ сетка ковров и подпись акцентной кнопки деки.
+
+        Сами коврЫ рисует `_repaint`: перерисовка одна на предпросмотр и на сетку,
+        иначе выбор обоев в списке шапки оставил бы метку «выбран» на старом ковре.
+        """
+        lib = self.library_mode
+        self.stage.set_visible(not lib)
+        self.status_strip.set_visible(not lib)
+        self.slice_run_btn.set_label("Поставить" if lib else "WallFit")
+        self.slice_run_btn.set_tooltip_text("поставить выбранный ковёр на фон" if lib
+                                           else "нарезать кадр движком wallfit")
+        # rc 8 к выбору ковра отношения не имеет: в библиотеке кнопка жива, пока есть
+        # что ставить; вне библиотеки кнопку включает только конец прогона (`_slicing`)
+        self.slice_run_btn.set_sensitive(bool(self.items) if lib else not self._slicing)
+        if not lib:
+            self.lib_grid.hide()
+
+    def deck_action(self):
+        """Одна кнопка деки на два режима: в библиотеке она ставит, вне — режет."""
+        if self.library_mode:
+            self._apply_selected()
+        else:
+            self._slice_run()
 
     def _build_status(self):
         """Полоса под стадией: что нарисовано, чем ответила нарезка, по одному числу в строке."""
@@ -419,6 +532,179 @@ class MainWindow(Gtk.ApplicationWindow):
         line.pack_start(self.status_label, True, True, 0)
         strip.pack_start(line, False, False, 0)
         return strip
+
+    # ------------------------------------------------------------------
+    # Дека: транспорт под предпросмотром (правка 28.11, вечер, п. 2)
+
+    def _build_deck(self):
+        """Дека = `#deck`: панель кассетного плеера под холстом, без подписей.
+
+        Сюда переехали `фото`, `папка`, `‹ ›`, счётчик папки и сама нарезка: в
+        рельсе они были последними рядами и пропадали за складкой. Подписей нет по
+        той же причине, по которой владелец просил убрать их вообще, — у каждой
+        кнопки `title` на русском.
+        """
+        deck = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        deck.get_style_context().add_class("deck")
+        # центр держат поля из `deskview.deck_margins`, а не `translateX(-50%)`
+        deck.set_halign(Gtk.Align.CENTER)
+
+        self.pick_photo_btn = self._deck_icon("image-x-generic-symbolic", "фото")
+        self.pick_photo_btn.connect(
+            "clicked", lambda *_: self._pick_file(self.slice_entry, save=False))
+        self.pick_folder_btn = self._deck_icon("folder-open-symbolic", "папка")
+        self.pick_folder_btn.connect("clicked", lambda *_: self._pick_folder())
+        self.prev_btn = Gtk.Button(label="‹")
+        self.prev_btn.set_tooltip_text("назад")
+        self.next_btn = Gtk.Button(label="›")
+        self.next_btn.set_tooltip_text("вперёд")
+        for btn, delta in ((self.prev_btn, -1), (self.next_btn, 1)):
+            btn.connect("clicked", lambda _w, d=delta: self._step_file(d))
+            btn.set_sensitive(False)
+        self.slice_run_btn = Gtk.Button(label="WallFit")
+        self.slice_run_btn.get_style_context().add_class("suggested-action")
+        self.slice_run_btn.connect("clicked", lambda *_: self.deck_action())
+        self.folder_count = self._label(slicer.count_label(0, 0, None), "dim")
+
+        for widget in (self.pick_photo_btn, self.pick_folder_btn, self._deck_sep(),
+                       self.prev_btn, self.next_btn, self._deck_sep(),
+                       self.slice_run_btn, self.folder_count):
+            deck.pack_start(widget, False, False, 0)
+        return deck
+
+    def _deck_icon(self, icon: str, tip: str) -> Gtk.Button:
+        """Кнопка деки с глифом вместо текста: `.gl.pic`/`.gl.dir` рисует рамки, не шрифт."""
+        btn = Gtk.Button()
+        btn.add(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
+        btn.set_tooltip_text(tip)
+        return btn
+
+    @staticmethod
+    def _deck_sep() -> Gtk.Separator:
+        """`#deck .sep` — вертикальная черта между группами кнопок."""
+        sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
+        sep.get_style_context().add_class("deck-sep")
+        return sep
+
+    # ------------------------------------------------------------------
+    # Библиотека как режим: четыре ковра (правка 28.11, вечер, п. 3)
+
+    def _build_library_grid(self) -> Gtk.Grid:
+        """`#libGrid`: две колонки карточек на месте предпросмотра.
+
+        `set_no_show_all` обязателен: `root.show_all()` на смене складки показал бы
+        ковры вместе с холстом, и под четырьмя коврами лежал бы пятый, пустой.
+        """
+        grid = Gtk.Grid()
+        grid.set_column_homogeneous(True)
+        grid.set_row_homogeneous(True)
+        grid.set_hexpand(True)
+        grid.set_vexpand(True)
+        grid.set_no_show_all(True)
+        return grid
+
+    def _paint_library(self):
+        """`paintLibGrid`: первые четыре ковра по живому списку, порядок = порядок списка.
+
+        Рамки считаются от того же стола, что и холст (`fit_mm` + `panel_boxes`),
+        иначе ковёр разъедется с предпросмотром на первых же миллиметрах.
+        """
+        for child in self.lib_grid.get_children():
+            self.lib_grid.remove(child)
+        self.carpets = []
+        gap = self.cm_px()
+        self.lib_grid.set_column_spacing(gap)
+        self.lib_grid.set_row_spacing(gap)
+        query = (self.filter_entry.get_text() or "").strip().lower()
+        shown = [item for item in self.items if not query
+                 or query in f"{item.path.name} {item.title} {item.style}".lower()]
+        for pos, item in enumerate(shown[:LIB_CARPETS]):
+            self.lib_grid.attach(self._carpet_card(item), pos % 2, pos // 2, 1, 1)
+            self.carpets.append(item)
+        if not self.carpets:
+            note = self._label("библиотека пуста: обоев в папке нет", "note")
+            note.set_valign(Gtk.Align.START)
+            self.lib_grid.attach(note, 0, 0, 2, 1)
+        keep = {str(item.path) for item in shown}
+        self._carpet_pixbufs = {k: v for k, v in self._carpet_pixbufs.items()
+                                if k[0] in keep}
+        # `show_all()` сам grid не показывает — за этим на нём и стоит `no_show_all`.
+        # Поэтому дети раскрываются по одному, а сетку выводит в видимые `show()`.
+        for child in self.lib_grid.get_children():
+            child.show_all()
+        self.lib_grid.show()
+
+    def _carpet_card(self, item) -> Gtk.EventBox:
+        """Карточка ковра: метка происхождения сверху, мини-стол под ней."""
+        card = Gtk.EventBox()
+        card.get_style_context().add_class("libitem")
+        if item is self.selected:
+            card.get_style_context().add_class("on")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        badge = Gtk.Label(label=origin_badge(item, item is self.selected))
+        badge.set_xalign(0)
+        badge.set_ellipsize(Pango.EllipsizeMode.END)
+        badge.get_style_context().add_class("libbadge")
+        area = Gtk.DrawingArea()
+        area.set_hexpand(True)
+        area.set_vexpand(True)
+        area.set_size_request(-1, deskview.STAGE_MIN_H)
+        area.connect("draw", self._on_carpet_draw, item)
+        box.pack_start(badge, False, False, 0)
+        box.pack_start(area, True, True, 0)
+        card.add(box)
+        card.connect("button-press-event", lambda *_: self.pick_carpet(item))
+        return card
+
+    def pick_carpet(self, item):
+        """Клик по ковру = выбор обоев: `it.onclick = () => pickLib(o.i)`.
+
+        Перерисовка сетки — внутри `select_item` → `_repaint`, поэтому здесь только
+        прогон выбора: иначе карточки собирались бы дважды на каждый клик.
+        """
+        self.select_item(item)
+        return True
+
+    def _on_carpet_draw(self, area, cr, item):
+        alloc = area.get_allocation()
+        desk = self.desk
+        if desk is None:
+            return False
+        view = deskview.fit_mm(desk, alloc.width, alloc.height)
+        cr.set_source_rgb(*_rgb("#0d0f12"))
+        cr.rectangle(view.x(desk.left_mm), view.y(desk.top_mm),
+                     desk.width_mm * view.scale, desk.height_mm * view.scale)
+        cr.fill()
+        boxes = deskview.panel_boxes(desk, view)
+        image = self._carpet_image(item, int(desk.width_mm * view.scale))
+        if image is not None:
+            pixbuf, k = image
+            for box in boxes:
+                self._blit(cr, pixbuf, box, tuple(v * k for v in box.crop))
+        cr.set_line_width(1)
+        cr.set_source_rgb(*_rgb("#4ec27f"))
+        for box in boxes:
+            cr.rectangle(box.x, box.y, box.w, box.h)
+            cr.stroke()
+        return False
+
+    def _carpet_image(self, item, box_w: int):
+        """Полотно обоев, уменьшенное под карточку: полный растр на четыре ковра — сотни МиБ.
+
+        Окна панелей (`panel.canvas`) заданы в пикселях холста, поэтому вместе с
+        картинкой возвращается множитель: `_blit` должен кроить уже уменьшенное
+        полотно тем же числом, а не тем, что просили у GdkPixbuf.
+        """
+        desk = self.desk
+        w = max(64, int(box_w))
+        key = (str(item.path), w)
+        if key not in self._carpet_pixbufs:
+            self._carpet_pixbufs[key] = _pixbuf(
+                item.path, w, max(1, round(w * desk.canvas_h / desk.canvas_w)))
+        pixbuf = self._carpet_pixbufs[key]
+        if pixbuf is None:
+            return None
+        return pixbuf, pixbuf.get_width() / desk.canvas_w
 
     def _section(self, title: str, parent: Gtk.Widget = None) -> Gtk.Box:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -458,6 +744,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if folded == self._folded:
             if folded:
                 self.rail.set_size_request(-1, deskview.rail_height(height))
+            self._apply_gutters()
             return
         self._folded = folded
         for child in self.root.get_children():
@@ -473,7 +760,54 @@ class MainWindow(Gtk.ApplicationWindow):
         self.root.pack_start(self.rail, False, False, 0)
         self.root.pack_start(self.stage_column, True, True, 0)
         self.root.show_all()
-        self.stage.queue_draw()
+        # `show_all` показыв бы и сетку ковров, и холст под ней: режим применяем
+        # после него, иначе в библиотеке под коврами остался бы пустой холст.
+        self._apply_mode()
+        self._apply_gutters()
+        self._repaint()
+
+    def cm_px(self) -> int:
+        """Сантиметр стола в пикселях окна (`--cm` макета), целыми.
+
+        До замера стола числа нет — берётся зафиксированное в макете 32 px; с
+        аппаратных 96 dpi вышли бы 38 px вместо измеренных 32, и «1 см от края»
+        превратился бы в 1,2 см.
+        """
+        return round(deskview.cm_px(self.desk)) if self.desk is not None else deskview.CM_DEFAULT
+
+    def _stage_box(self) -> tuple[int, int]:
+        """Последний видимый размер стадии.
+
+        В режиме библиотеки холст свёрнут, а ось деки обязана остаться той же, что
+        была в предпросмотре: в макете за это отвечает `--axis`, который `syncAxis`
+        пишет из последнего `draw()` и в библиотеке не трогает.
+        """
+        alloc = self.stage.get_allocation()
+        if alloc.width > 1 and alloc.height > 1:
+            self._stage_size = (alloc.width, alloc.height)
+        return self._stage_size
+
+    def _apply_gutters(self):
+        """Поля `main { gap:var(--cm); padding:0 var(--cm) }` и ось деки (п. 1–2).
+
+        Три поля по одному сантиметру — край окна, рельс↔предпросмотр, правый край —
+        и дека центром на оси центрального монитора. Считается раз на аллокацию и
+        только при изменении числа: `set_margin*` сам провоцирует следующую
+        аллокацию, и без проверки раскрутился бы цикл.
+        """
+        cm = self.cm_px()
+        if self.root.get_spacing() != cm:
+            self.root.set_spacing(cm)
+            self.root.set_margin_start(cm)
+            self.root.set_margin_end(cm)
+        stage_w, stage_h = self._stage_box()
+        if self.desk is None or stage_w < 2 or stage_h < 2:
+            return
+        axis = deskview.deck_axis_x(stage_w, stage_h, self.desk)
+        margins = deskview.deck_margins(stage_w, axis)
+        if (self.deck.get_margin_start(), self.deck.get_margin_end()) != margins:
+            self.deck.set_margin_start(margins[0])
+            self.deck.set_margin_end(margins[1])
 
     def _on_size_allocate(self, _widget, alloc):
         self._apply_layout(alloc.width, alloc.height)
@@ -505,7 +839,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def _current_desk(self):
         if self.desk is None:
             try:
-                self.desk = wallfit.probe()
+                self.desk = wallfit.probe(Path(self.layout_path))
             except (wallfit.WallfitMissing, wallfit.WallfitRefused,
                       wallfit.WallfitGeometry) as exc:
                 self._say(f"стол не измерен: {exc}")
@@ -543,7 +877,7 @@ class MainWindow(Gtk.ApplicationWindow):
         """
         if desk is None or pixbuf is None:
             return None
-        if self.pages.get_visible_child_name() != "wallfit":
+        if self.current_mode() != "wallfit":
             return None
         if not self._is_frame_photo(self.preview):
             return None
@@ -792,10 +1126,16 @@ class MainWindow(Gtk.ApplicationWindow):
         return deskview.refuses(desk, crop, img_w, img_h, allow)
 
     def _repaint(self):
-        """Стадия и превью показывают один кадр — перерисовывать и подписывать их вместе."""
+        """Стадия, превью и ковры показывают один кадр — перерисовывать их вместе.
+
+        Сетка перерисовывается пересборкой: карточек четыре, а метка «выбран» и
+        зелёная рамка сидят на виджетах, которым `queue_draw` ничего не скажет.
+        """
         self.stage.queue_draw()
         self.thumb.queue_draw()
         self._sync_thumb_note()
+        if self.library_mode:
+            self._paint_library()
 
     def _sync_thumb_note(self):
         """Подпись рядом с превью = `srcNote` макета: чем кадр платит за размер стола.
@@ -825,34 +1165,16 @@ class MainWindow(Gtk.ApplicationWindow):
         self.slice_entry.set_placeholder_text(str(Path.home() / "Изображения") + "/")
         self.slice_entry.set_hexpand(True)
         self.slice_entry.connect("changed", self._on_photo_typed)
-        pick = Gtk.Button(label="файл…")
-        pick.set_valign(Gtk.Align.CENTER)
-        pick.connect("clicked", lambda *_: self._pick_file(self.slice_entry, save=False))
-        self._field_row(box, "фото", self.slice_entry, extra=pick)
+        # Правка владельца 28.11.2026 (вечер), п. 2: кнопки «фото», «папка», «‹ ›»,
+        # счётчик и «WallFit» ушли в деку под предпросмотром — здесь остаются только
+        # поля, которые читает нарезка.
+        self._field_row(box, "фото", self.slice_entry)
 
-        # Папка + ‹ › + счётчик: листать надо в окне, а не в файловом менеджере
-        # (просьба владельца 28.11.2026). В макете это pick()/stepFile()/srcLabel().
         self.folder_entry = Gtk.Entry()
         self.folder_entry.set_placeholder_text(str(Path.home() / "Изображения"))
         self.folder_entry.set_hexpand(True)
         self.folder_entry.connect("activate", lambda *_: self._load_folder())
-        pick_dir = Gtk.Button(label="папка…")
-        pick_dir.set_valign(Gtk.Align.CENTER)
-        pick_dir.connect("clicked", lambda *_: self._pick_folder())
-        self._field_row(box, "папка", self.folder_entry, extra=pick_dir)
-
-        self.prev_btn = Gtk.Button(label="‹")
-        self.next_btn = Gtk.Button(label="›")
-        self.prev_btn.connect("clicked", lambda *_: self._step_file(-1))
-        self.next_btn.connect("clicked", lambda *_: self._step_file(1))
-        self.prev_btn.set_sensitive(False)
-        self.next_btn.set_sensitive(False)
-        self.folder_count = self._label(slicer.count_label(0, 0, None), "mono")
-        paging = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        paging.get_style_context().add_class("row")
-        paging.pack_start(self.prev_btn, False, False, 0)
-        paging.pack_start(self.next_btn, False, False, 0)
-        paging.pack_start(self.folder_count, True, True, 0)
+        self._field_row(box, "папка", self.folder_entry)
 
         self.slice_fields = {}
         for field in slicer.FIELDS:
@@ -880,19 +1202,9 @@ class MainWindow(Gtk.ApplicationWindow):
         line.pack_start(self.thumb_note, True, True, 0)
         box.pack_start(line, False, False, 0)
 
-        box.pack_start(paging, False, False, 0)
-
         self.slice_apply = Gtk.CheckButton(label="сразу поставить на фон")
         self.slice_apply.set_active(True)
         box.pack_start(self.slice_apply, False, False, 0)
-
-        # правка владельца 28.11.2026, п. 6: нарезка живёт в блоке «кадр», а не в
-        # отдельной секции — имя кнопки то же, что `#wfSave` в макете
-        run = Gtk.Button(label="WallFit")
-        run.get_style_context().add_class("suggested-action")
-        run.connect("clicked", lambda *_: self._slice_run())
-        self.slice_run_btn = run
-        box.pack_start(run, False, False, 0)
 
         self.slice_status = self._label("", "mono")
         box.pack_start(self.slice_status, False, False, 0)
@@ -934,8 +1246,6 @@ class MainWindow(Gtk.ApplicationWindow):
             return self._let_page_scroll(combo)
         entry = Gtk.Entry()
         entry.set_hexpand(True)
-        if field.key == "monitors":
-            entry.set_text(str(wallfit.monitors_file()))
         if field.hint:
             entry.set_placeholder_text(field.hint)
         if field.kind == "file":
@@ -943,8 +1253,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self._narrow(entry)
             row.pack_start(entry, True, True, 0)
             pick = Gtk.Button(label="…")
-            pick.connect("clicked",
-                         lambda *_: self._pick_file(entry, save=field.key == "preview"))
+            pick.connect("clicked", lambda *_: self._pick_file(entry, save=False))
             row.pack_start(pick, False, False, 0)
             return row
         return entry
@@ -1065,7 +1374,7 @@ class MainWindow(Gtk.ApplicationWindow):
         В макете клавиш не было (стрелки уходят полю ввода в браузере), здесь они
         есть, но только пока фокус не в поле: каретка в тексте важнее списка.
         """
-        if self.pages.get_visible_child_name() != "wallfit":
+        if self.current_mode() != "wallfit":
             return False
         if event.keyval not in (Gdk.KEY_Left, Gdk.KEY_Right):
             return False
@@ -1073,6 +1382,17 @@ class MainWindow(Gtk.ApplicationWindow):
             return False
         self._step_file(-1 if event.keyval == Gdk.KEY_Left else 1)
         return True
+
+    def slice_values(self) -> dict:
+        """Рецепт нарезки: поля секции «кадр» + раскладка из меню «⋮» (п. 6).
+
+        Раскладка перестала быть полем рельса, но обязана доехать до
+        `fit --monitors` и попасть в хеш имени: два стола — два разных среза.
+        """
+        values = {key: self._field_text(widget)
+                  for key, widget in self.slice_fields.items()}
+        values[slicer.LAYOUT_KEY] = self.layout_path
+        return values
 
     def _slice_run(self):
         raw = (self.slice_entry.get_text() or "").strip()
@@ -1083,9 +1403,10 @@ class MainWindow(Gtk.ApplicationWindow):
         if not photo.is_file():
             self.slice_status.set_text(f"фото не найдено: {photo}")
             return
-        values = {key: self._field_text(widget) for key, widget in self.slice_fields.items()}
+        values = self.slice_values()
         apply_after = self.slice_apply.get_active()
         self.slice_run_btn.set_sensitive(False)
+        self._slicing = True
         self.slice_status.set_text("нарезка…")
 
         def done(text, ok):
@@ -1094,8 +1415,10 @@ class MainWindow(Gtk.ApplicationWindow):
             self.slice_status.get_style_context().remove_class("bad")
             self.slice_status.get_style_context().remove_class("good")
             self.slice_status.get_style_context().add_class("bad" if not ok else "good")
-            self.slice_run_btn.set_sensitive(True)
             self.refresh_all()
+            # доступность акцентной кнопки считается режимом: в библиотеке она ставит
+            self._slicing = False
+            self._apply_mode()
             return False
 
         def work():
@@ -1602,15 +1925,53 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _reprobe(self, *_):
         self.desk = None
+        path = Path(self.layout_path)
         try:
-            wallfit.write_layout()
+            wallfit.write_layout(path)
         except Exception as exc:
             self._say(f"снимок не обновлён: {exc}")
             return
-        self.desk = wallfit.probe()
+        self.desk = wallfit.probe(path)
         self._repaint()
         self.refresh_status()
         self._say(f"стол переснят: {self.desk.width_mm:g}×{self.desk.height_mm:g} мм")
+
+    def _pick_layout(self, *_):
+        """Пункт меню «раскладка…» (правка 28.11, вечер, п. 6): стол из другого снимка.
+
+        Файл проверяет движок, а не окно: отстаёт хотя бы на пиксель — отказ его
+        словами, и прежняя раскладка остаётся. Молча подставить чужой стол было бы
+        второй источник миллиметров.
+        """
+        dlg = Gtk.FileChooserDialog(title="Раскладка стола (wallfit probe --json)",
+                                    transient_for=self,
+                                    action=Gtk.FileChooserAction.OPEN)
+        dlg.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        dlg.add_button("Выбрать", Gtk.ResponseType.OK)
+        fmt = Gtk.FileFilter()
+        fmt.set_name("wallfit probe --json")
+        fmt.add_pattern("*.json")
+        dlg.add_filter(fmt)
+        start = Path(self.layout_path).expanduser().parent
+        if start.is_dir():
+            dlg.set_current_folder(str(start))
+        chosen = dlg.get_filename() if dlg.run() == Gtk.ResponseType.OK else None
+        dlg.destroy()
+        if not chosen:
+            return
+        try:
+            desk = wallfit.probe(Path(chosen))
+        except (wallfit.WallfitMissing, wallfit.WallfitRefused,
+                wallfit.WallfitGeometry) as exc:
+            self._say(f"раскладка не принята: {exc}")
+            return
+        self.desk = desk
+        self.layout_path = chosen
+        self._apply_gutters()
+        self.refresh_status()
+        self._repaint()
+        self._say(f"раскладка: {Path(chosen).name} · "
+                  f"{desk.width_mm:g}×{desk.height_mm:g} мм")
 
     # ------------------------------------------------------------------
     # Настройки

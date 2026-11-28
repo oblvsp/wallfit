@@ -122,12 +122,18 @@ class WindowPagingTest(unittest.TestCase):
         win._load_folder()
 
     def test_the_folder_row_lives_in_the_cutting_section(self):
-        """Листание — часть нарезки, а не библиотеки: в блоке «кадр», под превью."""
+        """Путь папки — в блоке «кадр», листание — на деке под предпросмотром (п. 2).
+
+        Утро 28.11 держало стрелки под полями; вечер того же дня переселил их в
+        транспорт «кассетного плеера», и проверяется здесь, что разделение не съехало
+        обратно в блок «кадр» и не уехало в библиотеку.
+        """
         win = self.make_window()
-        walked = list(_walk(win.sections["frame"], self.Gtk))
-        for name in ("folder_entry", "prev_btn", "next_btn", "folder_count"):
+        self.assertIn(win.folder_entry, list(_walk(win.sections["frame"], self.Gtk)))
+        deck = list(_walk(win.deck, self.Gtk))
+        for name in ("prev_btn", "next_btn", "folder_count"):
             with self.subTest(name=name):
-                self.assertIn(getattr(win, name), walked)
+                self.assertIn(getattr(win, name), deck)
 
     def test_paging_is_inert_until_there_are_two_photos(self):
         """Одна фотография — листать нечего; кнопка не должна вести в никуда."""
