@@ -350,3 +350,22 @@ fullscreen — `WallStudio` по центру, меню и кнопки `– ▢
 0 skipped, `Summary [ 67.397s]`; clippy в этом прогоне прошёл по кэшу (`Rust` не менялся
 после отдельного запуска после `touch $(git ls-files 'src/*.rs' 'tests/*.rs')` — 19 файлов,
 rc 0, предупреждений нет). `py_compile` по 46 Python-файлам (11 551 строка) — rc 0.
+
+## Дополнение 29.11.2026 (ночь): живой пункт меню переустановлен
+
+По команде владельца запущен `python3 wallgen/tools/install-menu.py` — rc 0, четыре строки вывода
+(два запускателя, иконка, пункт меню, «кэши обновлены»). `~/.local/share/applications/wallgen.desktop`
+до: 538 Б, mtime 2026-11-18 20:15:28, `Name=WallGen` / `Name[ru]=WallGen`; после: 544 Б,
+mtime 2026-11-29 01:39:43, права `755 vsp:vsp`, `Name=WallStudio` / `Name[ru]=WallStudio`, а
+`Exec=/home/<user>/.local/bin/wallgen-gui`, `Icon=wallgen` и `StartupWMClass=wallgen-gui` — прежние.
+`desktop-file-validate` — rc 0. `Gio.DesktopAppInfo` (то, чем читает меню) в `C.UTF-8` и
+`ru_RU.UTF-8`: `get_display_name()` = `WallStudio`, `should_show()` = `True`.
+
+Живая сверка: меню открывается по Super, поиск `wall` даёт строку **WallStudio** с иконкой приложения
+рядом с папкой `WallPapers` — снимок `/tmp/menu-2911b/evidence-menu.png` (кадр экрана 4024×1920,
+область меню 560×240+1225+980). Ловушка ввода: `xdotool type --clearmodifiers "wall"` без `--delay`
+в поле поиска меню теряет символы — в первом прогоне в поле осталось `wc`, и список результатов не
+появился; с `--delay 250` строка набирается целиком. Программно прочитать дерево меню не вышло:
+introspection-namespace `GMenu` на машине не установлен (`ValueError: Namespace GMenu not available`),
+так что подтверждение — снимком.
+
