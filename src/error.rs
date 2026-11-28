@@ -20,8 +20,15 @@ pub enum Error {
     #[error("cannot encode `{path}`: {reason}")]
     ImageEncode { path: PathBuf, reason: String },
 
-    #[error("source is too small: need {need:.2}x upscale, --allow-upscale is {allow:.2}x")]
-    SourceTooSmall { need: f64, allow: f64 },
+    #[error("source is too small: need {need:.4}x upscale limited by {limited_by}, --allow-upscale is {allow:.2}x")]
+    SourceTooSmall {
+        need: f64,
+        allow: f64,
+        /// Сторона стола (`width` / `height`) или флаг `--mm-per-px`, если
+        /// масштаб задан явно: при явном `need` не зависит от сторон источника,
+        /// и называть ось было бы выдумкой.
+        limited_by: &'static str,
+    },
 
     #[error(
         "framing leaves {gap_mm:.1} mm of the desk outside the photo; {}",

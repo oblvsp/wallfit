@@ -189,8 +189,13 @@ pub fn desk_fit(
             });
         }
     }
-    let mm_per_px =
-        explicit_mm_per_px.unwrap_or_else(|| (desk.width_mm / fw).max(desk.height_mm / fh));
+    let w_ratio = desk.width_mm / fw;
+    let h_ratio = desk.height_mm / fh;
+    // Ось, член `.max()`-а которой дал cover-масштаб: она же связывает и
+    // `need` (умножение на худшую плотность — общий множитель). На равенстве
+    // берётся то же плечо, что и `.max()`.
+    let cover_axis = if w_ratio >= h_ratio { "width" } else { "height" };
+    let mm_per_px = explicit_mm_per_px.unwrap_or_else(|| w_ratio.max(h_ratio));
     if !mm_per_px.is_finite() || mm_per_px <= 0.0 {
         return Err(Error::GeometryUnavailable {
             reason: format!("scale {mm_per_px} mm/px is not usable for this source and desk"),
@@ -222,7 +227,15 @@ pub fn desk_fit(
         });
     }
     if need > allow_upscale {
-        return Err(Error::SourceTooSmall { need, allow: allow_upscale });
+        return Err(Error::SourceTooSmall {
+            need,
+            allow: allow_upscale,
+            limited_by: if explicit_mm_per_px.is_some() {
+                "--mm-per-px"
+            } else {
+                cover_axis
+            },
+        });
     }
 
     let (u, v) = anchor.uv();
@@ -516,7 +529,7 @@ mod tests {
         let e = desk_fit((100, 40), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0, None)
             .expect_err("must fail");
         assert_eq!(e.rc(), 8);
-        assert!(matches!(e, Error::SourceTooSmall { need, allow } if (allow - 2.0).abs() < 1e-9 && need > 2.0), "{e}");
+        assert!(matches!(e, Error::SourceTooSmall { need, allow, .. } if (allow - 2.0).abs() < 1e-9 && need > 2.0), "{e}");
     }
 
     /// Кадрирование, при котором стол целиком не влезает в фото, — отказ, а
@@ -655,7 +668,7 @@ mod tests {
 
     #[rstest]
     // То же число обязано попадать в самотверждающееся сообщение:
-    // Error::SourceTooSmall { need, allow } на отказывающих источниках.
+    // Error::SourceTooSmall { need, allow, .. } на отказывающих источниках.
     #[case(1693, 1000, 2.0004640)]
     #[case(100, 40, 33.8678519)]
     #[case(1, 1, 3386.7851852)]
@@ -667,12 +680,41 @@ mod tests {
         let e = desk_fit((sw, sh), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0, None)
             .expect_err("дверь обязана отказать");
         assert_eq!(e.rc(), 8);
-        let Error::SourceTooSmall { need, allow } = e else {
+        let Error::SourceTooSmall { need, allow, .. } = e else {
             panic!("unexpected {e}");
         };
         assert!((need - want).abs() < 5e-4, "need {need} vs {want}");
         assert!((allow - 2.0).abs() < 1e-12, "{allow}");
         assert!(need > allow, "{need} не больше {allow}");
+    }
+
+    /// Отказ обязан называть число так, чтобы по нему было видно, *почему*
+    /// дверь закрылась: при `need 2.00x` и пороге `2.00x` текст утверждал
+    /// «нужно ровно столько, сколько разрешено», а два источника с разным
+    /// `need` давали побайтово равный отказ. Плюс называется сторона стола,
+    /// которая связала масштаб.
+    #[test]
+    fn refusal_names_four_decimals_and_the_limiting_axis() {
+        let wide = desk_fit((100, 40), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0, None)
+            .expect_err("893 мм стола в 100 px по ширине");
+        let tall = desk_fit((2000, 500), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0, None)
+            .expect_err("340 мм стола в 500 px по высоте");
+        assert_eq!(
+            wide.to_string(),
+            "source is too small: need 33.8679x upscale limited by width, --allow-upscale is 2.00x"
+        );
+        assert_eq!(
+            tall.to_string(),
+            "source is too small: need 2.5790x upscale limited by height, --allow-upscale is 2.00x"
+        );
+        // Явный `--mm-per-px` снимает выбор оси с источника: нужное растяжение
+        // задаёт флаг, и связывает тоже он.
+        let forced = desk_fit((4000, 2000), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0, Some(1.0))
+            .expect_err("1.0 мм/px при 3.79 px/mm");
+        assert_eq!(
+            forced.to_string(),
+            "source is too small: need 3.7926x upscale limited by --mm-per-px, --allow-upscale is 2.00x"
+        );
     }
 
     #[test]
@@ -798,7 +840,7 @@ mod tests {
         ] {
             let e = desk_fit((100, 40), &d, anchor, shift, 2.0, None).expect_err("малый источник");
             assert_eq!(e.rc(), 8, "{e}");
-            let Error::SourceTooSmall { need, allow } = e else { panic!("{e}") };
+            let Error::SourceTooSmall { need, allow, .. } = e else { panic!("{e}") };
             assert!((need - 33.8678519).abs() < 5e-4, "need {need}");
             assert!((allow - 2.0).abs() < 1e-12, "{allow}");
         }
@@ -893,7 +935,7 @@ mod tests {
                 assert!(passes, "need {} прошёл дверь allow {allow}", w.upscale());
                 assert!(w.upscale() <= allow, "{} не должен был пройти {allow}", w.upscale());
             }
-            Err(Error::SourceTooSmall { need, allow: got }) => {
+            Err(Error::SourceTooSmall { need, allow: got, .. }) => {
                 assert!(!passes, "need {need} не должен был отказать при allow {allow}");
                 assert_eq!(got, allow, "порог обязан попасть в сообщение");
                 assert!(need > allow, "{need} не больше {allow}");

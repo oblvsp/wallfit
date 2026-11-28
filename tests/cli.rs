@@ -421,6 +421,11 @@ fn three_monitor_desk_refuses_the_two_monitor_source_by_upscale() {
         .assert()
         .code(8);
     assert!(stderr(&o).contains("2.72"), "число апскейла обязано быть в отказе: {}", stderr(&o));
+    assert!(
+        stderr(&o).contains("upscale limited by "),
+        "отказ обязан называть, что связало масштаб: {}",
+        stderr(&o)
+    );
     assert!(!out.exists(), "при rc 8 файла быть не должно");
 }
 
