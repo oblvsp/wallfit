@@ -702,13 +702,41 @@ class MainWindow(Gtk.ApplicationWindow):
         self.slice_status = self._label("", "mono")
         box.pack_start(self.slice_status, False, False, 0)
 
+    def _let_page_scroll(self, widget):
+        """Колесо над полем-списком прокручивает страницу, а не меняет значение.
+
+        `Gtk.ComboBoxText` обрабатывает scroll-event сам и наружу его не выпускает:
+        на живом столе три щелчка вниз над «якорь» дали `golden` при неподвижном
+        рельсе, а стиль сдвинулась с `01-copper` на `02-raster`. Прокрутку отдаём
+        самому скроллу — свои шаги на неё заводить было бы второй источник правды.
+        """
+        widget.connect("scroll-event", self._scroll_rail)
+        return widget
+
+    def _scroll_rail(self, _widget, event):
+        """Колесо, отобранное у поля, уходит скроллу рельса.
+
+        Событие пересоздают: `emit` принимает `Gdk.Event` целиком, а то, что пришло
+        в хендлер, как `GdkEvent` не передаёт (`could not convert type EventScroll`).
+        `return True` здесь не формальность: без него класс-обработчик комбобокса
+        добирает событие и меняет активный пункт.
+        """
+        notch = Gdk.Event.new(Gdk.EventType.SCROLL)
+        notch.direction = event.direction
+        notch.delta_y = event.delta_y
+        notch.device = event.device
+        notch.window = event.window
+        notch.time = event.time
+        self.rail_scroll.emit("scroll-event", notch)
+        return True
+
     def _slicer_field(self, field):
         if field.kind == "choice":
             combo = Gtk.ComboBoxText()
             for value in field.choices:
                 combo.append(value, value if value else "как у движка")
             combo.set_active_id("")
-            return combo
+            return self._let_page_scroll(combo)
         entry = Gtk.Entry()
         entry.set_hexpand(True)
         if field.key == "monitors":
@@ -880,10 +908,12 @@ class MainWindow(Gtk.ApplicationWindow):
             self.mode_combo.append(slug, text)
         self.mode_combo.set_active_id(self.cfg.mode)
         self.mode_combo.connect("changed", self._on_mode_changed)
+        self._let_page_scroll(self.mode_combo)
         self._field_row(box, "режим", self.mode_combo)
 
         self.style_combo = Gtk.ComboBoxText()
         self._rebuild_style_combo()
+        self._let_page_scroll(self.style_combo)
         self._field_row(box, "стиль", self.style_combo)
 
         self.palette_menu = Gtk.MenuButton()

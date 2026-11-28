@@ -426,6 +426,13 @@ need 189.63x upscale, --allow-upscale is 0.00x`, а код 3 — собстве�
   `tests/fixtures/probe-three.json` перезаписана живым `wallfit probe --json` и сверена побайтово,
   а ожидания `tests/test_wallfit_adapter.py` и `tests/test_layout_plumbing.py` переведены на
   4024×1920 / 1203.0 мм;
+- правка 28.11.2026 (четвёртая): колесо над полем-списком прокручивает страницу.
+  `Gtk.ComboBoxText` обрабатывает scroll-event сам и наружу его не выпускает, поэтому на живом
+  окне 1500×700 три щелчка вниз над «якорь» давали `golden` при неподвижном рельсе (а над
+  «стилем» — `02-raster`). `_let_page_scroll` отбирает колесо у трёх combo-полей рельса и
+  пересылает событие скроллу; пересылать приходится новым событием — пришедшее в хендлер как
+  `GdkEvent` не передаётся, а без `return True` класс-обработчик комбобокса добирает его.
+  3 теста `tests/test_rail_scroll.py`, тестов 202;
 - правка 28.11.2026 (третья): пан и зум кадра на стадии страницы «wallfit». Обработчики
   `button-press|motion|release|scroll` на `Gtk.DrawingArea`, математика — `deskview.crop_from_fields`
   (три поля → `CropView` по формуле движка) и `deskview.wheel_step` (ставка макета
