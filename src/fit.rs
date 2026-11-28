@@ -694,7 +694,7 @@ mod tests {
     /// `need` давали побайтово равный отказ. Плюс называется сторона стола,
     /// которая связала масштаб.
     #[test]
-    fn refusal_names_four_decimals_and_the_limiting_axis() {
+    fn refusal_names_six_decimals_and_the_limiting_axis() {
         let wide = desk_fit((100, 40), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0, None)
             .expect_err("893 мм стола в 100 px по ширине");
         let tall = desk_fit((2000, 500), &authors_desk(), Anchor::Center, (0.0, 0.0), 2.0, None)
