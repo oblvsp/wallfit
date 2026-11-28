@@ -148,15 +148,21 @@ class Fold(unittest.TestCase):
         self.assertFalse(deskview.is_folded(1081))
         self.assertTrue(deskview.is_folded(1024))
 
-    def test_rail_gets_a_third_of_height(self):
-        """`minmax(0,1fr)` против `minmax(0,2fr)`: рельс — ровно треть, без запаса."""
-        self.assertEqual(deskview.rail_height(600), 200)
-        self.assertEqual(deskview.rail_height(1080), 360)
+    def test_rail_gets_half_the_height(self):
+        """Полоса рельса — половина высоты, а не треть как в оболочке.
 
-    def test_rail_never_grows_past_its_third(self):
-        """request в GTK = минимум: больше трети — и стадия перестанет тянуться."""
+        `minmax(0,1fr)`/`minmax(0,2fr)` в `wallfit-desk.html` мерили для рельса без
+        библиотеки. Живой замер 28.11.2026: в окне рельс держит ещё и список обоев
+        (210 px вместе с полем поиска и кнопками), и в трети полосы (299 px при окне
+        899 px) на поля режима оставалось ~90 px — две строки.
+        """
+        self.assertEqual(deskview.rail_height(600), 300)
+        self.assertEqual(deskview.rail_height(1080), 540)
+
+    def test_rail_never_grows_past_its_half(self):
+        """request в GTK = минимум: больше половины — и стадия перестанет тянуться."""
         for height in (0, 90, 540, 1280):
-            self.assertLessEqual(deskview.rail_height(height) * 3, height)
+            self.assertLessEqual(deskview.rail_height(height) * 2, height)
 
     def test_a_folded_window_still_shrinks(self):
         """Сумма запросов меньше высоты — иначе окно нельзя уменьшить до своего минимума."""

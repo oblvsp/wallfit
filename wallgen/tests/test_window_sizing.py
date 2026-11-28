@@ -21,7 +21,7 @@ from wallgen_app import deskview  # noqa: E402
 MAX_MIN_WIDTH = 960
 MAX_MIN_HEIGHT = 980
 
-SECTIONS = ("frame", "generate", "library", "rotation", "desk", "actions")
+SECTIONS = ("frame", "desk", "generate", "ai", "library")
 
 
 def _gtk():
@@ -85,14 +85,14 @@ class OneScreenTest(unittest.TestCase):
 
     # ---------------------------------------------------------- структура
 
-    def test_the_window_has_no_pages(self):
-        """Ни стека, ни переключателя: всё видно одновременно, как в оболочке."""
+    def test_the_pages_have_no_switcher_bar(self):
+        """Переключатель — кнопка «w» в шапке: полоска вкладок отняла бы высоту рельса."""
         win = self.make_window()
-        self.assertFalse(_has(win, self.Gtk.Stack, self.Gtk), "в окне остался Gtk.Stack")
+        self.assertIsInstance(win.pages, self.Gtk.Stack)
         self.assertFalse(_has(win, self.Gtk.StackSwitcher, self.Gtk))
 
-    def test_header_holds_the_menu_only(self):
-        """Оболочка вообще без шапки: в окне от неё — только title и меню."""
+    def test_header_holds_the_title_and_two_buttons(self):
+        """Оболочка вообще без шапки: в окне от неё — title, «w» и меню."""
         win = self.make_window()
         bar = win.get_titlebar()
         self.assertIsInstance(bar, self.Gtk.HeaderBar)
@@ -100,6 +100,7 @@ class OneScreenTest(unittest.TestCase):
                           "свой виджет в custom_title вытесняет заголовок окна")
         self.assertIn(win.menu_btn, bar.get_children())
         self.assertIsInstance(win.menu_btn, self.Gtk.MenuButton)
+        self.assertIn(win.mode_btn, bar.get_children())
 
     def test_rail_sections_and_their_order(self):
         """Порядок панелей инструментов задан, а не выпадает из dict."""
@@ -109,13 +110,21 @@ class OneScreenTest(unittest.TestCase):
             with self.subTest(section=key):
                 self.assertTrue(_has(box, self.Gtk.Label, self.Gtk), f"{key} пустая")
 
-    def test_rail_is_the_shell_width_and_scrolls_itself(self):
-        """Развёрнутый рельс = `340px` и скроллится сам, а не растягивает окно."""
+    def test_rail_is_the_shell_width_and_only_the_page_scrolls(self):
+        """Развёрнутый рельс = `340px`; прокручивается только страница режима.
+
+        Замер 28.11 на живом окне: когда рельс скроллится целиком, полоса кнопок
+        «поставить»/«удалить» уезжает за нижний край складки — до библиотеки надо
+        было доползти скроллом, чего оболочка не обещает.
+        """
         win = self.make_window()
         win._apply_layout(1400, 900)
         self.assertEqual(win.rail.get_size_request()[0], deskview.RAIL_W)
         self.assertIsInstance(win.rail_scroll, self.Gtk.ScrolledWindow)
-        self.assertIs(win.rail_scroll.get_child().get_children()[0], win.rail)
+        self.assertIs(win.rail_scroll.get_child().get_children()[0], win.pages)
+        self.assertIs(win.rail_scroll.get_parent(), win.rail)
+        self.assertIs(win.sections["library"].get_parent(), win.rail)
+        self.assertTrue(win.rail_scroll.get_vexpand())
 
     def test_stage_is_an_expanding_drawing_area(self):
         win = self.make_window()
@@ -193,13 +202,13 @@ class OneScreenTest(unittest.TestCase):
         win._apply_layout(1024, 1280)
         self.assertEqual(win.root.get_orientation(), self.Gtk.Orientation.VERTICAL)
         kids = win.root.get_children()
-        self.assertIs(kids[0], win.rail_scroll)
+        self.assertIs(kids[0], win.rail)
         self.assertEqual(win.rail.get_size_request()[0], -1)
 
     def test_folded_rail_gets_a_third_and_the_stage_the_rest(self):
         win = self.make_window()
         win._apply_layout(1000, 900)
-        self.assertEqual(win.rail_scroll.get_size_request()[1], deskview.rail_height(900))
+        self.assertEqual(win.rail.get_size_request()[1], deskview.rail_height(900))
         self.assertEqual(win.stage_column.get_size_request()[1], -1)
         self.assertTrue(win.stage_column.get_vexpand())
 
@@ -213,8 +222,22 @@ class OneScreenTest(unittest.TestCase):
         win._apply_layout(1000, 900)
         before = win.stage_column.get_preferred_size()[0].height
         win._apply_layout(1000, 400)
-        self.assertEqual(win.rail_scroll.get_size_request()[1], deskview.rail_height(400))
+        self.assertEqual(win.rail.get_size_request()[1], deskview.rail_height(400))
         self.assertLessEqual(before, deskview.STAGE_MIN_H + 200)
+
+    def test_the_library_is_pinned_at_the_bottom_of_the_band(self):
+        """Библиотека не участвует в скролле: треть полосы — её, остальное — странице.
+
+        Иначе в 299 px складки список с кнопками не влезает никогда: замер живого
+        окна 28.11 показал, что кнопки уезжают за край даже после полного скролла.
+        """
+        win = self.make_window()
+        win._apply_layout(1000, 900)
+        library_min = win.sections["library"].get_preferred_size()[0].height
+        band = deskview.rail_height(900)
+        self.assertLess(library_min, band,
+                        f"библиотека просит {library_min} px из {band} px полосы")
+        self.assertEqual(win.rail_scroll.get_size_request()[1], -1)
 
     def test_layout_switches_back_once_the_window_is_wide_again(self):
         win = self.make_window()
@@ -222,7 +245,7 @@ class OneScreenTest(unittest.TestCase):
         win._apply_layout(1400, 900)
         self.assertEqual(win.root.get_orientation(), self.Gtk.Orientation.HORIZONTAL)
         self.assertEqual(win.rail.get_size_request()[0], deskview.RAIL_W)
-        self.assertEqual(win.rail_scroll.get_size_request()[1], -1)
+        self.assertEqual(win.rail.get_size_request()[1], -1)
 
     # ------------------------------------------------------------ размеры
 

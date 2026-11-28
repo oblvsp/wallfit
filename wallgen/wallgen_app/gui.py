@@ -1,11 +1,13 @@
 """Графический интерфейс WallGen (GTK3).
 
-Одноэкранная раскладка взята из `tools/wallfit-desk.html`, где её согласовали:
-левый рельс шириной 340 px со всеми панелями инструментов, справа стадия (стол в
-миллиметрах) и под ней полоса статуса. Страниц нет — переключатель страниц прятал
-половину управления, а модалка нарезки повторяла то, что и так должно быть видно.
-Математика стадии живёт в `deskview` (без GTK, тестируется без дисплея); здесь
-только виджеты и отрисовка.
+Раскладка повторяет `tools/wallfit-desk.html`: слева рельс шириной 340 px, справа
+стадия (стол в миллиметрах) и под ней полоса статуса. В рельсе — страница одного из
+трёх режимов («wallfit» — нарезка, «wallgen» — генерация, «wallai» — заготовка под
+генерацию AI) и ниже библиотека, видимая в любом режиме. Переключатель — квадратная
+«w» в левом углу шапки: полоска вкладок съедает высоту рельса, а шесть секций в одном
+рельсе не влезали ни в одну панель. Оборот живёт в диалоге настроек, действия — в его
+меню. Математика стадии — в `deskview` (без GTK, тестируется без дисплея); здесь только
+виджеты и отрисовка.
 """
 
 from __future__ import annotations
@@ -30,15 +32,16 @@ MODES = [
     ("classic", "Classic — демосцена"),
 ]
 
-# секции рельса: (ключ, заголовок). Порядок = порядок на экране.
-SECTIONS = (
-    ("frame", "кадр · нарезка фото"),
-    ("generate", "генерация"),
-    ("library", "библиотека"),
-    ("rotation", "оборот"),
-    ("desk", "стол"),
-    ("actions", "действия"),
+# страницы рельса: (имя режима, ((ключ секции, заголовок), ...)). Порядок = порядок на экране.
+PAGES = (
+    ("wallfit", (("frame", "кадр · нарезка фото"), ("desk", "стол"))),
+    ("wallgen", (("generate", "генерация"),)),
+    ("wallai", (("ai", "генерация через AI"),)),
 )
+
+# библиотека — вне страниц: список обоев виден в любом режиме
+LIBRARY_TITLE = "библиотека"
+DEFAULT_MODE = "wallfit"
 
 
 def _bezel_summary(cfg) -> str:
@@ -194,6 +197,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.pixmap = None        # полотно обоев: сбрасывается при смене источника
         self.pixmap_path = None
         self._folded = None
+        self._settings_dlg = None
 
         self.variant = palettes.get(self.cfg.palette)
         apply_palette(self.variant.tokens)
@@ -205,7 +209,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.rail.set_size_request(deskview.RAIL_W, -1)
         self.rail_scroll = Gtk.ScrolledWindow()
         self.rail_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.rail_scroll.add(self.rail)
+        self.rail_scroll.set_vexpand(True)
         self.stage_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.stage_column.set_vexpand(True)
         self.stage = Gtk.DrawingArea()
@@ -221,18 +225,26 @@ class MainWindow(Gtk.ApplicationWindow):
         self.stage_column.pack_start(self.status_strip, False, False, 0)
 
         self.sections = {}
-        for key, title in SECTIONS:
-            self.sections[key] = self._section(title)
+        self.pages = Gtk.Stack()
+        self.pages.set_transition_type(Gtk.StackTransitionType.NONE)
+        for name, sections in PAGES:
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            for key, title in sections:
+                self.sections[key] = self._section(title, page)
+            self.pages.add_named(page, name)
+        self.pages.set_visible_child_name(DEFAULT_MODE)
+        self.rail_scroll.add(self.pages)
+        self.rail.pack_start(self.rail_scroll, True, True, 0)
+        self.sections["library"] = self._section(LIBRARY_TITLE)
 
         self._build_frame_section()
-        self._build_generate_section()
-        self._build_library_section()
-        self._build_rotation_section()
         self._build_desk_section()
-        self._build_actions_section()
+        self._build_generate_section()
+        self._build_ai_section()
+        self._build_library_section()
 
         self.set_titlebar(self._build_header())
-        self.root.pack_start(self.rail_scroll, False, False, 0)
+        self.root.pack_start(self.rail, False, False, 0)
         self.root.pack_start(self.stage_column, True, True, 0)
         self.add(self.root)
 
@@ -258,35 +270,67 @@ class MainWindow(Gtk.ApplicationWindow):
         self.css_provider = provider
 
     def _build_header(self):
-        """Шапка = заголовок + меню: переключателя страниц и кнопок здесь нет."""
+        """Шапка = переключатель режима слева, заголовок и меню справа."""
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
         hb.props.title = "WallGen"
         hb.props.subtitle = "стол измерен линейкой · нарезка и генерация в левом рельсе"
+
+        self.mode_btn = self._build_mode_button()
+        hb.pack_start(self.mode_btn)
 
         menu = Gtk.MenuButton()
         menu.set_tooltip_text("Действия")
         image = Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON)
         menu.add(image)
         menu_menu = Gtk.Menu()
+        items = {}
         for label, handler in (
-            ("Сгенерировать по всем стилям", self._generate_all),
-            ("Настройки…", self._open_settings),
-            ("Обновить", lambda *_: self.refresh_all()),
-            ("Переснять стол", self._reprobe),
-            ("Открыть папку обоев", lambda *_: desktop.open_folder(self.cfg.wall_path)),
-            ("Вернуть исходный фон", self._restore_original),
-            ("Пересобрать превью", self._rebuild_thumbs),
-            ("О программе", self._about),
+            ("сгенерировать по всем стилям", self._generate_all),
+            ("сменить сейчас", self._tick_now),
+            ("настройки…", self._open_settings),
+            ("обновить", lambda *_: self.refresh_all()),
+            ("переснять стол", self._reprobe),
+            ("открыть папку обоев", lambda *_: desktop.open_folder(self.cfg.wall_path)),
+            ("вернуть исходный фон", self._restore_original),
+            ("удалить все сгенерированные", self._delete_all),
+            ("пересобрать превью", self._rebuild_thumbs),
+            ("о программе", self._about),
         ):
             item = Gtk.MenuItem(label=label)
             item.connect("activate", handler)
             menu_menu.append(item)
+            items[label] = item
+        self.menu_delete_all = items["удалить все сгенерированные"]
         menu_menu.show_all()
         menu.set_popup(menu_menu)
         self.menu_btn = menu
         hb.pack_end(menu)
         return hb
+
+    def _build_mode_button(self):
+        """Квадратная «w»: режимы переключаются списком, а не видны все сразу."""
+        btn = Gtk.MenuButton()
+        btn.set_label("w")
+        btn.set_tooltip_text("Режим: нарезка / генерация / AI")
+        btn.set_size_request(34, -1)
+        menu = Gtk.Menu()
+        group = []
+        for name, _sections in PAGES:
+            item = Gtk.RadioMenuItem.new_with_label(group, name)
+            group.append(item)
+            item.set_active(name == self.pages.get_visible_child_name())
+            item.connect("activate", lambda _w, n=name: self.set_mode(n))
+            menu.append(item)
+        menu.show_all()
+        btn.set_popup(menu)
+        return btn
+
+    def set_mode(self, name: str):
+        self.pages.set_visible_child_name(name)
+        self._say(f"режим: {name}")
+        self.stage.queue_draw()
+        return False
 
     def _build_status(self):
         """Полоса под стадией: что нарисовано, чем ответила нарезка, по одному числу в строке."""
@@ -305,13 +349,13 @@ class MainWindow(Gtk.ApplicationWindow):
         strip.pack_start(line, False, False, 0)
         return strip
 
-    def _section(self, title: str) -> Gtk.Box:
+    def _section(self, title: str, parent: Gtk.Widget = None) -> Gtk.Box:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         head = Gtk.Label(label=title.upper())
         head.get_style_context().add_class("section-title")
         head.set_xalign(0)
         box.pack_start(head, False, False, 0)
-        self.rail.pack_start(box, False, False, 0)
+        (parent if parent is not None else self.rail).pack_start(box, False, False, 0)
         box.show_all()
         return box
 
@@ -334,27 +378,28 @@ class MainWindow(Gtk.ApplicationWindow):
         """Складка как `@media (max-width:1080px)`: рельс сверху, стадия ниже.
 
         Стадию не просим ничего: `set_size_request` — это минимум, и с минимумом
-        2/3 высоты окно нельзя было бы уменьшить. Рельс держит треть, всё
-        остальное забирает стадия через vexpand — ровно как `1fr`/`2fr` в CSS.
+        2/3 высоты окно нельзя было бы уменьшить. Рельс держит полосу
+        `deskview.rail_height`, всё остальное забирает стадия через vexpand — ровно
+        как `1fr`/`2fr` в CSS. Внутри рельса тянется только страница режима:
+        библиотека прижата к его нижнему краю и в скролле не участвует.
         """
         folded = deskview.is_folded(width)
         if folded == self._folded:
             if folded:
-                self.rail_scroll.set_size_request(-1, deskview.rail_height(height))
+                self.rail.set_size_request(-1, deskview.rail_height(height))
             return
         self._folded = folded
         for child in self.root.get_children():
             self.root.remove(child)
+        self.rail_scroll.set_size_request(-1, -1)
         if folded:
             self.root.set_orientation(Gtk.Orientation.VERTICAL)
-            self.rail.set_size_request(-1, -1)
-            self.rail_scroll.set_size_request(-1, deskview.rail_height(height))
+            self.rail.set_size_request(-1, deskview.rail_height(height))
         else:
             self.root.set_orientation(Gtk.Orientation.HORIZONTAL)
             self.rail.set_size_request(deskview.RAIL_W, -1)
-            self.rail_scroll.set_size_request(-1, -1)
         self.stage_column.set_size_request(-1, -1)
-        self.root.pack_start(self.rail_scroll, False, False, 0)
+        self.root.pack_start(self.rail, False, False, 0)
         self.root.pack_start(self.stage_column, True, True, 0)
         self.root.show_all()
         self.stage.queue_draw()
@@ -641,6 +686,32 @@ class MainWindow(Gtk.ApplicationWindow):
         self.gen_status = self._label("", "mono")
         box.pack_start(self.gen_status, False, False, 0)
 
+    # ------------------------------------------------------------------
+    # Секция «wallai» — заготовка под генерацию обоев через AI
+
+    def _build_ai_section(self):
+        box = self.sections["ai"]
+        box.pack_start(
+            self._label("AI-бэкенд не подключён: эти поля пока ни на что не влияют, "
+                        "генерировать нечем. Здесь нет ни сети, ни моделей."),
+            False, False, 0)
+        self.ai_fields = {}
+        for key, name, placeholder in (
+            ("provider", "провайдер", "например, ollama"),
+            ("model", "модель", "например, sd-turbo"),
+            ("prompt", "промпт", "что рисовать"),
+            ("size", "размер", "например, 4024x1920"),
+        ):
+            entry = Gtk.Entry()
+            entry.set_placeholder_text(placeholder)
+            self.ai_fields[key] = entry
+            self._field_row(box, name, entry)
+        run = Gtk.Button(label="сгенерировать через AI")
+        run.set_sensitive(False)
+        run.set_tooltip_text("кнопка станет активна, когда появится бэкенд")
+        self.ai_run_btn = run
+        box.pack_start(run, False, False, 0)
+
     def _field_row(self, box, label_text, widget, extra=None):
         name = Gtk.Label(label=label_text)
         name.set_xalign(0)
@@ -711,7 +782,6 @@ class MainWindow(Gtk.ApplicationWindow):
         self.cfg.mode = mode
         save_config(self.cfg)
         self._rebuild_style_combo()
-        self._rebuild_style_checks()
         self._say(f"режим: {dict(MODES).get(mode, mode)}")
 
     def _scope_styles(self):
@@ -791,9 +861,28 @@ class MainWindow(Gtk.ApplicationWindow):
     def _build_library_section(self):
         box = self.sections["library"]
         self.filter_entry = Gtk.SearchEntry()
-        self.filter_entry.set_placeholder_text("поиск по имени…")
+        self.filter_entry.set_placeholder_text("поиск…")
         self.filter_entry.connect("search-changed", lambda *_: self._reload_lib())
-        box.pack_start(self.filter_entry, False, False, 0)
+
+        self.btn_apply = Gtk.Button(label="поставить")
+        self.btn_apply.get_style_context().add_class("suggested-action")
+        self.btn_apply.set_tooltip_text("сделать выбранный файл фоном стола")
+        self.btn_apply.connect("clicked", self._apply_selected)
+        self.btn_apply.set_sensitive(False)
+        self.btn_delete = Gtk.Button(label="удалить")
+        self.btn_delete.get_style_context().add_class("destructive")
+        self.btn_delete.set_tooltip_text("удалить выбранный сгенерированный файл")
+        self.btn_delete.connect("clicked", self._delete_selected)
+        self.btn_delete.set_sensitive(False)
+
+        # поиск и обе кнопки — в одной строке: рельс прижат к нижнему краю полосы,
+        # и лишняя строка отнимает место у полей режима
+        line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        line.get_style_context().add_class("row")
+        line.pack_start(self.filter_entry, True, True, 0)
+        line.pack_start(self.btn_apply, False, False, 0)
+        line.pack_start(self.btn_delete, False, False, 0)
+        box.pack_start(line, False, False, 0)
 
         self.lib_store = Gtk.ListStore(str, object)
         self.lib_view = Gtk.TreeView(model=self.lib_store)
@@ -804,7 +893,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.lib_view.connect("row-activated", lambda *_: self._apply_selected())
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scroll.set_size_request(-1, 180)
+        scroll.set_size_request(-1, 120)
         scroll.add(self.lib_view)
         box.pack_start(scroll, False, False, 0)
         self.lib_count = self._label("", "mono")
@@ -905,10 +994,24 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh_all()
 
     # ------------------------------------------------------------------
-    # Секция «оборот»
+    # Оборот — внутри диалога настроек
 
-    def _build_rotation_section(self):
-        box = self.sections["rotation"]
+    def _settings_rotation(self):
+        """Панель «оборот + комфорт»: что крутить, сколько хранить, чем жертвовать.
+
+        В рельсе этой секции больше нет — шесть секций подряд не влезали в полосу
+        складки, и до библиотеки нельзя было доползти.
+        """
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_border_width(16)
+        head = Gtk.Label(label="ОБОРОТ И КОМФОРТ", xalign=0)
+        head.get_style_context().add_class("section-title")
+        box.pack_start(head, False, False, 0)
+
+        self.comfort_check = Gtk.CheckButton(label="гасить яркость слишком контрастных обоев")
+        self.comfort_check.set_active(self.cfg.comfort)
+        box.pack_start(self.comfort_check, False, False, 0)
+
         self.keep_spin = Gtk.SpinButton.new_with_range(1, 200, 1)
         self.keep_spin.set_value(self.cfg.keep)
         self._field_row(box, "хранить", self.keep_spin)
@@ -925,14 +1028,9 @@ class MainWindow(Gtk.ApplicationWindow):
         box.pack_start(style_scroll, False, False, 0)
         self.style_checks = {}
         self._rebuild_style_checks()
-
-        save = Gtk.Button(label="сохранить оборот")
-        save.get_style_context().add_class("suggested-action")
-        save.connect("clicked", self._save_generation)
-        now = Gtk.Button(label="сменить сейчас")
-        now.set_tooltip_text("сгенерировать и поставить следующий кадр вручную")
-        now.connect("clicked", self._tick_now)
-        self._row(box, save, now)
+        box.pack_start(
+            self._label("стили берутся из режима секции «генерация»"), False, False, 0)
+        return box
 
     def _rebuild_style_checks(self):
         for child in self.style_box.get_children():
@@ -943,21 +1041,10 @@ class MainWindow(Gtk.ApplicationWindow):
         for slug, (title, note) in available.items():
             check = Gtk.CheckButton(label=f"{title} — {note}")
             check.set_active(slug in selected)
+            check.connect("toggled", self._sync_apply)
             self.style_checks[slug] = check
             self.style_box.add(check)
         self.style_box.show_all()
-
-    def _save_generation(self, *_):
-        cfg = self.cfg
-        cfg.keep = self.keep_spin.get_value_as_int()
-        cfg.regenerate = self.regen_check.get_active()
-        cfg.styles = [slug for slug, chk in self.style_checks.items() if chk.get_active()]
-        if not cfg.styles:
-            self._say("нужен хотя бы один стиль в ротации")
-            return
-        save_config(cfg)
-        self.refresh_status()
-        self._say("оборот сохранён")
 
     def _tick_now(self, *_):
         self._say("выполняю цикл…")
@@ -1011,55 +1098,47 @@ class MainWindow(Gtk.ApplicationWindow):
         self._say(f"стол переснят: {self.desk.width_mm:g}×{self.desk.height_mm:g} мм")
 
     # ------------------------------------------------------------------
-    # Секция «действия»
-
-    def _build_actions_section(self):
-        box = self.sections["actions"]
-        self.btn_apply = Gtk.Button(label="поставить выбранное")
-        self.btn_apply.get_style_context().add_class("suggested-action")
-        self.btn_apply.connect("clicked", self._apply_selected)
-        self.btn_apply.set_sensitive(False)
-        self.btn_delete = Gtk.Button(label="удалить выбранное")
-        self.btn_delete.connect("clicked", self._delete_selected)
-        self.btn_delete.set_sensitive(False)
-        self.btn_delete_all = Gtk.Button(label="удалить все сгенерированные")
-        self.btn_delete_all.get_style_context().add_class("destructive")
-        self.btn_delete_all.connect("clicked", self._delete_all)
-        restore = Gtk.Button(label="вернуть исходный фон")
-        restore.connect("clicked", self._restore_original)
-        folder = Gtk.Button(label="открыть папку обоев")
-        folder.connect("clicked", lambda *_: desktop.open_folder(self.cfg.wall_path))
-        settings_btn = Gtk.Button(label="настройки…")
-        settings_btn.connect("clicked", self._open_settings)
-        for b in (self.btn_apply, self.btn_delete, self.btn_delete_all, restore,
-                  folder, settings_btn):
-            box.pack_start(b, False, False, 0)
-
-    # ------------------------------------------------------------------
     # Настройки
 
-    def _open_settings(self, *_):
-        try:
-            layout = service.layout_for(self.cfg)
-        except Exception as exc:
-            self._say(f"настройки не открыты: {exc}")
-            return
+    def _settings_dialog(self):
+        """Диалог собирается, но не запускается: `run()` блокирует до ответа, а тест
+        обязан заглянуть внутрь панелей."""
         dlg = Gtk.Dialog(title="Настройки WallGen", transient_for=self, modal=True)
         dlg.set_default_size(660, -1)
         dlg.add_button("Отмена", Gtk.ResponseType.CANCEL)
         dlg.add_button("Применить", Gtk.ResponseType.APPLY)
         dlg.set_default_response(Gtk.ResponseType.APPLY)
+        self._settings_dlg = dlg
+        area = dlg.get_content_area()
+        area.pack_start(self._settings_geometry(), False, False, 0)
+        area.pack_start(self._settings_rotation(), False, False, 0)
+        dlg.show_all()
+        self._sync_apply()
+        return dlg
 
+    def _open_settings(self, *_):
+        dlg = self._settings_dialog()
+        response = dlg.run()
+        dlg.destroy()
+        if response == Gtk.ResponseType.APPLY:
+            self._apply_settings()
+
+    def _settings_geometry(self):
         grid = Gtk.Grid(column_spacing=14, row_spacing=10)
         grid.set_border_width(16)
-
         row = 0
         grid.attach(Gtk.Label(label="Мониторы", xalign=0), 0, row, 1, 1)
         grid.attach(Gtk.Label(label="рамка, мм", xalign=0), 1, row, 1, 1)
         grid.attach(Gtk.Label(label="верх панели, мм", xalign=0), 2, row, 1, 1)
         row += 1
         self.bezel_spins = {}
-        tops = {}
+        self._tops = {}
+        try:
+            layout = service.layout_for(self.cfg)
+        except Exception as exc:
+            grid.attach(self._label(f"мониторы не прочитаны: {exc}", "hint"),
+                        0, row, 3, 1)
+            return grid
         for mon in sorted(layout.monitors, key=lambda m: m.x):
             label = Gtk.Label(label=f"{mon.name} · {mon.w}×{mon.h}", xalign=0)
             label.set_margin_start(12)
@@ -1085,17 +1164,12 @@ class MainWindow(Gtk.ApplicationWindow):
             check.connect(
                 "toggled", lambda chk, sp: sp.set_sensitive(chk.get_active()), top_spin
             )
+            check.connect("toggled", self._sync_apply)
             box.pack_start(check, False, False, 0)
             box.pack_start(top_spin, False, False, 0)
             grid.attach(box, 2, row, 1, 1)
-            tops[mon.name] = (check, top_spin)
+            self._tops[mon.name] = (check, top_spin)
             row += 1
-
-        grid.attach(Gtk.Label(label="Комфорт", xalign=0), 0, row, 1, 1)
-        self.comfort_check = Gtk.CheckButton(label="гасить яркость слишком контрастных обоев")
-        self.comfort_check.set_active(self.cfg.comfort)
-        grid.attach(self.comfort_check, 1, row, 1, 1)
-        row += 1
 
         hint = Gtk.Label(
             label="Рамка не закрывает пиксели экрана — она задаёт зазор между корпусами. "
@@ -1104,39 +1178,41 @@ class MainWindow(Gtk.ApplicationWindow):
             "Верх панели меряют линейкой вниз от самой высокой кромки стола. "
             "Без него стол считается по строкам канвы и ошибается на десятки "
             "миллиметров; задавать его надо сразу у всех мониторов.\n"
-            "Палитра — в секции «генерация»: она красит обои, но не окно."
+            "Палитра — в режиме «wallgen»: она красит обои, но не окно."
         )
         hint.set_xalign(0)
         hint.set_line_wrap(True)
         hint.get_style_context().add_class("hint")
         grid.attach(hint, 0, row, 3, 1)
+        return grid
 
-        def sync_apply(*_):
-            given = sum(1 for check, _ in tops.values() if check.get_active())
-            dlg.set_response_sensitive(
-                Gtk.ResponseType.APPLY, given in (0, len(tops))
-            )
+    def _sync_apply(self, *_):
+        """«Применить» активно, только если верха заданы у всех мониторов или ни у
+        одного и в ротации остался хотя бы один стиль."""
+        dlg = self._settings_dlg
+        if dlg is None:
+            return
+        given = sum(1 for check, _ in self._tops.values() if check.get_active())
+        ok = given in (0, len(self._tops)) and any(
+            chk.get_active() for chk in self.style_checks.values())
+        dlg.set_response_sensitive(Gtk.ResponseType.APPLY, ok)
 
-        for check, _ in tops.values():
-            check.connect("toggled", sync_apply)
-        sync_apply()
-
-        dlg.get_content_area().add(grid)
-        dlg.show_all()
-        response = dlg.run()
-        if response == Gtk.ResponseType.APPLY:
-            self.cfg.bezels = {name: spin.get_value() for name, spin in self.bezel_spins.items()}
-            self.cfg.top_mm = {
-                name: spin.get_value()
-                for name, (check, spin) in tops.items()
-                if check.get_active()
-            }
-            self.cfg.comfort = self.comfort_check.get_active()
-            save_config(self.cfg)
-            self._say("настройки сохранены")
-            self.desk = None
-            self.refresh_status()
-        dlg.destroy()
+    def _apply_settings(self):
+        cfg = self.cfg
+        cfg.bezels = {name: spin.get_value() for name, spin in self.bezel_spins.items()}
+        cfg.top_mm = {
+            name: spin.get_value()
+            for name, (check, spin) in self._tops.items()
+            if check.get_active()
+        }
+        cfg.comfort = self.comfort_check.get_active()
+        cfg.keep = self.keep_spin.get_value_as_int()
+        cfg.regenerate = self.regen_check.get_active()
+        cfg.styles = [slug for slug, chk in self.style_checks.items() if chk.get_active()]
+        save_config(cfg)
+        self._say("настройки сохранены")
+        self.desk = None
+        self.refresh_status()
 
     # ------------------------------------------------------------------
     # Общее
@@ -1196,7 +1272,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def refresh_library(self):
         self.items = service.library(self.cfg)
-        self.btn_delete_all.set_sensitive(any(i.kind == "generated" for i in self.items))
+        self.menu_delete_all.set_sensitive(any(i.kind == "generated" for i in self.items))
         self._reload_lib()
 
     def refresh_status(self):

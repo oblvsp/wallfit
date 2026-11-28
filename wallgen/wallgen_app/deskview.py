@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from .wallfit import Desk
@@ -79,9 +80,156 @@ def is_folded(width: int) -> bool:
 
 
 def rail_height(view_h: int) -> int:
-    """Полоса рельса на складке: треть высоты (`minmax(0,1fr)` против `minmax(0,2fr)`).
+    """Полоса рельса на складке: половина высоты окна.
+
+    В оболочке это `minmax(0,1fr)` против `minmax(0,2fr)` — треть, но там в рельсе
+    только поля кадра. Здесь к ним добавился закреплённый список обоев: в трети
+    полосы на режим оставалось ~90 px, то есть две строки полей.
 
     Фloor здесь нарочно нет: request в GTK — это минимум, а с минимумом окно
     перестало бы ужиматься ниже текущей высоты.
     """
-    return max(view_h // 3, 0)
+    return max(view_h // 2, 0)
+
+
+# ---------------------------------------------------------------------------
+# Кадр: окно стола на фотографии
+
+
+SNAP_MM = 3.0  # радиус магнита, `const SNAP_MM = 3`
+
+
+@dataclass(frozen=True)
+class Rect:
+    x: float
+    y: float
+    w: float
+    h: float
+
+
+@dataclass(frozen=True)
+class CropView:
+    """Кадр относительно стола.
+
+    `x_px` — координата фотографии, попадающая в левый верхний угол стола;
+    `mm_per_px` — сколько миллиметров стола даёт один пиксель кадра.
+    """
+
+    mm_per_px: float
+    x_px: float
+    y_px: float
+
+    def pan(self, dx_mm: float, dy_mm: float) -> "CropView":
+        """Тяга на `dx_mm` вправо уводит кадр влево: стол стоит, кадр едет."""
+        return CropView(
+            self.mm_per_px,
+            self.x_px - dx_mm / self.mm_per_px,
+            self.y_px - dy_mm / self.mm_per_px,
+        )
+
+    def zoom_at(self, factor: float, rel_mm_x: float, rel_mm_y: float) -> "CropView":
+        """Масштаб вокруг точки стола: `rel_mm` — миллиметры от левого верха стола."""
+        if factor <= 0:
+            return self
+        mpp = self.mm_per_px * factor
+        return CropView(
+            mpp,
+            self.x_px + rel_mm_x / self.mm_per_px - rel_mm_x / mpp,
+            self.y_px + rel_mm_y / self.mm_per_px - rel_mm_y / mpp,
+        )
+
+    def src_rect(self, desk: Desk, panel) -> Rect:
+        """Окно источника панели в пикселях кадра — то, что из него вырезают."""
+        inv = 1.0 / self.mm_per_px
+        return Rect(
+            self.x_px + (panel.mm_rect[0] - desk.left_mm) * inv,
+            self.y_px + (panel.mm_rect[1] - desk.top_mm) * inv,
+            panel.mm_rect[2] * inv,
+            panel.mm_rect[3] * inv,
+        )
+
+    def photo_rect(self, desk: Desk, img_w: int, img_h: int) -> Rect:
+        """Тот же прямоугольник, но в миллиметрах стола: что кадр накрывает."""
+        return Rect(
+            desk.left_mm - self.x_px * self.mm_per_px,
+            desk.top_mm - self.y_px * self.mm_per_px,
+            img_w * self.mm_per_px,
+            img_h * self.mm_per_px,
+        )
+
+    def snap(self, desk: Desk, img_w: int, img_h: int,
+             tol_mm: float = SNAP_MM) -> "CropView":
+        """Магнит краёв кадра к краям панелей, как `snap()` в оболочке."""
+        inv = 1.0 / self.mm_per_px
+        tol = tol_mm * inv
+
+        def run(cur: float, length: int, base: float, i: int, w: int) -> float:
+            offs = []
+            for p in desk.panels:
+                offs.append((p.mm_rect[i] - base) * inv)
+                offs.append((p.mm_rect[i] + p.mm_rect[w] - base) * inv)
+            best = None
+            for off in offs:
+                for edge in (0, length):
+                    cand = edge - off
+                    d = cand - cur
+                    if abs(d) <= tol and (best is None or abs(d) < best[0]):
+                        best = (abs(d), cand)
+            return cur if best is None else best[1]
+
+        return CropView(
+            self.mm_per_px,
+            run(self.x_px, img_w, desk.left_mm, 0, 2),
+            run(self.y_px, img_h, desk.top_mm, 1, 3),
+        )
+
+    def to_fields(self) -> dict:
+        """Три числа кадра как флаги `wallfit fit`: масштаб, фокус 0,0 и сдвиг в мм.
+
+        Порядок цифр — из оболочки: масштаб печатается шестью знаками, а `shift`
+        считается уже по напечатанному масштабу, иначе рецепт и превью разошлись
+        бы на долю пикселя.
+        """
+        printed = float(f"{self.mm_per_px:.6f}")
+        return {
+            "mm_per_px": f"{printed:.6f}",
+            "focus": "0,0",
+            "shift": f"{_mm3(self.x_px * printed)},{_mm3(self.y_px * printed)}",
+        }
+
+
+def _mm3(value: float) -> str:
+    """Миллиметры как в оболочке: три знака, а «минус ноль» — просто ноль."""
+    rounded = round(value * 1000) / 1000
+    return f"{0 if rounded == 0 else rounded:.3f}"
+
+
+def worst_px_per_mm(desk: Desk) -> float:
+    """Самый плотный монитор стола: по нему считается режим 1:1."""
+    values = [v for panel in desk.panels for v in panel.px_per_mm if math.isfinite(v)]
+    return max(values) if values else 1.0
+
+
+def _centered(desk: Desk, mm_per_px: float, img_w: int, img_h: int) -> CropView:
+    return CropView(
+        mm_per_px,
+        (img_w - desk.width_mm / mm_per_px) / 2,
+        (img_h - desk.height_mm / mm_per_px) / 2,
+    )
+
+
+def fit_cover(desk: Desk, img_w: int, img_h: int) -> CropView:
+    """Кадр закрывает весь стол, лишнее обрезается."""
+    return _centered(desk, max(desk.width_mm / img_w, desk.height_mm / img_h),
+                     img_w, img_h)
+
+
+def fit_contain(desk: Desk, img_w: int, img_h: int) -> CropView:
+    """Кадр целиком внутри стола: панели вне него движок не накроет."""
+    return _centered(desk, min(desk.width_mm / img_w, desk.height_mm / img_h),
+                     img_w, img_h)
+
+
+def one_to_one(desk: Desk) -> CropView:
+    """Пиксель кадра = пиксель экрана самого плотного монитора, без смещения."""
+    return CropView(1.0 / worst_px_per_mm(desk), 0.0, 0.0)
