@@ -1,9 +1,9 @@
-"""Режимы окна: три страницы, переключатель «w» слева и библиотека вне страниц.
+"""Режимы окна: три страницы и список «WallStudio» в шапке.
 
-Решение владельца от 28.11.2026: шесть секций в одном рельсе превратились в
-восемь экранов, до библиотеки нельзя было доползти, а кадр резался вслепую.
-Теперь рельс = страница одного из трёх режимов + всегда видимая библиотека,
-переключатель — квадратная кнопка «w» в левом углу шапки.
+Решение владельца от 28.11.2026 (правки, п. 1–2): шесть секций в одном рельсе
+превратились в восемь экранов, до библиотеки нельзя было доползти, а кадр резался
+вслепую. Теперь рельс = страница одного из трёх режимов, а режим и библиотека
+обоев лежат в списке кнопки «WallStudio» в левом углу шапки.
 """
 
 import os
@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tests.test_window_sizing import _has, _walk  # noqa: E402
+from tests.test_window_sizing import _walk  # noqa: E402
 
 MODES = ("wallfit", "wallgen", "wallai")
 
@@ -87,21 +87,26 @@ class ModesTest(unittest.TestCase):
 
     # ------------------------------------------------------- переключатель
 
-    def test_the_mode_button_is_a_square_w_on_the_left(self):
+    def test_the_mode_button_is_wallstudio_on_the_left(self):
         win = self.make_window()
         bar = win.get_titlebar()
         btn = win.mode_btn
         self.assertIsInstance(btn, self.Gtk.MenuButton)
-        self.assertEqual(btn.get_label(), "w")
+        self.assertEqual(btn.get_label(), "WallStudio")
         # `child_get_property` возвращает int, а не член enum
         self.assertEqual(bar.child_get_property(btn, "pack-type"),
                          int(self.Gtk.PackType.START))
 
-    def test_the_mode_menu_lists_the_three_modes(self):
+    def test_the_mode_list_names_the_three_modes(self):
+        """Список = `#studioPop`: три `input[name=mode]`, а не меню из «w»."""
         win = self.make_window()
-        labels = [i.get_label() for i in win.mode_btn.get_popup().get_children()
-                  if isinstance(i, self.Gtk.MenuItem)]
-        self.assertEqual(sorted(labels), sorted(MODES))
+        self.assertIsNone(win.mode_btn.get_popup(), "от «w» осталась выпадающая менюшка")
+        labels = [w.get_label() for w in _walk(win.mode_btn.get_popover(), self.Gtk)
+                  if isinstance(w, self.Gtk.RadioButton)]
+        self.assertEqual(len(labels), len(MODES))
+        for name in MODES:
+            self.assertIn(True, [name in text for text in labels],
+                          f"режима {name} нет в списке: {labels}")
 
     def test_picking_a_mode_shows_its_page(self):
         win = self.make_window()
@@ -115,27 +120,23 @@ class ModesTest(unittest.TestCase):
 
     # ---------------------------------------------------------- библиотека
 
-    def test_the_library_is_visible_in_every_mode(self):
-        """Библиотека вне стека: переключение режима не прячет список."""
+    def test_the_library_is_in_the_header_list_not_in_the_rail(self):
+        """П. 1: список обоев вне страниц и вне рельса — в нём остаётся место полям."""
         win = self.make_window()
+        pop = list(_walk(win.mode_btn.get_popover(), self.Gtk))
+        self.assertTrue(any(w is win.lib_box for w in pop),
+                        "библиотека не в списке шапки")
         for name in MODES:
             with self.subTest(mode=name):
                 win.set_mode(name)
-                self.assertNotIn(
-                    win.sections["library"],
-                    list(_walk(win.pages, self.Gtk)),
-                    "список обоев спрятан внутри страницы режима",
-                )
-                self.assertNotIn(
-                    win.sections["library"],
-                    list(_walk(win.rail_scroll, self.Gtk)),
-                    "список уехал в прокручиваемую область и виден не всегда",
-                )
-                self.assertTrue(_has(win.rail, self.Gtk.TreeView, self.Gtk))
+                self.assertNotIn(win.lib_box, list(_walk(win.pages, self.Gtk)),
+                                 "список обоев спрятан внутри страницы режима")
+                self.assertNotIn(win.lib_box, list(_walk(win.rail, self.Gtk)),
+                                 "список остался в рельсе")
 
     def test_apply_and_delete_stay_next_to_the_list(self):
         win = self.make_window()
-        walked = list(_walk(win.sections["library"], self.Gtk))
+        walked = list(_walk(win.lib_box, self.Gtk))
         self.assertIn(win.btn_apply, walked)
         self.assertIn(win.btn_delete, walked)
 

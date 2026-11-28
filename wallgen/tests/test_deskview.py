@@ -148,26 +148,128 @@ class Fold(unittest.TestCase):
         self.assertFalse(deskview.is_folded(1081))
         self.assertTrue(deskview.is_folded(1024))
 
-    def test_rail_gets_half_the_height(self):
-        """Полоса рельса — половина высоты, а не треть как в оболочке.
+    def test_rail_gets_the_shell_third(self):
+        """Полоса рельса = `minmax(0,1fr)` из складки, а не половина.
 
-        `minmax(0,1fr)`/`minmax(0,2fr)` в `wallfit-desk.html` мерили для рельса без
-        библиотеки. Живой замер 28.11.2026: в окне рельс держит ещё и список обоев
-        (210 px вместе с полем поиска и кнопками), и в трети полосы (299 px при окне
-        899 px) на поля режима оставалось ~90 px — две строки.
+        Половину требовал закреплённый внизу список обоев: в 299 px полосы при окне
+        899 px на поля режима оставалось ~90 px (замер 28.11.2026). Правка п. 1
+        унесла библиотеку в список шапки, и расхождение с оболочкой потеряло смысл.
         """
-        self.assertEqual(deskview.rail_height(600), 300)
-        self.assertEqual(deskview.rail_height(1080), 540)
+        self.assertEqual(deskview.rail_height(600), 200)
+        self.assertEqual(deskview.rail_height(1080), 360)
 
-    def test_rail_never_grows_past_its_half(self):
-        """request в GTK = минимум: больше половины — и стадия перестанет тянуться."""
+    def test_rail_never_grows_past_its_third(self):
+        """request в GTK = минимум: больше трети — и стадия перестанет тянуться."""
         for height in (0, 90, 540, 1280):
-            self.assertLessEqual(deskview.rail_height(height) * 2, height)
+            self.assertLessEqual(deskview.rail_height(height) * 3, height)
 
     def test_a_folded_window_still_shrinks(self):
         """Сумма запросов меньше высоты — иначе окно нельзя уменьшить до своего минимума."""
         for height in (400, 620, 900):
             self.assertLess(deskview.rail_height(height) + deskview.STAGE_MIN_H, height)
+
+
+class EdgesDefault(unittest.TestCase):
+    """Правка владельца 28.11.2026, п. 8: по умолчанию кадр масштабируется ПО КРАЯМ стола.
+
+    Критерий — тот же, что у самопроверки макета (checks «п. 8»): левый край DP-5
+    попадает в нулевую колонку фотографии, правый край HDMI-0 — в её последнюю.
+    Размеры 4812×2120, 2000×1500 и 3000×1000 — из прогонов макета, а не наугад.
+    """
+
+    def setUp(self):
+        self.desk = live_desk()
+
+    def _edges(self, crop, img_w):
+        left = crop.src_rect(self.desk, panel(self.desk, "DP-5"))
+        right = crop.src_rect(self.desk, panel(self.desk, "HDMI-0"))
+        return left.x, right.x + right.w
+
+    def test_the_outer_panels_land_on_the_photo_edges(self):
+        crop = deskview.edges_view(self.desk, 4812, 2120)
+        self.assertAlmostEqual(crop.mm_per_px, 0.25, places=12)
+        x0, x1 = self._edges(crop, 4812)
+        self.assertAlmostEqual(x0, 0.0, places=9)
+        self.assertAlmostEqual(x1, 4812.0, places=6)
+
+    def test_a_portrait_photo_keeps_the_left_edge_and_centers_the_height(self):
+        crop = deskview.edges_view(self.desk, 2000, 1500)
+        x0, x1 = self._edges(crop, 2000)
+        self.assertAlmostEqual(x0, 0.0, places=9)
+        self.assertAlmostEqual(x1, 2000.0, places=6)
+        self.assertAlmostEqual(crop.y_px, (1500 - 530 / crop.mm_per_px) / 2, places=9)
+
+    def test_an_ultrawide_photo_falls_back_to_cover(self):
+        """Высоты сверхширокого кадра не хватает на 530 мм при масштабе по краям.
+
+        Стол всё равно накрыт, но отказ приходит через `--allow-upscale`: 0,53 мм/px
+        на самом плотном мониторе стола дают 2,01×. Это физика кадра, а не выбор
+        кода — дефолт обязан накрывать стол, даже когда края не влезают.
+        """
+        crop = deskview.edges_view(self.desk, 3000, 1000)
+        self.assertEqual(crop.mm_per_px,
+                         deskview.fit_cover(self.desk, 3000, 1000).mm_per_px)
+        self.assertEqual(deskview.uncovered(self.desk, crop, 3000, 1000), [])
+        self.assertGreater(crop.mm_per_px * deskview.worst_px_per_mm(self.desk), 2.0)
+        self.assertTrue(deskview.refuses(self.desk, crop, 3000, 1000))
+
+    def test_empty_scale_field_means_edges_now(self):
+        """Пустое поле = то же окно, что рисует стадия, иначе рецепт врёт картинке."""
+        crop = deskview.crop_from_fields(self.desk, 4812, 2120)
+        self.assertEqual(crop.mm_per_px, deskview.edges_view(self.desk, 4812, 2120).mm_per_px)
+        self.assertAlmostEqual(crop.x_px, 0.0, places=9)
+
+    def test_the_verdict_is_the_mockup_door(self):
+        """Двери отказа — те же две, что `rcOf` в макете, с тем же числом."""
+        html = SHELL.read_text(encoding="utf-8")
+        self.assertIn("const MAX_UPSCALE = 2.0;", html)
+        self.assertIn("function edgesView(img, d = desk())", html)
+        self.assertEqual(deskview.MAX_UPSCALE, 2.0)
+        crop = deskview.edges_view(self.desk, 4812, 2120)
+        self.assertFalse(deskview.refuses(self.desk, crop, 4812, 2120))
+
+    def test_a_crop_short_of_a_panel_is_named(self):
+        """Слово о накрытии — поимённо: стадия красит рамку этой панели в красный."""
+        crop = deskview.CropView(0.5, -40.0, 0.0)      # кадр уехал левее стола
+        self.assertEqual(deskview.uncovered(self.desk, crop, 4812, 2120), ["DP-5"])
+        self.assertTrue(deskview.refuses(self.desk, crop, 4812, 2120))
+
+
+class ThumbRect(unittest.TestCase):
+    """Правка владельца 28.11.2026, п. 5: превью кадра 160×90 с окном стола.
+
+    Числа сверяются с `S.thumbRect` макета (`drawThumb`), который самопроверка
+    меряет на 4812×2120: `[0, 9.8, 160, 70.5]`.
+    """
+
+    def setUp(self):
+        self.desk = live_desk()
+
+    def test_the_canvas_size_is_the_mockup_one(self):
+        html = SHELL.read_text(encoding="utf-8")
+        self.assertIn('<canvas id="thumb" width="160" height="90">', html)
+        self.assertEqual((deskview.THUMB_W, deskview.THUMB_H), (160, 90))
+
+    def test_the_window_lands_where_the_mockup_measured_it(self):
+        crop = deskview.edges_view(self.desk, 4812, 2120)
+        rect = deskview.thumb_rect(self.desk, crop, 4812, 2120)
+        self.assertEqual([round(v, 1) for v in (rect.x, rect.y, rect.w, rect.h)],
+                         [0.0, 9.8, 160.0, 70.5])
+
+    def test_the_whole_photo_fits_the_canvas(self):
+        crop = deskview.fit_cover(self.desk, 2000, 1500)
+        rect = deskview.thumb_rect(self.desk, crop, 2000, 1500)
+        self.assertGreaterEqual(rect.x, 0.0)
+        self.assertGreaterEqual(rect.y, 0.0)
+        self.assertLessEqual(rect.x + rect.w, deskview.THUMB_W + 1e-9)
+        self.assertLessEqual(rect.y + rect.h, deskview.THUMB_H + 1e-9)
+
+    def test_a_pan_moves_the_window_inside_the_photo(self):
+        moved = deskview.thumb_rect(self.desk, deskview.CropView(0.5, 100.0, 0.0), 2000, 1500)
+        still = deskview.thumb_rect(self.desk, deskview.CropView(0.5, 0.0, 0.0), 2000, 1500)
+        # превью вписывает кадр целиком: по 2000×1500 в 160×90 связывает высоту
+        self.assertAlmostEqual(moved.x - still.x, 100.0 * min(160 / 2000.0, 90 / 1500.0),
+                               places=6)
 
 
 class Purity(unittest.TestCase):

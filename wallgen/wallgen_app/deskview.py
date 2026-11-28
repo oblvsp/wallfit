@@ -80,16 +80,18 @@ def is_folded(width: int) -> bool:
 
 
 def rail_height(view_h: int) -> int:
-    """Полоса рельса на складке: половина высоты окна.
+    """Полоса рельса на складке: треть высоты окна, как `minmax(0,1fr)` против
+    `minmax(0,2fr)` в макете.
 
-    В оболочке это `minmax(0,1fr)` против `minmax(0,2fr)` — треть, но там в рельсе
-    только поля кадра. Здесь к ним добавился закреплённый список обоев: в трети
-    полосы на режим оставалось ~90 px, то есть две строки полей.
+    Половина нужна была ровно на одну вещь — закреплённый внизу список обоев
+    (замер 28.11.2026: в 299 px полосы на поля режима оставалось ~90 px). С правки
+    п. 1 библиотека живёт в списке шапки, и трети снова хватает: страница режима
+    прокручивается целиком, полоса задаёт только начальную пропорцию.
 
-    Фloor здесь нарочно нет: request в GTK — это минимум, а с минимумом окно
+    Floor здесь нарочно нет: request в GTK — это минимум, а с минимумом окно
     перестало бы ужиматься ниже текущей высоты.
     """
-    return max(view_h // 2, 0)
+    return max(view_h // 3, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -232,6 +234,75 @@ def fit_contain(desk: Desk, img_w: int, img_h: int) -> CropView:
                      img_w, img_h)
 
 
+def edges_view(desk: Desk, img_w: int, img_h: int) -> CropView:
+    """Кадр по краям стола (правка владельца 28.11.2026, п. 8).
+
+    Левый край левого монитора встаёт на нулевую колонку фотографии, правый край
+    правого — на последнюю: вся ширина кадра уходит в ширину стола. По высоте окно
+    центрируется. Сверхшироких кадров это не касается: там при масштабе по краям
+    окно высотой `desk.height_mm / mpp` больше самой фотографии, поэтому дефолт
+    откатывается к cover — накрыть стол важнее, чем держать края по панелям.
+    """
+    by_edge = desk.width_mm / img_w
+    mpp = max(by_edge, fit_cover(desk, img_w, img_h).mm_per_px)
+    win_w, win_h = desk.width_mm / mpp, desk.height_mm / mpp
+    return CropView(mpp, 0.0 if mpp == by_edge else (img_w - win_w) / 2,
+                    (img_h - win_h) / 2)
+
+
+MAX_UPSCALE = 2.0     # `const MAX_UPSCALE = 2.0` в макете — потолок `--allow-upscale`
+COVER_TOL_PX = 0.5    # полпикселя допуска, как в `fit::desk_fit`
+THUMB_W, THUMB_H = 160, 90    # `<canvas id="thumb" width="160" height="90">`
+
+
+def upscale(desk: Desk, crop: CropView) -> float:
+    """Во сколько раз источник растянется на самом плотном мониторе стола."""
+    return crop.mm_per_px * worst_px_per_mm(desk)
+
+
+def uncovered(desk: Desk, crop: CropView, img_w: int, img_h: int,
+              tol_px: float = COVER_TOL_PX) -> list[str]:
+    """Имена панелей, окно источника которых не влезает в кадр.
+
+    Это `p.covered` из `fit --json` и `missing()` макета: сравнение идёт в
+    миллиметрах стола с допуском в полпикселя, потому что окно источника
+    считается непрерывно, а вырезается — по пикселям.
+    """
+    tol = tol_px * crop.mm_per_px
+    out = []
+    for p in desk.panels:
+        r = crop.src_rect(desk, p)
+        if (-r.x * crop.mm_per_px > tol
+                or (r.x + r.w - img_w) * crop.mm_per_px > tol
+                or -r.y * crop.mm_per_px > tol
+                or (r.y + r.h - img_h) * crop.mm_per_px > tol):
+            out.append(p.name)
+    return out
+
+
+def refuses(desk: Desk, crop: CropView, img_w: int, img_h: int,
+            allow_upscale: float = MAX_UPSCALE) -> bool:
+    """Те же две двери, что у `rcOf` в макете: стол не накрыт либо источник мал.
+
+    Третьей двери («дорисуем полосу») в продукте с 15.11 нет, поэтому превью и
+    стадия красны ровно там, где `wallfit fit` откажет.
+    """
+    return bool(uncovered(desk, crop, img_w, img_h)) or upscale(desk, crop) > allow_upscale + 1e-4
+
+
+def thumb_rect(desk: Desk, crop: CropView, img_w: int, img_h: int,
+               canvas_w: int = THUMB_W, canvas_h: int = THUMB_H) -> Rect:
+    """Окно стола на превью кадра: тот же кадр, вписанный в маленький холст.
+
+    Масштаб превью — `min`, а не `max`: показывается весь кадр целиком, иначе
+    человек не увидел бы, что именно отсекается.
+    """
+    k = min(canvas_w / img_w, canvas_h / img_h)
+    ox, oy = (canvas_w - img_w * k) / 2, (canvas_h - img_h * k) / 2
+    return Rect(ox + crop.x_px * k, oy + crop.y_px * k,
+                desk.width_mm / crop.mm_per_px * k, desk.height_mm / crop.mm_per_px * k)
+
+
 def one_to_one(desk: Desk) -> CropView:
     """Пиксель кадра = пиксель экрана самого плотного монитора, без смещения."""
     return CropView(1.0 / worst_px_per_mm(desk), 0.0, 0.0)
@@ -268,6 +339,10 @@ def crop_from_fields(desk: Desk, img_w: int, img_h: int, mm_per_px: str = "",
                      focus: str = "", shift: str = "") -> CropView:
     """Кадр из трёх полей секции «кадр» — тех же чисел, что печатает `to_fields`.
 
+    Пустое поле масштаба = `edges_view` (правка владельца 28.11.2026, п. 8), а не
+    cover: секция обязана печатать тот же рецепт, которым заполняет поле при
+    выборе фото, иначе превью и `wallfit fit` разошлись бы на десятки миллиметров.
+
     Порядок — как в `desk_fit` (`src/fit.rs:241`): сначала якорь `u·(img − окно)`,
     поверх него сдвиг в миллиметрах стола. Пустой фокус = центр, это `--gravity
     center` по умолчанию; напечатанный же рецепт всегда несёт `--focus 0,0`, так что
@@ -276,7 +351,7 @@ def crop_from_fields(desk: Desk, img_w: int, img_h: int, mm_per_px: str = "",
     """
     mpp = _num(mm_per_px)
     if mpp is None or mpp <= 0:
-        return fit_cover(desk, img_w, img_h)
+        return edges_view(desk, img_w, img_h)
     anchor = _pair(focus)
     if anchor is None or not all(0.0 <= uv <= 1.0 for uv in anchor):
         anchor = (0.5, 0.5)

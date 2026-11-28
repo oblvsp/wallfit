@@ -111,11 +111,12 @@ class StageCropTest(unittest.TestCase):
     # ------------------------------------------------------------- посев
 
     def test_the_crop_is_seeded_from_the_fields_not_a_cache(self):
+        """Поле масштаба при выборе фото = кадр по краям стола (п. 8), а не cover."""
         win = self.make_window()
         pixbuf = self.show_frame(win)
-        self.assertAlmostEqual(self.crop(win, pixbuf).mm_per_px,
-                               deskview.fit_cover(self.desk, PHOTO_W, PHOTO_H).mm_per_px,
-                               places=12)
+        seeded = float(deskview.edges_view(self.desk, PHOTO_W, PHOTO_H)
+                       .to_fields()["mm_per_px"])
+        self.assertAlmostEqual(self.crop(win, pixbuf).mm_per_px, seeded, places=12)
         win.slice_fields["mm_per_px"].set_text("1.0")
         self.assertAlmostEqual(self.crop(win, pixbuf).mm_per_px, 1.0, places=12)
 
@@ -248,24 +249,30 @@ class StageCropTest(unittest.TestCase):
         self.release(win, 0.0, 0.0)
         self.assertEqual(gravity.get_active_id(), "")
 
-    def test_the_blit_window_follows_the_crop(self):
-        """Пара (стекло, окно в полотне) — то, что реально уходит в cairo."""
+    def test_a_frame_photo_paints_the_whole_frame(self):
+        """План рисования: у кадра окон панелей нет — на стадию идёт весь кадр (п. 3)."""
         win = self.make_window()
         pixbuf = self.show_frame(win)
+        view, boxes, frame, windows = win._paint_plan(win.stage, self.desk, pixbuf)
         crop = self.crop(win, pixbuf)
-        view = deskview.fit_mm(self.desk, win.stage.get_allocation().width,
-                               win.stage.get_allocation().height)
+        self.assertEqual(windows, [], "нарезка рисуется по окнам панелей")
+        self.assertEqual(frame[0].mm_per_px, crop.mm_per_px)
+        mm = crop.photo_rect(self.desk, pixbuf.get_width(), pixbuf.get_height())
+        self.assertEqual((frame[1].x, frame[1].y, frame[1].w, frame[1].h),
+                         (view.x(mm.x), view.y(mm.y), mm.w * view.scale, mm.h * view.scale))
+        # окно DP-2 по-прежнему считается из кадра: именно оно уйдёт в файл
         panel = next(p for p in self.desk.panels if p.name == "DP-2")
-        box = next(b for b in deskview.panel_boxes(self.desk, view) if b.name == "DP-2")
-        rects = dict((b.name, src) for b, src in win._panel_rects(win.stage, self.desk, pixbuf))
-        r = crop.src_rect(self.desk, panel)
-        self.assertEqual(rects["DP-2"], (r.x, r.y, r.w, r.h))
-        self.assertNotEqual(rects["DP-2"], box.crop)
+        box = next(b for b in boxes if b.name == "DP-2")
+        src = crop.src_rect(self.desk, panel)
+        self.assertNotEqual((src.x, src.y), (box.crop[0], box.crop[1]))
 
         win.preview = self.other
-        whole = dict((b.name, src) for b, src in win._panel_rects(win.stage, self.desk,
-                     GdkPixbuf.Pixbuf.new_from_file(str(self.other))))
-        self.assertEqual(whole["DP-2"], box.crop)
+        still, boxes, frame, windows = win._paint_plan(win.stage, self.desk,
+                                                       GdkPixbuf.Pixbuf.new_from_file(
+                                                           str(self.other)))
+        self.assertIsNone(frame)
+        self.assertEqual([(b.name, src) for b, src in windows],
+                         [(b.name, b.crop) for b in boxes])
 
     def test_a_photo_that_is_not_the_frame_field_leaves_the_crop_alone(self):
         """Тяга по картинке из библиотеки не должна переписывать кадр нарезки."""

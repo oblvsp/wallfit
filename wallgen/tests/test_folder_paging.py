@@ -122,7 +122,7 @@ class WindowPagingTest(unittest.TestCase):
         win._load_folder()
 
     def test_the_folder_row_lives_in_the_cutting_section(self):
-        """Листание — часть нарезки, а не библиотеки: рядом с полем «фото»."""
+        """Листание — часть нарезки, а не библиотеки: в блоке «кадр», под превью."""
         win = self.make_window()
         walked = list(_walk(win.sections["frame"], self.Gtk))
         for name in ("folder_entry", "prev_btn", "next_btn", "folder_count"):

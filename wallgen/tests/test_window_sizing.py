@@ -21,7 +21,7 @@ from wallgen_app import deskview  # noqa: E402
 MAX_MIN_WIDTH = 960
 MAX_MIN_HEIGHT = 980
 
-SECTIONS = ("frame", "desk", "generate", "ai", "library")
+SECTIONS = ("frame", "desk", "generate", "ai")
 
 
 def _gtk():
@@ -86,13 +86,13 @@ class OneScreenTest(unittest.TestCase):
     # ---------------------------------------------------------- структура
 
     def test_the_pages_have_no_switcher_bar(self):
-        """Переключатель — кнопка «w» в шапке: полоска вкладок отняла бы высоту рельса."""
+        """Переключатель — «WallStudio» в шапке: полоска вкладок отняла бы высоту рельса."""
         win = self.make_window()
         self.assertIsInstance(win.pages, self.Gtk.Stack)
         self.assertFalse(_has(win, self.Gtk.StackSwitcher, self.Gtk))
 
     def test_header_holds_the_title_and_two_buttons(self):
-        """Оболочка вообще без шапки: в окне от неё — title, «w» и меню."""
+        """Оболочка вообще без шапки: в окне от неё — title, «WallStudio» и меню."""
         win = self.make_window()
         bar = win.get_titlebar()
         self.assertIsInstance(bar, self.Gtk.HeaderBar)
@@ -110,12 +110,35 @@ class OneScreenTest(unittest.TestCase):
             with self.subTest(section=key):
                 self.assertTrue(_has(box, self.Gtk.Label, self.Gtk), f"{key} пустая")
 
-    def test_rail_is_the_shell_width_and_only_the_page_scrolls(self):
-        """Развёрнутый рельс = `340px`; прокручивается только страница режима.
+    def test_the_rail_asks_no_more_than_the_shell_gives_it(self):
+        """`grid-template-columns:340px` (макет, строка 55): рельс обязан влезать в 340.
 
-        Замер 28.11 на живом окне: когда рельс скроллится целиком, полоса кнопок
-        «поставить»/«удалить» уезжает за нижний край складки — до библиотеки надо
-        было доползти скроллом, чего оболочка не обещает.
+        Живой снимок 28.11 показал обратное: `set_size_request` — только пол, а
+        поля просили 468 px, и рельс растягивался до ширины содержимого.
+        """
+        win = self.make_window()
+        self.assertLessEqual(win.rail.get_preferred_width()[0], deskview.RAIL_W,
+                             "рельс шире, чем обещает макет")
+
+    def test_a_filled_desk_table_does_not_widen_the_rail(self):
+        """Тот же тест на наполненных таблицах: пустая модель ширины не задаёт.
+
+        Строка стола («DP-5 · 270×340 мм · 1024×1280 px · рамка 5 · верх 269 мм»)
+        и имя обоя длиннее рельса; в макете они обрезаны многоточием
+        (`td { text-overflow:ellipsis }`), а не раздвигают колонку.
+        """
+        win = self.make_window()
+        win.desk_store.append(["DP-5 · 270×340 мм · 1024×1280 px · рамка 5 · верх 269 мм"])
+        win.lib_store.append(["2026-11-28-modern-длинное-имя-провайдера-ab12cd34.png", None])
+        self.assertLessEqual(win.rail.get_preferred_width()[0], deskview.RAIL_W,
+                             "таблицы раздвинули рельс за 340 px")
+
+    def test_rail_is_the_shell_width_and_only_the_page_scrolls(self):
+        """Развёрнутый рельс = `340px`; прокручивается страница режима, а не каркас окна.
+
+        Проверяется связка: `rail_scroll` сидит внутри рельса, его первый ребёнок —
+        стек страниц. Замер 28.11 на живом окне показал цену связки: когда скролл
+        повисает на чём-то ещё, за край уезжают то поля, то кнопки.
         """
         win = self.make_window()
         win._apply_layout(1400, 900)
@@ -123,7 +146,6 @@ class OneScreenTest(unittest.TestCase):
         self.assertIsInstance(win.rail_scroll, self.Gtk.ScrolledWindow)
         self.assertIs(win.rail_scroll.get_child().get_children()[0], win.pages)
         self.assertIs(win.rail_scroll.get_parent(), win.rail)
-        self.assertIs(win.sections["library"].get_parent(), win.rail)
         self.assertTrue(win.rail_scroll.get_vexpand())
 
     def test_stage_is_an_expanding_drawing_area(self):
@@ -158,13 +180,13 @@ class OneScreenTest(unittest.TestCase):
         self.assertEqual(len(tables), 1)
         self.assertEqual(len(tables[0].get_columns()), 1)
 
-    def test_the_library_is_a_single_column_table_in_the_rail(self):
+    def test_the_library_is_a_single_column_table(self):
         win = self.make_window()
-        self.assertTrue(_has(win, self.Gtk.TreeView, self.Gtk, win.sections["library"]))
+        self.assertTrue(_has(win.lib_box, self.Gtk.TreeView, self.Gtk))
         self.assertEqual(len(win.lib_view.get_columns()), 1)
 
     def test_cutting_photo_lives_in_the_rail_not_in_a_dialog(self):
-        """Модалка с 13 полями = то, от чего оболочка ушла: поля видны всегда."""
+        """Модалка с полями = то, от чего оболочка ушла: поля видны всегда."""
         win = self.make_window()
         self.assertFalse(hasattr(win, "_slicer_dialog"))
         in_frame = list(_walk(win.sections["frame"], self.Gtk))
@@ -225,18 +247,15 @@ class OneScreenTest(unittest.TestCase):
         self.assertEqual(win.rail.get_size_request()[1], deskview.rail_height(400))
         self.assertLessEqual(before, deskview.STAGE_MIN_H + 200)
 
-    def test_the_library_is_pinned_at_the_bottom_of_the_band(self):
-        """Библиотека не участвует в скролле: треть полосы — её, остальное — странице.
+    def test_the_band_holds_only_the_mode_page(self):
+        """В полосе складки больше ничего нет: библиотека ушла в список шапки (п. 1).
 
-        Иначе в 299 px складки список с кнопками не влезает никогда: замер живого
-        окна 28.11 показал, что кнопки уезжают за край даже после полного скролла.
+        Прежний закреплённый внизу список отнимал 210 px из 299 px полосы, и полям
+        режима оставалось две строки; скролл страницы при этом высоты не просит.
         """
         win = self.make_window()
         win._apply_layout(1000, 900)
-        library_min = win.sections["library"].get_preferred_size()[0].height
-        band = deskview.rail_height(900)
-        self.assertLess(library_min, band,
-                        f"библиотека просит {library_min} px из {band} px полосы")
+        self.assertEqual(win.rail.get_children(), [win.rail_scroll])
         self.assertEqual(win.rail_scroll.get_size_request()[1], -1)
 
     def test_layout_switches_back_once_the_window_is_wide_again(self):
