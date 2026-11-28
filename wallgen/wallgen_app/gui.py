@@ -957,25 +957,33 @@ class MainWindow(Gtk.ApplicationWindow):
     def _build_ai_section(self):
         box = self.sections["ai"]
         box.pack_start(
-            self._label("AI-бэкенд не подключён: эти поля пока ни на что не влияют, "
-                        "генерировать нечем. Здесь нет ни сети, ни моделей."),
+            self._label("AI-бэкенд не подключён: генерировать нечем, здесь нет ни сети, ни "
+                        "моделей. Поля сохраняются в конфиг и переживут перезапуск окна."),
             False, False, 0)
-        self.ai_fields = {}
-        for key, name, placeholder in (
-            ("provider", "провайдер", "например, ollama"),
-            ("model", "модель", "например, sd-turbo"),
-            ("prompt", "промпт", "что рисовать"),
-            ("size", "размер", "например, 4024x1920"),
-        ):
-            entry = Gtk.Entry()
-            entry.set_placeholder_text(placeholder)
-            self.ai_fields[key] = entry
-            self._field_row(box, name, entry)
+        self.ai_provider_entry = self._ai_field(box, "провайдер", "например, ollama", "ai_provider")
+        self.ai_model_entry = self._ai_field(box, "модель", "например, sd-turbo", "ai_model")
+        self.ai_prompt_entry = self._ai_field(box, "промпт", "что рисовать", "ai_prompt")
+        self.ai_size_entry = self._ai_field(box, "размер", "например, 4024x1920", "ai_size")
         run = Gtk.Button(label="сгенерировать через AI")
         run.set_sensitive(False)
         run.set_tooltip_text("кнопка станет активна, когда появится бэкенд")
         self.ai_run_btn = run
         box.pack_start(run, False, False, 0)
+
+    def _ai_field(self, box, label_text, placeholder, key):
+        """Поле wallai: значение принадлежит конфигу, а не виджету.
+
+        На диск уходит только по «enter» и уходу фокуса — набор по буквам не должен
+        перезаписывать файл конфига на каждый символ.
+        """
+        entry = Gtk.Entry()
+        entry.set_placeholder_text(placeholder)
+        entry.set_text(getattr(self.cfg, key))
+        entry.connect("changed", lambda widget: setattr(self.cfg, key, widget.get_text()))
+        for signal in ("activate", "focus-out-event"):
+            entry.connect(signal, lambda *_: save_config(self.cfg))
+        self._field_row(box, label_text, entry)
+        return entry
 
     def _field_row(self, box, label_text, widget, extra=None):
         name = Gtk.Label(label=label_text)

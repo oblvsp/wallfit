@@ -22,6 +22,10 @@ WIDGET = {                      # поле -> имя виджета, котор�
     "palette": "palette_menu",
     "comfort": "comfort_check",
     "bezels": "bezel_spins",
+    "ai_provider": "ai_provider_entry",
+    "ai_model": "ai_model_entry",
+    "ai_prompt": "ai_prompt_entry",
+    "ai_size": "ai_size_entry",
 }
 READ_ONLY = {"top_mm"}          # печать через _tops_summary, поля ввода нет
 DOCUMENTED = {"version", "wall_dir", "generated_subdir"}
@@ -31,8 +35,8 @@ class Orphans(unittest.TestCase):
     def setUp(self):
         self.fields = {f.name for f in dataclasses.fields(Config)}
 
-    def test_field_split_is_seven_plus_one_plus_three(self):
-        self.assertEqual(len(self.fields), 11)
+    def test_field_split_is_seven_plus_one_plus_three_plus_four(self):
+        self.assertEqual(len(self.fields), 15)
         self.assertEqual(self.fields, set(WIDGET) | READ_ONLY | DOCUMENTED)
 
     def test_every_widget_field_has_a_widget(self):
