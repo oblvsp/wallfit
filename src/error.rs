@@ -20,13 +20,19 @@ pub enum Error {
     #[error("cannot encode `{path}`: {reason}")]
     ImageEncode { path: PathBuf, reason: String },
 
-    #[error("source is too small: need {need:.4}x upscale limited by {limited_by}, --allow-upscale is {allow:.2}x")]
+    #[error("source is too small: need {need:.6}x upscale limited by {limited_by}, --allow-upscale is {allow:.6}x")]
     SourceTooSmall {
         need: f64,
         allow: f64,
         /// Сторона стола (`width` / `height`) или флаг `--mm-per-px`, если
         /// масштаб задан явно: при явном `need` не зависит от сторон источника,
         /// и называть ось было бы выдумкой.
+        ///
+        /// Шесть знаков после запятой, а не два и не четыре: на пороге
+        /// `--allow-upscale 1.00` источник 4563×2010 даёт `need` 1.000037, и
+        /// короткое форматирование печатало бы «need 1.00x … allow 1.00x» —
+        /// то же самопротиворечие, из-за которой текст правили (замер
+        /// 28.11 14:43, `refusal-4563x2010-allow1.txt`).
         limited_by: &'static str,
     },
 

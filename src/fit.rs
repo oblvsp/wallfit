@@ -701,11 +701,11 @@ mod tests {
             .expect_err("340 мм стола в 500 px по высоте");
         assert_eq!(
             wide.to_string(),
-            "source is too small: need 33.8679x upscale limited by width, --allow-upscale is 2.00x"
+            "source is too small: need 33.867852x upscale limited by width, --allow-upscale is 2.000000x"
         );
         assert_eq!(
             tall.to_string(),
-            "source is too small: need 2.5790x upscale limited by height, --allow-upscale is 2.00x"
+            "source is too small: need 2.578963x upscale limited by height, --allow-upscale is 2.000000x"
         );
         // Явный `--mm-per-px` снимает выбор оси с источника: нужное растяжение
         // задаёт флаг, и связывает тоже он.
@@ -713,7 +713,7 @@ mod tests {
             .expect_err("1.0 мм/px при 3.79 px/mm");
         assert_eq!(
             forced.to_string(),
-            "source is too small: need 3.7926x upscale limited by --mm-per-px, --allow-upscale is 2.00x"
+            "source is too small: need 3.792593x upscale limited by --mm-per-px, --allow-upscale is 2.000000x"
         );
     }
 
