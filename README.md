@@ -299,6 +299,20 @@ lint-таргет не нужен: строгий запуск clippy выше �
 
 В работе · ветка `main` · дата сверки 2026-11-28
 
+- Автотесты 2026-11-28 (дневной прогон на дереве правок владельца и отказа движка): `./.preflight`
+  14:57:09–14:59:29 — `PASS`; Python-тесты wallgen — **242 за 68.536 с, `OK`** (было 236 в 13:11,
+  209 утром), `cargo nextest run` — **276 passed, 0 skipped, `Summary [70.765s]`** (+1 тест на
+  текст отказа), `cargo clippy --all-targets -- -D warnings` в гейте попал в кэш (0.08 s), поэтому
+  перезапущен отдельно с инвалидацией (`touch` по всем 13 `src/*.rs` и `tests/*.rs`) —
+  `Checking wallfit` + `Finished` за 0.45 с, rc 0, замечаний 0. Отказ `rc 8` теперь печатает число
+  и связывающую ось: `source is too small: need 2.000074x upscale limited by height,
+  --allow-upscale is 2.000000x`. Бинарь замеров — 2 828 360 Б,
+  `c054f97fddb3af351bec74780426d4badcbfafe64497f403f31d1bcdd8f3bb35` (сборка 14:47:40).
+- Правки владельца 28.11: восемь приняты живьём 13:01–13:07 (`b21ce46`, тег
+  `checkpoint/wallgen-owner-edits-2026-11-28`), девятая — магнит краёв 8 мм с меткой прилипания
+  (`a12bc1e`, тег `checkpoint/wallgen-magnet-8mm-2026-11-28`) — закрыта тестами, живьём не
+  принималась. Единственный источник геометрии окна — `wallgen/wallgen_app/deskview.py`, макет —
+  `tools/wallfit-desk.html`.
 - Автотесты 2026-11-28 (ночной прогон на финальном дереве кода): `./.preflight` под
   `/usr/bin/time` — `PASS` за 96.68 с, пик RSS 332 152 kB; Python-тесты wallgen — 88 за 27.147 с,
   `OK` (было 62); Rust — 275 тестов, 275 passed, 0 skipped, 69.039 с, clippy rc 0.

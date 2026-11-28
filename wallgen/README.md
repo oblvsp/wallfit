@@ -302,10 +302,21 @@ shellcheck -x scripts/preflight.sh ../.preflight                            # rc
 
 Прогон 28.11.2026 в 13:11–13:12 — на дереве после восьми правок владельца: `unittest` —
 `Ran 236 tests in 67.064s`, `OK` (0 пропусков: `test_window_sizing` + `test_owner_edits_2811`
-вместе дают 38 графических теста, все `ok`); `cargo nextest run` — 275/275 за 63.755 с;
+вместе дают 38 тестов окна из README, все `ok`; по широкому признаку — 7 модулей с
+`skipTest`-гейтом, в них 79 тестов); `cargo nextest run` — 275/275 за 63.755 с;
 `clippy -D warnings` — rc 0; гейт — `PASS` (лог `/tmp/preflight-28-11-правки.log`).
 `py_compile` по 39 Python-файлам (9 127 строк, считая новый `tests/test_owner_edits_2811.py`) —
 rc=0; `bash -n` и `shellcheck` по обоим shell-скриптам — rc=0.
+
+Прогон 28.11.2026 в 14:57:09–14:59:29 (ревизия `e9501e5`) — на дереве после магнита (`a12bc1e`)
+и нового текста отказа (`3fd9b9a`): `unittest` — `Ran 242 tests in 68.536s`, `OK`, пропусков 0;
+`cargo nextest run` — **276 passed, 0 skipped**, `Summary [70.765s]`; `clippy -D warnings` в гейте
+попал в кэш (0.08 с), поэтому перезапущен отдельно с инвалидацией —
+`touch $(git ls-files 'src/*.rs' 'tests/*.rs') && cargo clippy --all-targets -- -D warnings` →
+`Checking wallfit`, rc 0, замечаний 0 (лог `/tmp/clippy-force.txt`, 15:00:14). `py_compile` по
+**40** Python-файлам (9 646 строк; основание — `find wallgen -name '*.py'`, то есть с
+`__init__.py`; строка 13:11 считала 39/9 127 по другому основанию) — rc=0; `bash -n` и
+`shellcheck` по обоим shell-скриптам — rc=0.
 Сверки стола с `wallfit` отдельным скриптом больше нет: мм приходят из адаптера
 `wallgen_app/wallfit.py`, а его поведение фиксируют `tests/test_wallfit_adapter.py` на
 фикстуре раскладки без бинаря. Ширина строк демосцены — `tests/test_classic_row_size.py`.
@@ -443,6 +454,11 @@ need 189.629630x upscale limited by --mm-per-px, --allow-upscale is 0.000000x`, 
 
 В работе · ветка `main` · дата сверки 2026-11-28
 
+- 242 теста (`python3 -m unittest discover -s wallgen/tests -t wallgen`) — OK (прогон 2026-11-28
+  в 14:57:09–14:59:29, 68.536 с; в составе `./.preflight` — PASS вместе с 276/276 `cargo nextest`
+  (70.765 с) и чистым `clippy`, перезапущенным отдельно с `touch`); `py_compile` 40 Python-файлов
+  (9 646 строк) — rc=0; `bash -n` и `shellcheck` по обоим shell-скриптам — rc=0. Магнит краёв
+  (8 мм + метка прилипания, `a12bc1e`) закрыт тестами, **живьём не принимался**;
 - 236 тест `python3 -m unittest discover -s wallgen/tests -t wallgen` — OK (прогон 2026-11-28
   в 13:11, 67.064 с; в составе `./.preflight` — PASS вместе с 275/275 `cargo nextest` (63.755 с)
   и чистым `clippy`); `py_compile` 39 Python-файлов (9 127 строк) — rc=0; `bash -n` и
