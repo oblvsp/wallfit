@@ -228,6 +228,14 @@ class EdgesDefault(unittest.TestCase):
         crop = deskview.edges_view(self.desk, 4812, 2120)
         self.assertFalse(deskview.refuses(self.desk, crop, 4812, 2120))
 
+    def test_the_magnet_radius_and_its_mark_are_the_mockup_ones(self):
+        """Правка владельца 28.11: радиус 8 мм и метка прилипания — в макете и в порте."""
+        html = SHELL.read_text(encoding="utf-8")
+        self.assertIn("const SNAP_MM = 8;", html)
+        self.assertIn("out.marks.push({ axis, mm:", html)
+        self.assertIn("for (const m of S.snapMark) {", html)
+        self.assertEqual(deskview.SNAP_MM, 8.0)
+
     def test_a_crop_short_of_a_panel_is_named(self):
         """Слово о накрытии — поимённо: стадия красит рамку этой панели в красный."""
         crop = deskview.CropView(0.5, -40.0, 0.0)      # кадр уехал левее стола

@@ -237,6 +237,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.pixmap_path = None
         self._folded = None
         self._drag = None         # (x, y, кадр) на время тяги стадии
+        self.snap_marks = ()      # края, к которым встал кадр, — `S.snapMark` макета
+        self._snap_key = None     # напечатанный рецепт, для которого сняты метки
         self._settings_dlg = None
 
         self.variant = palettes.get(self.cfg.palette)
@@ -582,6 +584,12 @@ class MainWindow(Gtk.ApplicationWindow):
         if isinstance(gravity, Gtk.ComboBoxText) and gravity.get_active_id():
             gravity.set_active_id("")
 
+    @staticmethod
+    def _crop_key(crop) -> tuple:
+        """Кадр как напечатанный рецепт: три поля секции, им же и сверяются метки."""
+        fields = crop.to_fields()
+        return tuple(fields[key] for key in ("mm_per_px", "focus", "shift"))
+
     def _on_stage_press(self, area, event):
         if event.button != 1:
             return False
@@ -605,7 +613,10 @@ class MainWindow(Gtk.ApplicationWindow):
         view = deskview.fit_mm(desk, area.get_allocation().width,
                                area.get_allocation().height)
         raw = start.pan((event.x - start_x) / view.scale, (event.y - start_y) / view.scale)
-        self._apply_crop(raw.snap(desk, pixbuf.get_width(), pixbuf.get_height()))
+        snap = raw.snap(desk, pixbuf.get_width(), pixbuf.get_height())
+        self._apply_crop(snap.view)
+        self.snap_marks = snap.marks
+        self._snap_key = self._crop_key(snap.view)
         self._repaint()
         return True
 
@@ -680,7 +691,31 @@ class MainWindow(Gtk.ApplicationWindow):
                      desk.width_mm * view.scale, desk.height_mm * view.scale)
         cr.stroke()
         cr.set_dash([])
+        if frame is not None:
+            self._draw_snap_marks(cr, view, desk, frame[0])
         return False
+
+    def _draw_snap_marks(self, cr, view, desk, crop):
+        """Метки прилипания как `for (const m of S.snapMark)` в макете (752).
+
+        Линия идёт ровно по краю панели, к которому встал кадр. Метки относятся к
+        последней тяге, поэтому гасятся любым другим изменением кадра — в макете за
+        это отвечают `S.snapMark = []` в `onZoom`, `onMpp` и загрузке файла, а здесь
+        состояние кадра не дублируется: сверяется напечатанный рецепт.
+        """
+        if not self.snap_marks or self._snap_key != self._crop_key(crop):
+            return
+        cr.set_line_width(1)
+        cr.set_source_rgb(*_rgb("#ff4fd8"))
+        for mark in self.snap_marks:
+            cr.new_path()
+            if mark.axis == "x":
+                cr.move_to(view.x(mark.mm) + 0.5, view.y(desk.top_mm))
+                cr.line_to(view.x(mark.mm) + 0.5, view.y(desk.top_mm + desk.height_mm))
+            else:
+                cr.move_to(view.x(desk.left_mm), view.y(mark.mm) + 0.5)
+                cr.line_to(view.x(desk.left_mm + desk.width_mm), view.y(mark.mm) + 0.5)
+            cr.stroke()
 
     def _blit(self, cr, pixbuf, target, src):
         """Окно полотна `src` — в прямоугольник стадии `target`, как blit в оболочке."""

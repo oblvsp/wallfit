@@ -98,7 +98,7 @@ def rail_height(view_h: int) -> int:
 # Кадр: окно стола на фотографии
 
 
-SNAP_MM = 3.0  # радиус магнита, `const SNAP_MM = 3`
+SNAP_MM = 8.0  # радиус магнита, `const SNAP_MM = 8` (правка владельца 28.11)
 WHEEL_RATE = 0.0012   # `Math.exp(-e.deltaY * 0.0012)` из оболочки
 WHEEL_NOTCH = 100.0   # px прокрутки в одном шаге колеса, типовое значение браузера
 
@@ -109,6 +109,22 @@ class Rect:
     y: float
     w: float
     h: float
+
+
+@dataclass(frozen=True)
+class SnapMark:
+    """Край панели, к которому встал кадр: `{ axis, mm }` из `snap()` оболочки."""
+
+    axis: str
+    mm: float
+
+
+@dataclass(frozen=True)
+class Snap:
+    """Результат магнита — кадр и его метки, как `{ xPx, yPx, marks }` в макете."""
+
+    view: "CropView"
+    marks: tuple[SnapMark, ...]
 
 
 @dataclass(frozen=True)
@@ -162,12 +178,19 @@ class CropView:
         )
 
     def snap(self, desk: Desk, img_w: int, img_h: int,
-             tol_mm: float = SNAP_MM) -> "CropView":
-        """Магнит краёв кадра к краям панелей, как `snap()` в оболочке."""
+             tol_mm: float = SNAP_MM) -> Snap:
+        """Магнит краёв кадра к краям панелей, как `snap()` в оболочке.
+
+        Метки — координаты тех краёв в миллиметрах стола, к которым кадр встал:
+        оболочка рисует по ним линию (`for (const m of S.snapMark)`), и число
+        печатается двумя знаками, как её `toFixed(2)`.
+        """
         inv = 1.0 / self.mm_per_px
         tol = tol_mm * inv
+        marks = []
 
-        def run(cur: float, length: int, base: float, i: int, w: int) -> float:
+        def run(cur: float, length: int, base: float, i: int, w: int,
+                axis: str) -> float:
             offs = []
             for p in desk.panels:
                 offs.append((p.mm_rect[i] - base) * inv)
@@ -178,13 +201,19 @@ class CropView:
                     cand = edge - off
                     d = cand - cur
                     if abs(d) <= tol and (best is None or abs(d) < best[0]):
-                        best = (abs(d), cand)
-            return cur if best is None else best[1]
+                        best = (abs(d), cand, off)
+            if best is None:
+                return cur
+            marks.append(SnapMark(axis, float(f"{best[2] * self.mm_per_px + base:.2f}")))
+            return best[1]
 
-        return CropView(
-            self.mm_per_px,
-            run(self.x_px, img_w, desk.left_mm, 0, 2),
-            run(self.y_px, img_h, desk.top_mm, 1, 3),
+        return Snap(
+            CropView(
+                self.mm_per_px,
+                run(self.x_px, img_w, desk.left_mm, 0, 2, "x"),
+                run(self.y_px, img_h, desk.top_mm, 1, 3, "y"),
+            ),
+            tuple(marks),
         )
 
     def to_fields(self) -> dict:

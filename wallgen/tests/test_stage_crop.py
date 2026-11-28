@@ -165,7 +165,7 @@ class StageCropTest(unittest.TestCase):
         self.assertEqual(win.slice_fields["shift"].get_text(), got.to_fields()["shift"])
         self.assertEqual(win.slice_fields["focus"].get_text(), "0,0")
 
-    def test_the_magnet_pulls_a_panel_edge_within_three_millimetres(self):
+    def test_the_magnet_pulls_a_panel_edge_within_eight_millimetres(self):
         """Магнит — поверх сырой позиции и он же на отпускании, как `snap(raw, img)` (1296)."""
         win = self.make_window()
         pixbuf = self.show_frame(win)
@@ -183,6 +183,111 @@ class StageCropTest(unittest.TestCase):
         self.move(win, 80.0, 80.0)
         self.release(win, 80.0, 80.0)
         self.assertAlmostEqual(self.crop(win, pixbuf).x_px, target, places=2)
+
+    def test_five_millimetres_is_inside_the_magnet_now(self):
+        """Правка владельца 28.11: радиус 8 мм. 5 мм старым допуском не ловились."""
+        win = self.make_window()
+        pixbuf = self.show_frame(win)
+        mpp = deskview.fit_cover(self.desk, PHOTO_W, PHOTO_H).mm_per_px
+        inv = 1.0 / mpp
+        target = PHOTO_W - (315.0 + 598.0 - self.desk.left_mm) * inv
+        near = deskview.CropView(mpp, target + 5.0 * inv, 0.0)
+        win.slice_fields["mm_per_px"].set_text(near.to_fields()["mm_per_px"])
+        win.slice_fields["focus"].set_text("0,0")
+        win.slice_fields["shift"].set_text(near.to_fields()["shift"])
+
+        self.press(win, 80.0, 80.0)
+        self.move(win, 80.0, 80.0)
+        self.release(win, 80.0, 80.0)
+        self.assertAlmostEqual(self.crop(win, pixbuf).x_px, target, places=2)
+
+    # --------------------------------------------------------- метка магнита
+
+    def paint(self, win):
+        """Стадия на бумажный surface — те же координаты, что видит экран."""
+        from types import SimpleNamespace
+
+        import cairo
+        alloc = win.stage.get_allocation()
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, alloc.width, alloc.height)
+        win._on_stage_draw(SimpleNamespace(get_allocation=lambda: alloc),
+                           cairo.Context(surface))
+        surface.flush()
+        return surface, alloc
+
+    def pixel(self, surface, x, y):
+        buf = surface.get_data()
+        i = int(y) * surface.get_stride() + int(x) * 4
+        return (buf[i + 2], buf[i + 1], buf[i])
+
+    @staticmethod
+    def is_mark(rgb):
+        """`#ff4fd8` независимо от покрытия: при дробном крае линии cairo даёт 60–85 %.
+
+        Оттенки различаются по соотношению каналов, а не по абсолютным числам: под
+        меткой лежат и зелёная рамка панели, и безель, и фон стадии.
+        """
+        r, g, b = rgb
+        return r > 120 and 0.7 <= b / r <= 1.0 and g / r <= 0.5
+
+    def mark_column(self, surface, vx, y):
+        """Пять пикселей вокруг расчётного края: {x: rgb} — метка тоньше пикселя."""
+        return {x: self.pixel(surface, x, int(y)) for x in range(int(vx) - 2, int(vx) + 3)}
+
+    def test_a_snapped_edge_is_marked_on_the_stage(self):
+        """Метка прилипания из макета (752): линия `#ff4fd8` ровно по краю панели."""
+        win = self.make_window()
+        pixbuf = self.show_frame(win)
+        mpp = deskview.fit_cover(self.desk, PHOTO_W, PHOTO_H).mm_per_px
+        target = PHOTO_W - (913.0 - self.desk.left_mm) / mpp
+        win.slice_fields["mm_per_px"].set_text(f"{mpp:.6f}")
+        win.slice_fields["focus"].set_text("0,0")
+        win.slice_fields["shift"].set_text(
+            deskview.CropView(mpp, target + 2.0 / mpp, 0.0).to_fields()["shift"])
+        self.press(win, 80.0, 80.0)
+        self.move(win, 80.0, 80.0)
+        self.release(win, 80.0, 80.0)
+
+        surface, alloc = self.paint(win)
+        view = deskview.fit_mm(self.desk, alloc.width, alloc.height)
+        self.assertEqual([(m.axis, m.mm) for m in win.snap_marks],
+                         [("x", 913.0), ("y", 0.0)])
+        vx = view.x(913.0)
+        self.assertLess(vx, alloc.width - 3, "метка уехала за край стадии")
+        for part in (0.1, 0.35, 0.6, 0.85):
+            y = view.y(self.desk.top_mm + part * self.desk.height_mm)
+            col = self.mark_column(surface, vx, y)
+            hits = [x for x, rgb in col.items() if self.is_mark(rgb)]
+            with self.subTest(доля=y / alloc.height):
+                self.assertTrue(hits, f"на высоте {part:.0%} линии прилипания нет: {col}")
+                self.assertLessEqual(min(abs(x - vx) for x in hits), 1.5,
+                                     f"линия в {min(hits) - vx:+.1f} px от края DP-2")
+
+    def test_the_wheel_takes_the_snap_marks_off(self):
+        """Масштаб руками: края кадра уезжают сами — метки снимаются, а не пересчитываются."""
+        win = self.make_window()
+        pixbuf = self.show_frame(win)
+        mpp = deskview.fit_cover(self.desk, PHOTO_W, PHOTO_H).mm_per_px
+        target = PHOTO_W - (913.0 - self.desk.left_mm) / mpp
+        win.slice_fields["mm_per_px"].set_text(f"{mpp:.6f}")
+        win.slice_fields["focus"].set_text("0,0")
+        win.slice_fields["shift"].set_text(
+            deskview.CropView(mpp, target + 2.0 / mpp, 0.0).to_fields()["shift"])
+        self.press(win, 80.0, 80.0)
+        self.move(win, 80.0, 80.0)
+        self.release(win, 80.0, 80.0)
+        self.assertTrue(win.snap_marks)
+
+        alloc = win.stage.get_allocation()
+        self.wheel(win, alloc.width / 2, alloc.height / 2, Gdk.ScrollDirection.UP)
+        surface, alloc = self.paint(win)
+        view = deskview.fit_mm(self.desk, alloc.width, alloc.height)
+        for part in (0.1, 0.35, 0.6, 0.85):
+            y = view.y(self.desk.top_mm + part * self.desk.height_mm)
+            col = self.mark_column(surface, view.x(913.0), y)
+            with self.subTest(доля=y / alloc.height):
+                self.assertFalse([x for x, rgb in col.items() if self.is_mark(rgb)],
+                                 f"после колеса метка осталась на высоте {part:.0%}: {col}")
 
     # ------------------------------------------------------------- колесо
 

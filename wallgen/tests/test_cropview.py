@@ -2,7 +2,7 @@
 
 Числа взяты из `tools/wallfit-desk.html`, где этот кадр жил до переноса в GTK:
 `coverMpp`/`containMpp` (строки 352-353), тяга и зум вокруг курсора (1287-1312),
-магнит в 3 мм (325) и печать рецепта `--mm-per-px … --focus 0,0 --shift x,y`
+магнит в 8 мм (378) и печать рецепта `--mm-per-px … --focus 0,0 --shift x,y`
 (926-947). Проверяется без дисплея и без GTK: на вход миллиметры и пиксели.
 """
 
@@ -102,18 +102,37 @@ class Crop(unittest.TestCase):
 
     # ------------------------------------------------------------- магнит
 
-    def test_snap_pulls_an_edge_within_three_millimetres(self):
-        inv = 1.0 / deskview.fit_cover(self.desk, IMG_W, IMG_H).mm_per_px
-        target = IMG_W - (315.0 + 598.0 - self.desk.left_mm) * inv
-        v = deskview.CropView(1.0 / inv, target + 2.0 * inv, 0.0)
-        snapped = v.snap(self.desk, IMG_W, IMG_H)
-        self.assertAlmostEqual(snapped.x_px, target, places=6)
+    def magnet(self, off_mm: float):
+        """Кадр, у которого правый край на `off_mm` правее правого края DP-2.
 
-    def test_snap_leaves_a_far_edge_alone(self):
+        По `y` кадр ставится в 500 px: ближайший край панели по вертикали от него
+        на 55 px (16,5 мм), так что метка по `y` не появляется ни при каком допуске
+        и тесты проверяют только горизонталь.
+        """
         inv = 1.0 / deskview.fit_cover(self.desk, IMG_W, IMG_H).mm_per_px
         target = IMG_W - (315.0 + 598.0 - self.desk.left_mm) * inv
-        v = deskview.CropView(1.0 / inv, target + 5.0 * inv, 0.0)
-        self.assertAlmostEqual(v.snap(self.desk, IMG_W, IMG_H).x_px, v.x_px, places=9)
+        return target, deskview.CropView(1.0 / inv, target + off_mm * inv, 500.0)
+
+    def test_the_magnet_radius_is_eight_millimetres(self):
+        """Правка владельца 28.11: 3 мм на окне = 1,56 экр. px — кадр не прилипал."""
+        self.assertEqual(deskview.SNAP_MM, 8.0)
+
+    def test_snap_gives_the_view_and_the_edges_it_stood_on(self):
+        """`snap()` возвращает и кадр, и метки, как `{xPx, yPx, marks}` оболочки."""
+        target, v = self.magnet(2.0)
+        snap = v.snap(self.desk, IMG_W, IMG_H)
+        self.assertAlmostEqual(snap.view.x_px, target, places=6)
+        self.assertEqual([(m.axis, m.mm) for m in snap.marks], [("x", 913.0)])
+
+    def test_five_millimetres_snap_now_though_the_old_radius_missed_them(self):
+        target, v = self.magnet(5.0)
+        self.assertAlmostEqual(v.snap(self.desk, IMG_W, IMG_H).view.x_px, target, places=6)
+
+    def test_nothing_sticks_outside_the_radius_and_no_mark_is_left(self):
+        target, v = self.magnet(9.0)
+        snap = v.snap(self.desk, IMG_W, IMG_H)
+        self.assertAlmostEqual(snap.view.x_px, v.x_px, places=9)
+        self.assertEqual(snap.marks, ())
 
     # ------------------------------------------------------------- рецепт
 
