@@ -71,11 +71,17 @@
            grid-template-rows:minmax(180px,1fr) auto; }
   #deck { flex:0 0 auto; align-self:flex-start; width:max-content;
           margin-left:var(--axis); transform:translateX(-50%);
-          display:flex; align-items:center; gap:6px; padding:8px 10px;
+          display:flex; flex-direction:column; align-items:center; gap:4px;
+          padding:8px 10px;
           background:#11141a; border:1px solid var(--line); border-radius:6px; }
+  /* Ряд кнопок — отдельный flex-контейнер: панель по ширине равна ряду, поэтому
+     центр кнопок совпадает с осью, которую считает `deck_margins`. Счётчик живёт
+     вторым рядом: в одном ряду с кнопками он расширял панель на свою ширину, и
+     ряд уезжал от оси на половину этой разницы (замер 28.11, 21:26 — 66 px). */
+  #deck .row { display:flex; align-items:center; gap:6px; }
   #deck .sep { width:1px; height:26px; flex:0 0 1px; background:var(--line); margin:0 4px; }
   #deck button { min-width:44px; }
-  #deckCount { color:var(--dim); font-size:11px; margin-left:8px; white-space:nowrap; }
+  #deckCount { color:var(--dim); font-size:11px; white-space:nowrap; }
   /* Глифы деки рисуются рамками, а не шрифтом: эмодзи в системном шрифте
      выглядят по-разному на X11 и в браузере, а символы транспорта обязаны
      совпадать с тем, что рисует окно. */
@@ -339,13 +345,15 @@
          центрального монитора. Подписей нет ровно по той причине, по которой их
          просили убрать, — у каждой кнопки title на русском. -->
     <div id="deck">
-      <button id="wfPhoto" onclick="pickOne()" title="фото"><span class="gl pic"></span></button>
-      <button id="wfFolder" onclick="pick()" title="папка"><span class="gl dir"></span></button>
-      <span class="sep"></span>
-      <button id="wfPrev" onclick="stepFile(-1)" disabled title="назад"><span class="gl bar"></span><span class="gl tri l"></span></button>
-      <button id="wfNext" onclick="stepFile(1)" disabled title="вперёд"><span class="gl tri r"></span><span class="gl bar"></span></button>
-      <span class="sep"></span>
-      <button id="wfSave" onclick="deckAction()" disabled>WallFit</button>
+      <div class="row">
+        <button id="wfPhoto" onclick="pickOne()" title="фото"><span class="gl pic"></span></button>
+        <button id="wfFolder" onclick="pick()" title="папка"><span class="gl dir"></span></button>
+        <span class="sep"></span>
+        <button id="wfPrev" onclick="stepFile(-1)" disabled title="назад"><span class="gl bar"></span><span class="gl tri l"></span></button>
+        <button id="wfNext" onclick="stepFile(1)" disabled title="вперёд"><span class="gl tri r"></span><span class="gl bar"></span></button>
+        <span class="sep"></span>
+        <button id="wfSave" onclick="deckAction()" disabled>WallFit</button>
+      </div>
       <span id="deckCount">картинок не выбрано</span>
     </div>
   </div>
@@ -1477,6 +1485,10 @@ function applyMode() {
   const lib = S.mode === "library";
   document.getElementById("stage").style.display = lib ? "none" : "";
   document.getElementById("libGrid").hidden = !lib;
+  const deck = document.getElementById("deck");
+  /* Транспорт относится к кадру: в «генерации» и «AI» выбираются палитра и
+     промпт, а не фото, поэтому деки там нет совсем (правка 28.11, вечер). */
+  deck.style.display = (S.mode === "wallgen" || S.mode === "wallai") ? "none" : "";
   /* Акцент деки в режиме библиотеки ставит выбранный ковёр, а не режет кадр,
      поэтому и доступен он по другому условию: rc 8 к выбору ковра отношения не
      имеет, а `draw()` с спрятанным холстом возвращается раньше `renderStatus`. */

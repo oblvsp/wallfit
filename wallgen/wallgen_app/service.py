@@ -72,12 +72,76 @@ def _png_meta(path: Path):
         return None, None
 
 
-def library(cfg: Config | None = None) -> list[Item]:
-    """Все обои приложения: современные, классические и нарезанные из фото."""
+def history_dirs(history: list) -> list[Path]:
+    """Папки уже поставленных обоев — в порядке первой встречи, без повторов.
+
+    Библиотека обязана находить готовые ковры там, куда их положил человек или
+    прежний прогон: четыре подпапки `wall_dir` — про движки, а про «что вообще
+    стояло на столе» знает только история.
+    """
+    seen: set[str] = set()
+    out: list[Path] = []
+    for row in history or []:
+        raw = row.get("path") if isinstance(row, dict) else None
+        if not raw:
+            continue
+        parent = Path(str(raw)).expanduser().parent
+        key = str(parent.resolve()) if parent.exists() else str(parent)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(parent)
+    return out
+
+
+def _is_finished(path: Path, canvas: tuple[int, int] | None) -> bool:
+    """Готовый ковёр — он же кадр стола: чужой размер в библиотеке не показан."""
+    if canvas is None:
+        return True
+    try:
+        with Image.open(path) as im:
+            return im.size == (int(canvas[0]), int(canvas[1]))
+    except Exception:
+        return False
+
+
+def _discover(dirs: list[Path], canvas, taken: set[str]) -> list[Item]:
+    """PNG из папок человека и истории: рекурсивно, скрытое и дубли — мимо."""
+    found: list[Item] = []
+    for folder in dirs:
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.rglob("*.png")):
+            if any(part.startswith(".") for part in path.relative_to(folder).parts):
+                continue
+            if not path.is_file():
+                continue
+            key = str(path.resolve())
+            if key in taken or not _is_finished(path, canvas):
+                continue
+            taken.add(key)
+            st = path.stat()
+            found.append(Item(path, "source", "", "", None, path.stem,
+                              st.st_mtime, st.st_size))
+    return found
+
+
+def library(cfg: Config | None = None, canvas: tuple[int, int] | None = None,
+            extra_dirs: list[Path] | None = None) -> list[Item]:
+    """Все обои приложения: современные, классические и нарезанные из фото.
+
+    Четыре папки движка обходятся как раньше — они и есть выход движков, их
+    размер знать не надо. Сверху кладётся обход `wall_dir` рекурсивно и папки из
+    истории (`extra_dirs`): там лежат готовые ковры, и отбираются они по размеру
+    холста. `kind="source"` у найденного — не случайность: «Удалить все
+    сгенерированные» чинит только своё, движковское: чужие файлы под нож не идут.
+    """
     cfg = cfg or load_config()
     items: list[Item] = []
+    taken: set[str] = set()
     for path in sorted(cfg.wall_path.glob("*.png")):
         st = path.stat()
+        taken.add(str(path.resolve()))
         items.append(
             Item(path, "classic", "legacy", "", None, path.stem, st.st_mtime, st.st_size)
         )
@@ -86,6 +150,7 @@ def library(cfg: Config | None = None) -> list[Item]:
             continue
         for path in sorted(folder.glob("*.png")):
             st = path.stat()
+            taken.add(str(path.resolve()))
             style, seed = _png_meta(path)
             if style in STYLES:
                 title = STYLES[style].title
@@ -106,10 +171,13 @@ def library(cfg: Config | None = None) -> list[Item]:
     if cfg.sliced_path.is_dir():
         for path in sorted(cfg.sliced_path.glob("*.png")):
             st = path.stat()
+            taken.add(str(path.resolve()))
             items.append(
                 Item(path, "sliced", "sliced", "", None,
                      slicer.title_for(path), st.st_mtime, st.st_size)
             )
+    items += _discover([cfg.wall_path, *[Path(d) for d in (extra_dirs or [])]],
+                       canvas, taken)
     items.sort(key=lambda i: i.mtime, reverse=True)
     return items
 

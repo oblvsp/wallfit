@@ -137,7 +137,9 @@ entry.bad, spinbutton.bad { border: 1px solid #ff6b57; }
 .deck { background-color: #11141a; border: 1px solid #2b2f37; border-radius: 6px;
   padding: 8px 10px; }
 .deck button { min-width: 44px; padding: 8px 10px; }
-.deck label { color: #8b93a1; font-size: 11px; margin-left: 8px; }
+/* Счётчик — второй ряд, а не хвост ряда кнопок: с `margin-left` он расширил бы
+   панель и утащил бы центр кнопок от оси (`.deck label` без отступа). */
+.deck label { color: #8b93a1; font-size: 11px; }
 separator.deck-sep { background-color: #2b2f37; min-width: 1px; margin: 0 4px; }
 
 /* Библиотека как режим (п. 3) = `#libGrid` + `.libItem`: карточка с меткой
@@ -500,6 +502,12 @@ class MainWindow(Gtk.ApplicationWindow):
         lib = self.library_mode
         self.stage.set_visible(not lib)
         self.status_strip.set_visible(not lib)
+        # Транспорт — про кадр: в «генерации» и «AI» ни фото, ни нарезки нет,
+        # поэтому дека уходит целиком, а не резервирует высоту (правка 28.11, п. 2).
+        if lib or self.current_mode() == "wallfit":
+            self.deck.show()
+        else:
+            self.deck.hide()
         self.slice_run_btn.set_label("Поставить" if lib else "WallFit")
         self.slice_run_btn.set_tooltip_text("поставить выбранный ковёр на фон" if lib
                                            else "нарезать кадр движком wallfit")
@@ -543,11 +551,19 @@ class MainWindow(Gtk.ApplicationWindow):
         рельсе они были последними рядами и пропадали за складкой. Подписей нет по
         той же причине, по которой владелец просил убрать их вообще, — у каждой
         кнопки `title` на русском.
+
+        Два ряда, как в макете: кнопки в своём, счётчик — во втором и по центру.
+        Одной строю счётчик добавил бы панели свою ширину, а `deck_margins`
+        центрирует панель целиком, поэтому ряд уехал бы от оси на половину этой
+        ширины (замер 28.11, 21:26 — 66 px).
         """
-        deck = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        deck = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         deck.get_style_context().add_class("deck")
         # центр держат поля из `deskview.deck_margins`, а не `translateX(-50%)`
         deck.set_halign(Gtk.Align.CENTER)
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row.set_halign(Gtk.Align.CENTER)
 
         self.pick_photo_btn = self._deck_icon("image-x-generic-symbolic", "фото")
         self.pick_photo_btn.connect(
@@ -565,11 +581,19 @@ class MainWindow(Gtk.ApplicationWindow):
         self.slice_run_btn.get_style_context().add_class("suggested-action")
         self.slice_run_btn.connect("clicked", lambda *_: self.deck_action())
         self.folder_count = self._label(slicer.count_label(0, 0, None), "dim")
+        self.folder_count.set_halign(Gtk.Align.CENTER)
 
         for widget in (self.pick_photo_btn, self.pick_folder_btn, self._deck_sep(),
                        self.prev_btn, self.next_btn, self._deck_sep(),
-                       self.slice_run_btn, self.folder_count):
-            deck.pack_start(widget, False, False, 0)
+                       self.slice_run_btn):
+            row.pack_start(widget, False, False, 0)
+        deck.pack_start(row, False, False, 0)
+        deck.pack_start(self.folder_count, False, False, 0)
+        # Дети видны всегда, а самой декой владеет `_apply_mode`. Порядок важен:
+        # `show_all()` на виджете с поднятым `no_show_all` не показывает ничего
+        # (проверено на GTK 3.24), поэтому ряд виден до того, как флаг поднят.
+        deck.show_all()
+        deck.set_no_show_all(True)
         return deck
 
     def _deck_icon(self, icon: str, tip: str) -> Gtk.Button:
@@ -843,6 +867,11 @@ class MainWindow(Gtk.ApplicationWindow):
             except (wallfit.WallfitMissing, wallfit.WallfitRefused,
                       wallfit.WallfitGeometry) as exc:
                 self._say(f"стол не измерен: {exc}")
+            else:
+                # Стол известен только теперь, а поля деки считались по полосе без
+                # него: без пересчёта ряд остаётся на центре полосы (+3,7 px на
+                # тестовом окне 960).
+                self._apply_gutters()
         return self.desk
 
     def _source_pixbuf(self):
@@ -1134,6 +1163,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.stage.queue_draw()
         self.thumb.queue_draw()
         self._sync_thumb_note()
+        # Стол мог измениться между аллокациями (`_current_desk`, «переснять стол»),
+        # а поля деки считаются именно по нему: без пересчёта здесь ряд остаётся
+        # на центре полосы до следующего размера окна.
+        self._apply_gutters()
         if self.library_mode:
             self._paint_library()
 
@@ -1932,6 +1965,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self._say(f"снимок не обновлён: {exc}")
             return
         self.desk = wallfit.probe(path)
+        self._apply_gutters()
         self._repaint()
         self.refresh_status()
         self._say(f"стол переснят: {self.desk.width_mm:g}×{self.desk.height_mm:g} мм")
@@ -2147,7 +2181,14 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh_status()
 
     def refresh_library(self):
-        self.items = service.library(self.cfg)
+        # «Готовые» = размером со стол: библиотека показывает коврики этому столу,
+        # а не все PNG, что нашлись на диске. Папки истории — про то, что уже
+        # стояло на обоях, и лежать они могут где угодно вне `wall_dir`.
+        desk = self._current_desk()
+        canvas = (desk.canvas_w, desk.canvas_h) if desk is not None else None
+        self.items = service.library(
+            self.cfg, canvas=canvas,
+            extra_dirs=service.history_dirs(load_state().history))
         self.menu_delete_all.set_sensitive(any(i.kind == "generated" for i in self.items))
         self._reload_lib()
 
