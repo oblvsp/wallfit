@@ -1,0 +1,288 @@
+"""Стадия в режиме нарезки: кадр двигают и крутят мышью, а поля секции за ним успевают.
+
+Порядок цифр — из `tools/wallfit-desk.html`: тяга считается ОТ НАЧАЛА движения и
+магнит накладывается поверх (1287-1301), колесо множит масштаб вокруг точки стола под
+курсором (1302-1314). В окне нет отдельного состояния кадра: три поля секции и есть
+кадр, поэтому тяга обязана вернуть в поля ровно тот рецепт, который `deskview` печатает
+для нового окна. Живой стол и живой фон тесты не трогают: раскладка кладётся фикстурой.
+"""
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from wallgen_app import deskview, gui, wallfit  # noqa: E402  # сначала gui: он зовёт require_version("3.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, Gtk  # noqa: E402
+
+FIXTURE = Path(__file__).with_name("fixtures") / "probe-three.json"
+PHOTO_W, PHOTO_H = 1006, 480          # четверть канвы, чтобы cover дал 1.1958 мм/px
+
+
+class StageCropTest(unittest.TestCase):
+    seq = 0
+
+    def setUp(self):
+        self.desk = wallfit.parse_desk(json.loads(FIXTURE.read_text(encoding="utf-8")))
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(self._rm)
+        self.photo = self.dir / "кадр.png"
+        GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, PHOTO_W, PHOTO_H) \
+            .savev(str(self.photo), "png", [], [])
+        self.other = self.dir / "готовые-обои.png"
+        GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 4024, 1920) \
+            .savev(str(self.other), "png", [], [])
+
+    def _rm(self):
+        import shutil
+
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def make_window(self):
+        StageCropTest.seq += 1
+        holder = {}
+        app = Gtk.Application(
+            application_id=f"ru.wallgen.test.crop{StageCropTest.seq}",
+            flags=Gio.ApplicationFlags.NON_UNIQUE,
+        )
+
+        def on_activate(active_app):
+            win = gui.MainWindow(active_app)
+            win.show_all()
+            win.desk = self.desk          # без обращения к живому столу
+            holder["win"] = win
+            active_app.quit()
+
+        app.connect("activate", on_activate)
+        app.run([])
+        self.addCleanup(holder["win"].destroy)
+        return holder["win"]
+
+    def show_frame(self, win, path=None):
+        """Как после выбора папки: фото в поле «фото» и на стадии."""
+        path = path or self.photo
+        win.slice_entry.set_text(str(path))
+        win.preview = Path(path)
+        win.pixmap = None
+        return win._source_pixbuf()
+
+    def crop(self, win, pixbuf):
+        return win._frame_crop(self.desk, pixbuf)
+
+    def press(self, win, x, y):
+        event = Gdk.Event.new(Gdk.EventType.BUTTON_PRESS)
+        event.x, event.y, event.button = x, y, 1
+        event.state = Gdk.ModifierType.BUTTON1_MASK
+        win.stage.emit("button-press-event", event)
+
+    def move(self, win, x, y):
+        event = Gdk.Event.new(Gdk.EventType.MOTION_NOTIFY)
+        event.x, event.y = x, y
+        event.state = Gdk.ModifierType.BUTTON1_MASK
+        win.stage.emit("motion-notify-event", event)
+
+    def release(self, win, x, y):
+        event = Gdk.Event.new(Gdk.EventType.BUTTON_RELEASE)
+        event.x, event.y, event.button = x, y, 1
+        win.stage.emit("button-release-event", event)
+
+    def wheel(self, win, x, y, direction):
+        event = Gdk.Event.new(Gdk.EventType.SCROLL)
+        event.x, event.y = x, y
+        event.direction = direction
+        win.stage.emit("scroll-event", event)
+
+    # ------------------------------------------------------------- подписка
+
+    def test_the_stage_listens_for_drag_and_wheel(self):
+        """Без маски событий рисовать нечего: GTK ни тяги, ни колеса не отдаст."""
+        win = self.make_window()
+        mask = win.stage.get_events()
+        for bit in (Gdk.EventMask.BUTTON_PRESS_MASK, Gdk.EventMask.BUTTON_RELEASE_MASK,
+                    Gdk.EventMask.POINTER_MOTION_MASK, Gdk.EventMask.BUTTON_MOTION_MASK,
+                    Gdk.EventMask.SCROLL_MASK):
+            with self.subTest(bit=bit):
+                self.assertTrue(mask & bit)
+
+    # ------------------------------------------------------------- посев
+
+    def test_the_crop_is_seeded_from_the_fields_not_a_cache(self):
+        win = self.make_window()
+        pixbuf = self.show_frame(win)
+        self.assertAlmostEqual(self.crop(win, pixbuf).mm_per_px,
+                               deskview.fit_cover(self.desk, PHOTO_W, PHOTO_H).mm_per_px,
+                               places=12)
+        win.slice_fields["mm_per_px"].set_text("1.0")
+        self.assertAlmostEqual(self.crop(win, pixbuf).mm_per_px, 1.0, places=12)
+
+    def test_finished_wallpapers_are_not_cropped(self):
+        """Кроить обои из библиотеки второй раз нельзя: их окно — окно канвы."""
+        win = self.make_window()
+        self.show_frame(win)
+        win.preview = self.other
+        self.assertIsNone(self.crop(win, GdkPixbuf.Pixbuf.new_from_file(str(self.other))))
+
+    def test_typing_the_photo_path_is_what_the_stage_shows(self):
+        """Путь вводят не только кнопкой «файл…»: поле «фото» и есть картинка стадии."""
+        win = self.make_window()
+        win.preview = self.other
+        win.slice_entry.set_text(str(self.photo))
+        self.assertEqual(win.preview, self.photo)
+        self.assertIsNotNone(self.crop(win, win._source_pixbuf()))
+
+    def test_a_half_typed_path_leaves_the_stage_alone(self):
+        """Печатать начинают с каталога: полпути не должны ронять картинку стадии."""
+        win = self.make_window()
+        win.preview = self.other
+        win.slice_entry.set_text(str(self.photo)[:-4])
+        self.assertEqual(win.preview, self.other)
+
+    # ------------------------------------------------------------- тяга
+
+    def test_dragging_the_stage_pans_the_frame_and_writes_the_recipe(self):
+        win = self.make_window()
+        pixbuf = self.show_frame(win)
+        alloc = win.stage.get_allocation()
+        view = deskview.fit_mm(self.desk, alloc.width, alloc.height)
+        start = self.crop(win, pixbuf)
+        before = win.slice_fields["shift"].get_text()
+
+        self.press(win, 60.0, 60.0)
+        self.move(win, 60.0 + 40.0 * view.scale, 60.0)     # 40 мм стола вправо
+        self.release(win, 60.0 + 40.0 * view.scale, 60.0)
+
+        got = self.crop(win, pixbuf)
+        self.assertEqual(got.mm_per_px, float(start.to_fields()["mm_per_px"]))
+        # позиция живёт в напечатанных миллиметрах: шаг `shift` = 0,001 мм.
+        self.assertLess(abs(got.x_px - (start.x_px - 40.0 / start.mm_per_px)),
+                        0.001 / got.mm_per_px)
+        self.assertNotEqual(win.slice_fields["shift"].get_text(), before)
+        self.assertEqual(win.slice_fields["shift"].get_text(), got.to_fields()["shift"])
+        self.assertEqual(win.slice_fields["focus"].get_text(), "0,0")
+
+    def test_the_magnet_pulls_a_panel_edge_within_three_millimetres(self):
+        """Магнит — поверх сырой позиции и он же на отпускании, как `snap(raw, img)` (1296)."""
+        win = self.make_window()
+        pixbuf = self.show_frame(win)
+        mpp = deskview.fit_cover(self.desk, PHOTO_W, PHOTO_H).mm_per_px
+        inv = 1.0 / mpp
+        # правый край кадра к правому краю DP-2: цель 1006 − (893 − 20)·inv
+        target = PHOTO_W - (315.0 + 598.0 - self.desk.left_mm) * inv
+        near = deskview.CropView(mpp, target + 2.0 * inv, 0.0)   # 2 мм от цели — в радиусе
+        win.slice_fields["mm_per_px"].set_text(near.to_fields()["mm_per_px"])
+        win.slice_fields["focus"].set_text("0,0")
+        win.slice_fields["shift"].set_text(near.to_fields()["shift"])
+        self.assertAlmostEqual(self.crop(win, pixbuf).x_px, near.x_px, places=2)
+
+        self.press(win, 80.0, 80.0)
+        self.move(win, 80.0, 80.0)
+        self.release(win, 80.0, 80.0)
+        self.assertAlmostEqual(self.crop(win, pixbuf).x_px, target, places=2)
+
+    # ------------------------------------------------------------- колесо
+
+    def test_wheel_zooms_around_the_point_under_the_cursor(self):
+        win = self.make_window()
+        pixbuf = self.show_frame(win)
+        alloc = win.stage.get_allocation()
+        view = deskview.fit_mm(self.desk, alloc.width, alloc.height)
+        cx, cy = alloc.width * 0.6, alloc.height * 0.5
+        rel_x = (cx - view.ox) / view.scale - self.desk.left_mm
+        rel_y = (cy - view.oy) / view.scale - self.desk.top_mm
+        before = self.crop(win, pixbuf)
+        src_x = before.x_px + rel_x / before.mm_per_px
+        src_y = before.y_px + rel_y / before.mm_per_px
+
+        self.wheel(win, cx, cy, Gdk.ScrollDirection.UP)
+
+        after = self.crop(win, pixbuf)
+        self.assertLess(after.mm_per_px, before.mm_per_px)
+        # `places=2`: кадр после прокрутки читается из напечатанного рецепта
+        # (масштаб — 6 знаков, сдвиг — 3 знака в мм), шум округления — тысячные доли пикселя.
+        self.assertAlmostEqual(after.x_px + rel_x / after.mm_per_px, src_x, places=2)
+        self.assertAlmostEqual(after.y_px + rel_y / after.mm_per_px, src_y, places=2)
+        self.assertEqual(after.mm_per_px, float(win.slice_fields["mm_per_px"].get_text()))
+
+    def test_wheel_down_widens_the_frame(self):
+        win = self.make_window()
+        pixbuf = self.show_frame(win)
+        alloc = win.stage.get_allocation()
+        before = self.crop(win, pixbuf)
+        self.wheel(win, alloc.width / 2, alloc.height / 2, Gdk.ScrollDirection.DOWN)
+        self.assertGreater(self.crop(win, pixbuf).mm_per_px, before.mm_per_px)
+
+    # ------------------------------------------------------------- границы
+
+    def test_the_stage_is_inert_on_another_page(self):
+        """На странице генерации стадия показывает обои, а не кадр — тяга ничего не пишет."""
+        win = self.make_window()
+        self.show_frame(win)
+        win.set_mode("wallgen")
+        fields = {key: w.get_text() if isinstance(w, Gtk.Entry) else ""
+                  for key, w in win.slice_fields.items()}
+        alloc = win.stage.get_allocation()
+        self.press(win, 60.0, 60.0)
+        self.move(win, 260.0, 160.0)
+        self.release(win, 260.0, 160.0)
+        self.wheel(win, 100.0, 100.0, Gdk.ScrollDirection.UP)
+        for key, want in fields.items():
+            with self.subTest(key=key):
+                got = win.slice_fields[key]
+                self.assertEqual(got.get_text() if isinstance(got, Gtk.Entry) else "", want)
+
+    def test_writing_the_crop_clears_the_gravity(self):
+        """`--focus` и `--gravity` несовместимы (rc 2): рецепт после тяги обязан быть единым."""
+        win = self.make_window()
+        self.show_frame(win)
+        gravity = win.slice_fields["gravity"]
+        self.assertTrue(isinstance(gravity, Gtk.ComboBoxText))
+        gravity.set_active_id("top")
+        alloc = win.stage.get_allocation()
+        self.press(win, 60.0, 60.0)
+        self.move(win, 60.0 + 20.0 * deskview.fit_mm(self.desk, alloc.width, alloc.height).scale,
+                  60.0)
+        self.release(win, 0.0, 0.0)
+        self.assertEqual(gravity.get_active_id(), "")
+
+    def test_the_blit_window_follows_the_crop(self):
+        """Пара (стекло, окно в полотне) — то, что реально уходит в cairo."""
+        win = self.make_window()
+        pixbuf = self.show_frame(win)
+        crop = self.crop(win, pixbuf)
+        view = deskview.fit_mm(self.desk, win.stage.get_allocation().width,
+                               win.stage.get_allocation().height)
+        panel = next(p for p in self.desk.panels if p.name == "DP-2")
+        box = next(b for b in deskview.panel_boxes(self.desk, view) if b.name == "DP-2")
+        rects = dict((b.name, src) for b, src in win._panel_rects(win.stage, self.desk, pixbuf))
+        r = crop.src_rect(self.desk, panel)
+        self.assertEqual(rects["DP-2"], (r.x, r.y, r.w, r.h))
+        self.assertNotEqual(rects["DP-2"], box.crop)
+
+        win.preview = self.other
+        whole = dict((b.name, src) for b, src in win._panel_rects(win.stage, self.desk,
+                     GdkPixbuf.Pixbuf.new_from_file(str(self.other))))
+        self.assertEqual(whole["DP-2"], box.crop)
+
+    def test_a_photo_that_is_not_the_frame_field_leaves_the_crop_alone(self):
+        """Тяга по картинке из библиотеки не должна переписывать кадр нарезки."""
+        win = self.make_window()
+        self.show_frame(win)
+        win.preview = self.other
+        before = {key: win.slice_fields[key].get_text()
+                  for key in ("mm_per_px", "focus", "shift")}
+        alloc = win.stage.get_allocation()
+        view = deskview.fit_mm(self.desk, alloc.width, alloc.height)
+        self.press(win, 60.0, 60.0)
+        self.move(win, 60.0 + 30.0 * view.scale, 60.0)
+        self.release(win, 0.0, 0.0)
+        for key, want in before.items():
+            with self.subTest(key=key):
+                self.assertEqual(win.slice_fields[key].get_text(), want)
+
+
+if __name__ == "__main__":
+    unittest.main()

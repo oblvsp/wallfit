@@ -202,6 +202,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.pixmap = None        # полотно обоев: сбрасывается при смене источника
         self.pixmap_path = None
         self._folded = None
+        self._drag = None         # (x, y, кадр) на время тяги стадии
         self._settings_dlg = None
 
         self.variant = palettes.get(self.cfg.palette)
@@ -223,6 +224,15 @@ class MainWindow(Gtk.ApplicationWindow):
         self.stage.set_vexpand(True)
         self.stage.set_size_request(-1, deskview.STAGE_MIN_H)
         self.stage.connect("draw", self._on_stage_draw)
+        # Стадия — не только картинка: на странице нарезки её тянут и крутят колесом.
+        self.stage.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_MOTION_MASK
+            | Gdk.EventMask.SCROLL_MASK)
+        self.stage.connect("button-press-event", self._on_stage_press)
+        self.stage.connect("button-release-event", self._on_stage_release)
+        self.stage.connect("motion-notify-event", self._on_stage_motion)
+        self.stage.connect("scroll-event", self._on_stage_scroll)
         self._enable_drop()
 
         self.status_strip = self._build_status()
@@ -465,6 +475,106 @@ class MainWindow(Gtk.ApplicationWindow):
         self.pixmap_path = path
         return self.pixmap
 
+    def _is_frame_photo(self, path) -> bool:
+        """Кроп относится только к фото из поля «фото»: готовые обои кроить второй раз нельзя."""
+        raw = (self.slice_entry.get_text() or "").strip()
+        return bool(raw) and path is not None and Path(raw).expanduser() == Path(path)
+
+    def _frame_crop(self, desk, pixbuf):
+        """Кадр по трём полям секции, или None, если стадия показывает не фото под нарезку.
+
+        Отдельного состояния кадра нет намеренно: поля и есть кадр, поэтому правка
+        «масштаба» руками и тяга мышью дают один и тот же рисунок и один рецепт.
+        """
+        if desk is None or pixbuf is None:
+            return None
+        if self.pages.get_visible_child_name() != "wallfit":
+            return None
+        if not self._is_frame_photo(self.preview):
+            return None
+        values = {key: self._field_text(widget) for key, widget in self.slice_fields.items()}
+        return deskview.crop_from_fields(
+            desk, pixbuf.get_width(), pixbuf.get_height(),
+            mm_per_px=values.get("mm_per_px", ""), focus=values.get("focus", ""),
+            shift=values.get("shift", ""))
+
+    def _panel_rects(self, area, desk, pixbuf):
+        """Пары (стекло на стадии, окно в полотне) — вся геометрия растра на стадии."""
+        view = deskview.fit_mm(desk, area.get_allocation().width,
+                               area.get_allocation().height)
+        crop = self._frame_crop(desk, pixbuf)
+        out = []
+        for panel, box in zip(desk.panels, deskview.panel_boxes(desk, view)):
+            if crop is None:
+                out.append((box, box.crop))
+            else:
+                rect = crop.src_rect(desk, panel)
+                out.append((box, (rect.x, rect.y, rect.w, rect.h)))
+        return out
+
+    def _apply_crop(self, crop):
+        """Кадр обратно в поля: секция обещает то же, что рисует стадия.
+
+        `--focus` и `--gravity` несовместимы (движок отдаёт rc 2), поэтому рецепт
+        тяги — фокус `0,0` и абсолютный сдвиг, а якорь снимается.
+        """
+        fields = crop.to_fields()
+        for key in ("mm_per_px", "focus", "shift"):
+            self.slice_fields[key].set_text(fields[key])
+        gravity = self.slice_fields["gravity"]
+        if isinstance(gravity, Gtk.ComboBoxText) and gravity.get_active_id():
+            gravity.set_active_id("")
+
+    def _on_stage_press(self, area, event):
+        if event.button != 1:
+            return False
+        desk, pixbuf = self._current_desk(), self._source_pixbuf()
+        crop = self._frame_crop(desk, pixbuf)
+        if crop is None:
+            return False
+        self._drag = (event.x, event.y, crop)
+        return True
+
+    def _on_stage_motion(self, area, event):
+        if self._drag is None:
+            return False
+        if not (event.state & Gdk.ModifierType.BUTTON1_MASK):
+            self._drag = None
+            return False
+        desk, pixbuf = self._current_desk(), self._source_pixbuf()
+        if desk is None or pixbuf is None:
+            return False
+        start_x, start_y, start = self._drag
+        view = deskview.fit_mm(desk, area.get_allocation().width,
+                               area.get_allocation().height)
+        raw = start.pan((event.x - start_x) / view.scale, (event.y - start_y) / view.scale)
+        self._apply_crop(raw.snap(desk, pixbuf.get_width(), pixbuf.get_height()))
+        area.queue_draw()
+        return True
+
+    def _on_stage_release(self, area, event):
+        if self._drag is None:
+            return False
+        self._drag = None
+        area.queue_draw()
+        return True
+
+    def _on_stage_scroll(self, area, event):
+        desk, pixbuf = self._current_desk(), self._source_pixbuf()
+        crop = self._frame_crop(desk, pixbuf)
+        if crop is None:
+            return False
+        notches = getattr(event, "delta_y", 0.0) or {
+            Gdk.ScrollDirection.UP: -1.0, Gdk.ScrollDirection.DOWN: 1.0}.get(
+                event.direction, 0.0)
+        view = deskview.fit_mm(desk, area.get_allocation().width,
+                               area.get_allocation().height)
+        rel_x = (event.x - view.ox) / view.scale - desk.left_mm
+        rel_y = (event.y - view.oy) / view.scale - desk.top_mm
+        self._apply_crop(crop.zoom_at(deskview.wheel_step(notches), rel_x, rel_y))
+        area.queue_draw()
+        return True
+
     def _on_stage_draw(self, area, cr):
         alloc = area.get_allocation()
         cr.set_source_rgb(*_rgb("#14161a"))
@@ -482,8 +592,8 @@ class MainWindow(Gtk.ApplicationWindow):
             cr.move_to(24, 40)
             cr.show_text("перетащите изображение на стадию")
             return False
-        for panel, box in zip(desk.panels, deskview.panel_boxes(desk, view)):
-            x, y, w, h = box.crop
+        for panel, (box, (x, y, w, h)) in zip(desk.panels,
+                                              self._panel_rects(area, desk, pixbuf)):
             if w <= 0 or h <= 0 or box.w < 1 or box.h < 1:
                 continue
             sx, sy = box.w / w, box.h / h
@@ -531,6 +641,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.slice_entry = Gtk.Entry()
         self.slice_entry.set_placeholder_text(str(Path.home() / "Изображения") + "/")
         self.slice_entry.set_hexpand(True)
+        self.slice_entry.connect("changed", self._on_photo_typed)
         pick = Gtk.Button(label="файл…")
         pick.set_valign(Gtk.Align.CENTER)
         pick.connect("clicked", lambda *_: self._pick_file(self.slice_entry, save=False))
@@ -679,6 +790,22 @@ class MainWindow(Gtk.ApplicationWindow):
         self.pixmap = None
         self.stage.queue_draw()
         self._sync_folder()
+
+    def _on_photo_typed(self, entry):
+        """Путь в поле «фото» выводят не только кнопкой «файл…»: стадия обязана показывать то,
+        что названо полем, иначе тяга и рецепт относятся к другой картинке.
+
+        Полпути, набранного по буквам, игнорируют: несуществующий файл не роняет стадию.
+        """
+        raw = (entry.get_text() or "").strip()
+        if not raw:
+            return
+        path = Path(raw).expanduser()
+        if path == self.preview or not path.is_file():
+            return
+        self.preview = path
+        self.pixmap = None
+        self.stage.queue_draw()
 
     def _sync_folder(self):
         """Кнопки живы, только когда листать есть что — как `syncFiles` в макете."""

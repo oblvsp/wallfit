@@ -97,6 +97,8 @@ def rail_height(view_h: int) -> int:
 
 
 SNAP_MM = 3.0  # радиус магнита, `const SNAP_MM = 3`
+WHEEL_RATE = 0.0012   # `Math.exp(-e.deltaY * 0.0012)` из оболочки
+WHEEL_NOTCH = 100.0   # px прокрутки в одном шаге колеса, типовое значение браузера
 
 
 @dataclass(frozen=True)
@@ -233,3 +235,55 @@ def fit_contain(desk: Desk, img_w: int, img_h: int) -> CropView:
 def one_to_one(desk: Desk) -> CropView:
     """Пиксель кадра = пиксель экрана самого плотного монитора, без смещения."""
     return CropView(1.0 / worst_px_per_mm(desk), 0.0, 0.0)
+
+
+def wheel_step(notches: float) -> float:
+    """Множитель мм/px от шага колеса: вниз (+1) — отдаляем, вверх (−1) — приближаем.
+
+    GTK вместо `deltaY` отдаёт направление, поэтому шаг считается в «щелчках», а
+    пиксели прокрутки подставлены типовые: иначе колесу в окне пришлось бы знать,
+    сколько пикселей прокрутки назначает браузер, и масштаб расходился бы с макетом.
+    """
+    return math.exp(notches * WHEEL_NOTCH * WHEEL_RATE)
+
+
+def _num(text: object) -> float | None:
+    try:
+        value = float(str(text).strip())
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _pair(text: object) -> tuple[float, float] | None:
+    """`"0.5,0.4"` → пара; битая форма — None, потому что поле печатает человек."""
+    parts = str(text or "").replace(" ", "").split(",")
+    if len(parts) != 2:
+        return None
+    a, b = _num(parts[0]), _num(parts[1])
+    return None if a is None or b is None else (a, b)
+
+
+def crop_from_fields(desk: Desk, img_w: int, img_h: int, mm_per_px: str = "",
+                     focus: str = "", shift: str = "") -> CropView:
+    """Кадр из трёх полей секции «кадр» — тех же чисел, что печатает `to_fields`.
+
+    Порядок — как в `desk_fit` (`src/fit.rs:241`): сначала якорь `u·(img − окно)`,
+    поверх него сдвиг в миллиметрах стола. Пустой фокус = центр, это `--gravity
+    center` по умолчанию; напечатанный же рецепт всегда несёт `--focus 0,0`, так что
+    «пусто» и «0,0» дают разные окна — нарочно, иначе секция не воспроизвела бы
+    то, что рисует стадия. Доля вне `[0,1]` — мусор: CLI на неё отдаёт rc 3.
+    """
+    mpp = _num(mm_per_px)
+    if mpp is None or mpp <= 0:
+        return fit_cover(desk, img_w, img_h)
+    anchor = _pair(focus)
+    if anchor is None or not all(0.0 <= uv <= 1.0 for uv in anchor):
+        anchor = (0.5, 0.5)
+    offs = _pair(shift) or (0.0, 0.0)
+    w_px, h_px = desk.width_mm / mpp, desk.height_mm / mpp
+    return CropView(
+        mpp,
+        anchor[0] * (img_w - w_px) + offs[0] / mpp,
+        anchor[1] * (img_h - h_px) + offs[1] / mpp,
+    )

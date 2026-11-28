@@ -7,6 +7,7 @@
 """
 
 import json
+import math
 import unittest
 from pathlib import Path
 
@@ -72,6 +73,13 @@ class Crop(unittest.TestCase):
         v = deskview.fit_cover(self.desk, IMG_W, IMG_H)
         self.assertEqual(v.zoom_at(0.0, 0.0, 0.0), v)
 
+    def test_a_wheel_notch_is_the_mockups_exponential(self):
+        """`Math.exp(-deltaY * 0.0012)` при типовой высоте шага 100 px; вверх — приближение."""
+        self.assertAlmostEqual(deskview.wheel_step(-1.0), math.exp(-0.12), places=12)
+        self.assertAlmostEqual(deskview.wheel_step(1.0) * deskview.wheel_step(-1.0), 1.0,
+                               places=12)
+        self.assertEqual(deskview.wheel_step(0.0), 1.0)
+
     # ------------------------------------------------------------- окна
 
     def test_src_rect_is_the_panel_window_in_photo_pixels(self):
@@ -127,6 +135,70 @@ class Crop(unittest.TestCase):
             wallfit.parse_desk(json.loads(FIXTURE.read_text(encoding="utf-8"))),
             IMG_W, IMG_H).to_fields())
         self.assertEqual(keys, {"mm_per_px", "focus", "shift"})
+
+    # ------------------------------------------------- кадр из полей секции
+
+    def test_empty_fields_seed_the_cover_preset(self):
+        """Пустые поля — то же окно, что рисует оболочка при открытии кадра."""
+        v = deskview.crop_from_fields(self.desk, IMG_W, IMG_H)
+        cover = deskview.fit_cover(self.desk, IMG_W, IMG_H)
+        self.assertAlmostEqual(v.mm_per_px, cover.mm_per_px, places=12)
+        self.assertAlmostEqual(v.x_px, cover.x_px, places=9)
+        self.assertAlmostEqual(v.y_px, cover.y_px, places=9)
+
+    def test_an_explicit_scale_recenters_at_that_scale(self):
+        """0.25 мм/px: окно стола в кадре 4812×2120 px против кадра 4024×1920."""
+        v = deskview.crop_from_fields(self.desk, IMG_W, IMG_H, mm_per_px="0.25")
+        self.assertAlmostEqual(v.mm_per_px, 0.25, places=12)
+        self.assertAlmostEqual(v.x_px, (IMG_W - 4812) / 2, places=9)
+        self.assertAlmostEqual(v.y_px, (IMG_H - 2120) / 2, places=9)
+
+    def test_shift_adds_millimetres_of_desk_to_the_anchor(self):
+        """`--shift` — миллиметры стола ПОСЛЕ якоря (`fit.rs:241`), а не абсолютная позиция.
+        Пустой фокус — центр, поэтому −60 мм к cover-окну = −394 − 240 px."""
+        v = deskview.crop_from_fields(self.desk, IMG_W, IMG_H,
+                                      mm_per_px="0.25", shift="-60,0")
+        self.assertAlmostEqual(v.x_px, (IMG_W - 4812) / 2 - 60 / 0.25, places=9)
+        self.assertAlmostEqual(v.y_px, (IMG_H - 2120) / 2, places=9)
+
+    def test_focus_is_a_fraction_of_the_room_around_the_window(self):
+        """Якорь — доля разницы осей (`u·(img_w − w_px)`): 0,5 — это центр, 0,4 — чуть выше."""
+        v = deskview.crop_from_fields(self.desk, IMG_W, IMG_H,
+                                      mm_per_px="0.25", focus="0.5,0.4")
+        self.assertAlmostEqual(v.x_px, IMG_W * 0.5 - 4812 / 2, places=9)
+        self.assertAlmostEqual(v.y_px, (IMG_H - 2120) * 0.4, places=9)
+
+    def test_focus_and_shift_stack_the_way_the_engine_stacks_them(self):
+        v = deskview.crop_from_fields(self.desk, IMG_W, IMG_H,
+                                      mm_per_px="0.25", focus="0.5,0.4", shift="0,-53")
+        self.assertAlmostEqual(v.y_px, (IMG_H - 2120) * 0.4 - 53 / 0.25, places=9)
+
+    def test_the_printed_recipe_round_trips_to_the_same_window(self):
+        """`to_fields` печатает `--focus 0,0`, значит пустой фокус и «0,0» — разные якоря,
+        и именно с этим рецепт из секции обязан воспроизводить окно, которое рисует стадия."""
+        for v in (deskview.fit_cover(self.desk, IMG_W, IMG_H),
+                  deskview.fit_contain(self.desk, IMG_W, IMG_H),
+                  deskview.fit_cover(self.desk, IMG_W, IMG_H).zoom_at(1.7, 300.0, 40.0)):
+            f = v.to_fields()
+            back = deskview.crop_from_fields(self.desk, IMG_W, IMG_H, **f)
+            # Три знака мм на ось — это доли пикселя, так что окно сходится не точно,
+            # а в пределах печатной точности рецепта.
+            self.assertAlmostEqual(back.x_px, v.x_px, places=1)
+            self.assertAlmostEqual(back.y_px, v.y_px, places=1)
+
+    def test_a_focus_outside_the_unit_interval_is_junk(self):
+        """CLI на `--focus 1.5,0` отдаёт rc 3 — поле в секции не должно значить больше."""
+        v = deskview.crop_from_fields(self.desk, IMG_W, IMG_H,
+                                      mm_per_px="0.25", focus="1.5,0")
+        self.assertAlmostEqual(v.x_px, (IMG_W - 4812) / 2, places=9)
+
+    def test_junk_in_a_field_falls_back_to_cover_instead_of_crashing(self):
+        """Поле печатает человек: разбор не должен превращаться в трейсбек."""
+        v = deskview.crop_from_fields(self.desk, IMG_W, IMG_H,
+                                      mm_per_px="abc", shift="не-число")
+        self.assertAlmostEqual(v.mm_per_px,
+                               deskview.fit_cover(self.desk, IMG_W, IMG_H).mm_per_px,
+                               places=12)
 
 
 if __name__ == "__main__":
