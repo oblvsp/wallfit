@@ -9,11 +9,42 @@
   * { box-sizing:border-box; }
   body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg);
          color:var(--fg); font:13px/1.5 system-ui,sans-serif; }
+  /* Шапка (правка владельца 28.11, п. 2): единственная кнопка режима — не
+     глиф «w», а «WallStudio» в цвет главных действий окна; её список несёт
+     режимы и библиотеку (п. 1), поэтому самой секции «библиотека» в рельсе
+     больше нет. */
+  #topbar { flex:0 0 auto; display:flex; align-items:center; gap:10px;
+            padding:8px 14px; border-bottom:1px solid var(--line);
+            background:#11141a; position:relative; z-index:6; }
+  #studioBtn { background:#18251d; border-color:#2f5c43; color:var(--ok);
+               padding:6px 12px; font-weight:600; }
+  #studioBtn:hover, #studioBtn[aria-expanded=true] { border-color:var(--ok); }
+  #studioPop { position:absolute; top:calc(100% - 6px); left:14px; z-index:7;
+               width:296px; background:#11141a; border:1px solid var(--line);
+               border-radius:6px; padding:4px 10px 10px; }
+  #studioPop[hidden] { display:none; }
+  .pop-h { font-size:11px; text-transform:uppercase; letter-spacing:.08em;
+           color:var(--dim); margin:10px 0 3px; }
+  .pop-i { display:flex; gap:7px; align-items:center; padding:3px 0; cursor:pointer; }
+  .pop-line { display:flex; gap:6px; align-items:center; margin-top:6px; }
+  #libList { max-height:184px; overflow-y:auto; margin-top:2px; }
+  .lib-i { padding:3px 5px; border-radius:3px; cursor:pointer;
+           white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .lib-i:hover { background:#1e222a; }
+  .lib-i.on { background:#18251d; color:var(--ok); }
+  /* Превью кадра (п. 5): фиксированный размер, чтобы листание папки не дергало
+     рельс на разных пропорциях кадра. */
+  #thumb { width:160px; height:90px; flex:0 0 auto; background:#101318;
+           border:1px solid var(--line); border-radius:4px; }
+  /* Правка 4 (28.11): полос прокрутки не показываем нигде — ни в рельсе, ни в
+     списке библиотеки, ни в поле рецепта. Прокрутка остаётся (колесо, тач,
+     клавиши), исчезает только трек; `overflow:auto` поэтому не убираем. */
+  * { scrollbar-width:none; }
+  ::-webkit-scrollbar { width:0; height:0; }
   /* Компоновка (15.11, после макета A): ВСЕ панели инструментов — в одном
      месте, левом рельсе; холст забирает остальную ширину. Высота main —
-     остаток окна, а не `100vh - 45px`: и без шапки (она убрана R163) магическая
-     константа уезжала в прокрутку, когда панели перестают влезать в одну
-     строку.
+     остаток окна, а не `100vh - 45px`: магическая константа уезжала в
+     прокрутку, когда панели перестают влезать в одну строку.
      Строка задана явно: неявная auto-строка грида считается по содержимому, а
      canvas с CSS height:100% даёт в этот расчёт собственный атрибутный размер
      (draw() ставит его по клиентской высоте). На живом кадре ряд вырастал до
@@ -112,16 +143,52 @@
 </style>
 </head>
 <body>
+<header id="topbar">
+  <button id="studioBtn" aria-expanded="false" onclick="togStudio()">WallStudio</button>
+  <span id="tbNote" class="note">стол измерен линейкой · нарезка и генерация в левом рельсе</span>
+  <div id="studioPop" hidden>
+    <div class="pop-h">режим</div>
+    <label class="pop-i"><input type="radio" name="mode" value="wallfit" checked
+           onchange="setMode(this.value)">нарезка (wallfit)</label>
+    <label class="pop-i"><input type="radio" name="mode" value="wallgen"
+           onchange="setMode(this.value)">генерация (wallgen)</label>
+    <label class="pop-i"><input type="radio" name="mode" value="wallai"
+           onchange="setMode(this.value)">AI (wallai)</label>
+    <div class="pop-h">библиотека</div>
+    <div class="pop-line">
+      <input type="text" id="libSearch" placeholder="поиск…" style="flex:1;width:auto"
+             oninput="renderLib()">
+      <button id="libApply" onclick="applyLib()" disabled>поставить</button>
+      <button id="libDel" onclick="delLib()" disabled>удалить</button>
+    </div>
+    <div id="libList"></div>
+    <div id="libNote" class="note"></div>
+  </div>
+</header>
 <main>
   <aside id="railL">
     <section>
+      <!-- Правки владельца 28.11, п. 5–6: кадрирование, масштаб, листание папки
+           с превью и сама нарезка — в одном блоке. Секции «масштаб» и «обои»
+           поэтому слиты сюда, а не удалены: поля те же, изменился только порядок. -->
       <h2>кадр</h2>
+      <div class="row">
+        <button id="pCover" onclick="preset('cover')">cover</button>
+        <button id="pContain" onclick="preset('contain')">contain</button>
+        <button id="pOne" onclick="preset('one')">1:1</button>
+      </div>
+      <div class="row"><input type="range" id="zoom" min="0.05" max="2" step="0.0005" oninput="onZoom(this.value)"></div>
+      <div class="row"><span class="k">мм на пиксель источника</span>
+        <input type="number" id="mpp" step="0.0001" oninput="onMpp(this.value)"></div>
+      <div class="row"><canvas id="thumb" width="160" height="90"></canvas>
+        <div id="srcNote" class="note"></div></div>
       <div class="row">
         <button id="pickBtn" onclick="pick()">Source</button>
         <button id="prevBtn" onclick="stepFile(-1)" disabled>Prev</button>
         <button id="nextBtn" onclick="stepFile(1)" disabled>Next</button>
       </div>
-      <div id="srcNote" class="note"></div>
+      <div class="row"><button id="wfSave" onclick="saveWallpaper()" disabled>WallFit</button></div>
+      <div id="saveNote" class="note"></div>
     </section>
 
     <section>
@@ -135,18 +202,6 @@
         <button id="tCut" class="on" onclick="tog('cut')">обрезать</button>
         <button id="tLab" class="on" onclick="tog('labels')">подписи</button>
       </div>
-    </section>
-
-    <section>
-      <h2>масштаб</h2>
-      <div class="row">
-        <button id="pCover" onclick="preset('cover')">cover</button>
-        <button id="pContain" onclick="preset('contain')">contain</button>
-        <button id="pOne" onclick="preset('one')">1:1</button>
-      </div>
-      <div class="row"><input type="range" id="zoom" min="0.05" max="2" step="0.0005" oninput="onZoom(this.value)"></div>
-      <div class="row"><span class="k">мм на пиксель источника</span>
-        <input type="number" id="mpp" step="0.0001" oninput="onMpp(this.value)"></div>
     </section>
 
     <section>
@@ -171,20 +226,15 @@
       <div id="tip" class="note"></div>
       <details><summary>Prompt</summary>
         <div class="body"><textarea id="cmd" readonly></textarea></div></details>
-      <details><summary>config.json</summary>
-        <div class="body"><textarea id="json" readonly style="height:96px"></textarea></div></details>
+      <!-- Правка владельца 28.11, п. 7: config.json на экране не показываем.
+           Текст по-прежнему считается (в него смотрит самопроверка полосы и из
+           него CLI читает кадр), просто он больше не поле интерфейса. -->
     </section>
 
     <section>
       <h2>geometry selftest</h2>
       <details><summary id="stSum">отчёт</summary>
         <div class="body"><div id="st"></div></div></details>
-    </section>
-
-    <section>
-      <h2>обои</h2>
-      <div class="row"><button id="wfSave" onclick="saveWallpaper()" disabled>WallFit</button></div>
-      <div id="saveNote" class="note"></div>
     </section>
   </aside>
   <div id="stage">
@@ -247,6 +297,9 @@ const S = {
   snapMark: [],              // при какие края прилип кадр при последней тяге
   files: [],                 // картинки выбранной папки, в порядке srcLabel()
   fi: 0,                     // текущая из них
+  mode: "wallfit",           // активный режим шапки (п. 1): нарезка/генерация/AI
+  json: "{}",                // текст config.json: считается, но не показывается (п. 7)
+  thumbRect: null,           // окно стола в пикселях превью, [x, y, w, h]
   outDir: null,              // handle папки сохранения: память текущей сессии
   lastSave: "",              // чем закончился последний нажатый WallFit
   /* Полоса (R165): `band` — то, что набрал человек (пусто = «считать с кадра»),
@@ -352,6 +405,20 @@ function snap(v, img, d = desk()) {
 const coverMpp   = (img, d = desk()) => img ? Math.max(d.width_mm / img.w, d.height_mm / img.h) : NaN;
 const containMpp = (img, d = desk()) => img ? Math.min(d.width_mm / img.w, d.height_mm / img.h) : NaN;
 const oneMpp     = () => 1 / worstPxPerMm(S.layout);
+/* Дефолт кадра (правка владельца 28.11, п. 8): масштаб ПО КРАЯМ стола — левый
+   край кадра встаёт на левый край DP-5, правый на правый край HDMI-0, то есть
+   вся ширина фото уходит в ширину стола 1203 мм. По высоте окно центрируется:
+   при таком масштабе ему нужно 0,4406 ширины кадра, что влезает в любую
+   альбомную и портретную фотографию. Для сверхшироких (соотношение сторон
+   больше 1203/530 = 2,27) высоты не хватило бы, и там дефолт откатывается к
+   cover: накрывать стол важнее, чем держать края по панелям. */
+function edgesView(img, d = desk()) {
+  if (!img) return { mmPerPx: NaN, xPx: 0, yPx: 0 };
+  const byEdge = d.width_mm / img.w, mpp = Math.max(byEdge, coverMpp(img, d));
+  const win = { w: d.width_mm / mpp, h: d.height_mm / mpp };
+  return { mmPerPx: mpp, xPx: mpp === byEdge ? 0 : (img.w - win.w) / 2,
+           yPx: (img.h - win.h) / 2 };
+}
 const upscale    = v => v.mmPerPx * worstPxPerMm(S.layout);
 const stampSize  = (v, d = desk()) => [Math.ceil(d.width_mm / v.mmPerPx), Math.ceil(d.height_mm / v.mmPerPx)];
 
@@ -622,7 +689,7 @@ function draw() {
        статус, таблица «что видно», блок полосы и рецепт пишутся одними и теми
        же ветками, и любой пропущенный вызов оставляет числа последнего кадра
        под надписью «кадра нет». */
-    renderRead(null); return; }
+    renderRead(null); drawThumb(); return; }
 
   const v = S.view, img = S.img, sum = summary(v, img);
   /* Всё ниже в АБСОЛЮТНЫХ миллиметрах: `mm_rect` из probe --json уже несёт
@@ -641,7 +708,12 @@ function draw() {
   g.globalAlpha = .55;
   g.drawImage(mask(c => hatch(c), mmR, [photo]), 0, 0, W, H);
   g.globalAlpha = 1;
-  if (S.show.cut) { g.globalAlpha = .30; g.drawImage(mask("#3fa7ff", [photo], mmR), 0, 0, W, H); g.globalAlpha = 1; }
+  /* Правка владельца 28.11, п. 3: то, что режется, видно ПОЛУПРОЗРАЧНЫМ за
+     зелёными рамками, а не цветной плашкой. Подложкой служит сам кадр (он
+     нарисован строкой выше), поверх него — тёмная вуаль 55 %: глаз читает
+     композицию целиком, а граница «войдёт в файл / не войдёт» остаётся
+     рамкой панели. Флаг `обрезать` выключает вуаль, рамка не выключается. */
+  if (S.show.cut) { g.globalAlpha = .55; g.drawImage(mask("#0d0f12", [photo], mmR), 0, 0, W, H); g.globalAlpha = 1; }
 
   // стол и панели
   g.setLineDash([5, 4]); g.strokeStyle = "#8b93a1"; g.lineWidth = 1;
@@ -692,6 +764,36 @@ function draw() {
     }
   }
   renderRead(sum);
+  drawThumb();
+}
+
+/* Превью кадра (правка владельца 28.11, п. 5): весь кадр целиком и поверх него
+   окно стола — то же, что считает `splitPx`, только в масштабе 160×90. Рамка
+   зелёная, когда стол накрыт, красная — когда rc 8: превью не спорит с
+   вердиктом, а повторяет его. Координаты последнего окна остаются в
+   `S.thumbRect`, чтобы самопроверка сверяла их с арифметикой, а не с глазком. */
+function drawThumb() {
+  const c = document.getElementById("thumb"), t = c.getContext("2d");
+  t.clearRect(0, 0, c.width, c.height);
+  if (!S.img || !S.el) { S.thumbRect = null; return; }
+  const img = S.img, v = S.view, d = desk();
+  const k = Math.min(c.width / img.w, c.height / img.h);
+  const ox = (c.width - img.w * k) / 2, oy = (c.height - img.h * k) / 2;
+  t.drawImage(S.el, ox, oy, img.w * k, img.h * k);
+  const r = [ox + v.xPx * k, oy + v.yPx * k,
+             d.width_mm / v.mmPerPx * k, d.height_mm / v.mmPerPx * k];
+  S.thumbRect = r.map(x => Math.round(x * 10) / 10);
+  const sum = summary(v, img);
+  // затемнение того, что войдёт в файл, наоборот: за окном стола кадр темнее
+  t.fillStyle = "#0000008c";
+  const [rx, ry, rw, rh] = r;
+  t.fillRect(0, 0, c.width, ry);
+  t.fillRect(0, ry, rx, rh);
+  t.fillRect(rx + rw, ry, c.width - rx - rw, rh);
+  t.fillRect(0, ry + rh, c.width, c.height - ry - rh);
+  t.strokeStyle = rcOf(sum) ? "#ff6b57" : "#4ec27f";
+  t.lineWidth = 2;
+  t.strokeRect(rx, ry, rw, rh);
 }
 
 /* Единственный судья: код возврата, которым руководствуются и строка
@@ -904,6 +1006,9 @@ function bandArgs() {
   return ` --band-mm ${BAND_MM}` + (bc.fill ? ` --band-color "${bc.fill}"` : "") +
          (bc.edge ? ` --band-edge-color "${bc.edge}"` : "");
 }
+/* Единственный читатель текста config.json: узла в разметке больше нет (п. 7),
+   а проверки по-прежнему сверяют именно те байты, что уходят CLI. */
+const jsonText = () => S.json;
 
 function renderExport(sum) {
   /* Пустое состояние обязано стереть и рецепт. `Prompt` и `config.json` — тот
@@ -912,7 +1017,7 @@ function renderExport(sum) {
      самопроверки, а после битого файла — команда предыдущего кадра. */
   if (!S.img) {
     document.getElementById("cmd").value = "# кадр не загружен — перетащите изображение на холст";
-    document.getElementById("json").value = "{}";
+    S.json = "{}";
     document.getElementById("tip").textContent = "";
     return;
   }
@@ -951,7 +1056,10 @@ function renderExport(sum) {
       ` --focus 0,0 --shift ${shift}${bandArgs()}`);
   }
   document.getElementById("cmd").value = lines.join("\n");
-  document.getElementById("json").value = JSON.stringify({
+  /* Текст config.json больше не поле интерфейса (п. 7): он живёт в состоянии,
+     потому что в него смотрит самопроверка полосы, а в CLI уходит та же
+     геометрия, что напечатана в рецепте. */
+  S.json = JSON.stringify({
     image: { w: img.w, h: img.h, name: img.name },
     src_path: img.rel || img.name, out: wallName(img.name),
     mm_per_px: mpp, x_px: Math.round(v.xPx), y_px: Math.round(v.yPx),
@@ -1211,7 +1319,64 @@ function stepFile(d) {
   S.fi = (S.fi + d + n) % n;
   syncFiles();
   loadFile(S.files[S.fi]);
+  renderLib();
 }
+/* ------------------------------------------------- шапка: WallStudio (п. 1–2)
+   Список открывается по кнопке и закрывается по кнопке же, по Esc и по клику
+   мимо него: в GTK это `Gtk.MenuButton` с popup, здесь — `hidden` + обработчик
+   на документе. Библиотека живёт в этом же списке, секции в рельсе больше нет.
+   В браузере каталог обоев недоступен, поэтому список строится по выбранной
+   папке (`S.files`): состав и порядок те же, что в окне, а «поставить» там
+   пишет фон через `gsettings` — страница этого делать не может и только
+   выбирает кадр. */
+function togStudio(force) {
+  const pop = document.getElementById("studioPop"), btn = document.getElementById("studioBtn");
+  const open = force !== undefined ? force : pop.hidden;
+  pop.hidden = !open;
+  btn.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) renderLib();
+}
+function setMode(name) { S.mode = name; draw(); }
+function libShown() {
+  const q = (document.getElementById("libSearch").value || "").trim().toLowerCase();
+  return S.files.map((f, i) => ({ f, i })).filter(o =>
+    !q || relOf(o.f).toLowerCase().includes(q));
+}
+function renderLib() {
+  const box = document.getElementById("libList"), list = libShown();
+  box.textContent = "";
+  for (const o of list) {
+    const row = document.createElement("div");
+    row.className = "lib-i" + (o.i === S.fi ? " on" : "");
+    row.textContent = relOf(o.f);
+    row.onclick = () => pickLib(o.i);
+    box.append(row);
+  }
+  document.getElementById("libNote").textContent =
+    `${list.length} из ${S.files.length} · выбор: ${S.files.length ? relOf(S.files[S.fi]) : "нет"}`;
+  const sel = S.fi >= 0 && !!S.files[S.fi];
+  document.getElementById("libApply").disabled = !sel;
+  document.getElementById("libDel").disabled = !sel;
+}
+function pickLib(i) {
+  if (!S.files[i]) return;
+  S.fi = i; syncFiles(); loadFile(S.files[i]); renderLib();
+}
+function applyLib() { if (S.files[S.fi]) { pickLib(S.fi); closeStudio(); } }
+function delLib() {
+  if (!S.files[S.fi]) return;
+  S.files.splice(S.fi, 1);
+  S.fi = S.files.length ? Math.min(S.fi, S.files.length - 1) : -1;
+  syncFiles(); renderLib();
+  if (S.fi < 0) { if (S.url) URL.revokeObjectURL(S.url); S.url = ""; S.img = null; draw(); }
+  else loadFile(S.files[S.fi]);
+}
+function closeStudio() { togStudio(false); }
+document.addEventListener("click", e => {
+  const pop = document.getElementById("studioPop");
+  if (!pop.hidden && !pop.contains(e.target) && e.target.id !== "studioBtn") closeStudio();
+});
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeStudio(); });
 function loadFile(f) {
   if (!f) return;
   if (f.name.endsWith(".json")) { f.text().then(s => useLayout(JSON.parse(s))); return; }
@@ -1224,7 +1389,11 @@ function loadFile(f) {
     /* Пара цветов считается по всему кадру и один раз на загрузку: тяга и
        зум окно меняют, а преобладающие цвета — нет. */
     S.colors = frameColors(S.el, S.img.w, S.img.h);
-    preset("cover");
+    /* П. 8: по умолчанию кадр масштабуется по краям стола (левый край DP-5,
+       правый край HDMI-0), а не центрируется прескалом cover. */
+    S.view = edgesView(S.img);
+    S.snapMark = [];
+    syncInputs(); draw();
   };
   // Кривый или не-картинкой названный файл: кадр сбрасывается, а не остаётся
   // прежним под новой подписью списка.
@@ -1393,21 +1562,23 @@ function runSelftest() {
      раскладкой (15.11, слово пользователя: все панели слева). */
   t("панели инструментов: рельс один и это railL",
     [...document.querySelectorAll("main aside")].map(a => a.id), ["railL"]);
-  /* Порядок блоков рельса (R162, правки R163 и R164): выбор файла встал туда, где
-     раньше был WallFit, обои уехали последним — после отчёта самопроверки, блок
-     «панели» убран как дословный повтор подписей мониторов на холсте, с R163 из
-     заголовков выпало и «что видно» (этот блок теперь таблица), а с R164 выпал и
-     «вывод»: поля путей больше нет, имя обоев выводится из имени кадра. */
-  t("порядок рельса: восемь заголовков, «вывод» среди них нет",
+  /* Порядок блоков рельса (R162, правки R163 и R164, затем правка владельца
+     28.11 п. 5–6): «масштаб» и «обои» слиты в первый блок «кадр», поэтому
+     заголовков шесть. «вывод» и «панели» по-прежнему отсутствуют. */
+  t("порядок рельса: шесть заголовков, «масштаб» и «обои» слиты в «кадр»",
     [...document.querySelectorAll("#railL h2")].map(h => h.textContent.trim()),
-    ["кадр", "стол", "слои", "масштаб", "полоса", "экспорт", "geometry selftest", "обои"]);
+    ["кадр", "стол", "слои", "полоса", "экспорт", "geometry selftest"]);
   const railSecs = [...document.querySelectorAll("#railL section")];
-  t("Source, Prev и Next — в первом блоке, WallFit — в последнем",
+  t("п. 5–6: листание папки, масштаб и WallFit — в одном первом блоке",
     [railSecs[0].contains(document.getElementById("pickBtn")),
-     railSecs[0].contains(document.getElementById("prevBtn")),
      railSecs[0].contains(document.getElementById("nextBtn")),
-     railSecs[railSecs.length - 1].contains(document.getElementById("wfSave"))],
-    [true, true, true, true]);
+     railSecs[0].contains(document.getElementById("zoom")),
+     railSecs[0].contains(document.getElementById("mpp")),
+     railSecs[0].contains(document.getElementById("thumb")),
+     railSecs[0].contains(document.getElementById("wfSave")),
+     railSecs.length],
+    // седьмой блок — таблица «что видно» без заголовка
+    [true, true, true, true, true, true, 7]);
   /* Панель «вывод» снесена (слово пользователя от 15.11): текстовых полей путей
      в рельсе не остаётся ни одного, а состояние больше ничего о путях не знает.
      Меряется и живым DOM, и сигнаатурой JS: мёртвый `setPath`, вызывающий
@@ -1474,17 +1645,20 @@ function runSelftest() {
       return [secGap, rowH, btnGap, headGap, statPad];
     })(), [16, 31, 8, 9, 9]);
   /* Воздух добавляет высоты, а рельс остаётся единственной панелью
-     инструментов: проверка требует, чтобы до `WallFit` можно было доехать
-     прокруткой самого рельса (замер 15.11: содержимое 903 px на окне
-     1280x800, где видимая область 800 px). С `overflow:hidden` кнопка
-     оказалась бы навсегда вне экрана. */
-  t("рельс прокручивается до WallFit: главная кнопка достижима целиком",
+     инструментов: после п. 5–6 главная кнопка живёт в ПЕРВОМ блоке, поэтому
+     она обязана быть видна без прокрутки, а доезжать прокруткой надо до
+     последнего блока. С `overflow:hidden` самопроверка оказалась бы навсегда
+     вне экрана. */
+  t("рельс: WallFit виден без прокрутки, последний блок достижим прокруткой",
     (() => { const a = document.getElementById("railL"), before = a.scrollTop;
-      a.scrollTop = a.scrollHeight;
+      a.scrollTop = 0;
       const ar = a.getBoundingClientRect(), wf = document.getElementById("wfSave").getBoundingClientRect();
-      const ok = wf.top >= ar.top - 1 && wf.bottom <= ar.bottom + 1;
+      const wfVisible = wf.top >= ar.top - 1 && wf.bottom <= ar.bottom + 1;
+      a.scrollTop = a.scrollHeight;
+      const last = [...document.querySelectorAll("#railL section")].pop().getBoundingClientRect();
+      const lastVisible = last.bottom <= ar.bottom + 1;
       a.scrollTop = before;
-      return [getComputedStyle(a).overflowY, ok, a.scrollHeight >= 0]; })(),
+      return [getComputedStyle(a).overflowY, wfVisible, lastVisible]; })(),
     ["auto", true, true]);
 
   /* ----------------------------------------------- шапка и таблица «что видно»
@@ -1548,15 +1722,15 @@ function runSelftest() {
                  document.querySelectorAll("#read tr")[2].cells[1].children.length];
       S.img = img; readGeo("f"); return r; })(),
     [false, 0, "3840x2160 px · x<b id=\"xss\">y</b>", "3840x2160 px · x<b id=\"xss\">y</b>", 1]);
-  /* Шапка убрана совсем: заголовок, подсказка про жесты и строка «картинка:
-     <имя>», которую писали onFile и загрузка раскладки. Проверка идёт и по
-     живому тексту страницы, и по исходнику: мёртвая запись в несуществующий
-     узел бросила бы TypeError при первой же загрузке файла. */
-  t("шапки нет: ни <header>, ни её трёх строк, ни узла #src",
-    [document.querySelectorAll("header").length,
+  /* Шапка вернулась 28.11 (правка владельца п. 2), но не как панель инструментов
+     выбора кадра, а как одна кнопка режима + подпись. Проверка идёт и по живому
+     тексту страницы, и по исходнику: мёртвая запись в несуществующий узел
+     бросила бы TypeError при первой же загрузке файла. */
+  t("шапка = одна кнопка WallStudio: ни трёх старых строк, ни узла #src",
+    [[...document.querySelectorAll("#topbar > button")].map(b => b.textContent.trim()),
      /стойка двух экранов|перетащите изображение|картинка:|источник раскладки/
        .test(document.body.innerText),
-     !!document.getElementById("src")], [0, false, false]);
+     !!document.getElementById("src")], [["WallStudio"], false, false]);
   /* Исходник грепом не проверить: тот же греп нашёл бы и собственное тело этой
      проверки, и строку холста ниже. Зато видна сигнатура: у useLayout остался
      один параметр, значит имя файла ему больше не нужно. */
@@ -1573,11 +1747,12 @@ function runSelftest() {
       const img = S.img; S.img = null; draw(); S.img = img; draw();
       CanvasRenderingContext2D.prototype.fillText = orig;
       return /перетащите изображение на эту страницу/.test(seen.join("\n")); })(), true);
-  /* Скрытый input файла лежал в шапке только как текст-ссылка; сам узел обязан
-     пережить снос, иначе `pick()` и загрузка перетаскиванием отсекутся. */
-  t("после сноса шапки скрытый input файла жив",
+  /* Скрытый input файла живёт ВНЕ шапки (под `</main>`): в шапке от выбора
+     кадра ничего не осталось, а сам узел обязан пережить переезд, иначе
+     `pick()` и загрузка перетаскиванием отсекутся. */
+  t("скрытый input файла вне шапки, кнопки в рельсе на месте",
     [!!document.getElementById("file"), !!document.getElementById("pickBtn"),
-     document.querySelectorAll("header .btn, header button").length], [true, true, 0]);
+     !!document.getElementById("file").closest("header")], [true, true, false]);
   const wrap0 = document.getElementById("wrap").getBoundingClientRect();
   const rail0 = document.getElementById("railL").getBoundingClientRect();
   /* Узкое окно (<1080 px) переходит на складку: рельс уходит НАД холстом, и
@@ -1631,12 +1806,62 @@ function runSelftest() {
      выделяется мышью, а сам прогон идёт при загрузке страницы. Меряется живым
      DOM и точным списком кнопок — он ловит и возвращение ярлыка, и лишнюю
      кнопку, и то, что выбор файла снова уехал в шапку. */
-  t("кнопки рельса: три источника кадра, два слоя, три прескала, полоса с auto и WallFit",
+  /* Порядок совпадает с разметкой после п. 5–6: сначала прескалы и ползунок,
+     потом превью с листанием папки, потом нарезка. Слои и полоса — ниже. */
+  t("кнопки рельса: три прескала, три источника кадра, WallFit, два слоя, полоса с auto",
     [...document.querySelectorAll("aside button")].map(b => b.textContent.trim()),
-    ["Source", "Prev", "Next", "обрезать", "подписи", "cover", "contain", "1:1",
-     "полоса", "auto", "WallFit"]);
-  t("выбор файла переехал в рельс: в шапке кликабельных ссылок нет",
-    [...document.querySelectorAll("header .btn, header button")].length, 0);
+    ["cover", "contain", "1:1", "Source", "Prev", "Next", "WallFit",
+     "обрезать", "подписи", "полоса", "auto"]);
+  /* Правка владельца 28.11, п. 7: config.json больше не узел интерфейса.
+     Проверяется и отсутствием поля, и тем, что текст никуда не делся:
+     `jsonText()` обязан отдавать тот же JSON, что считает `renderExport`. */
+  t("п. 7: config.json не показываем, но он считается",
+    [document.getElementById("json") === null,
+     [...document.querySelectorAll("aside summary")].map(s => s.textContent.trim()),
+     typeof jsonText],
+    [true, ["Prompt", "отчёт"], "function"]);
+  /* Правки владельца 28.11, п. 1–2 и 4: библиотека унесена из рельса в список
+     кнопки `WallStudio`; сама кнопка — акцентная, в цвет главных действий окна
+     (`#wfSave` = «нарезать», в окне так же подсвечен «поставить»); полосы
+     прокрутки не показываем. Замер — по computed style, а не по классам:
+     классы могут совпасть при разном финальном цвете. */
+  t("п. 2: WallStudio = акцент в цвет #wfSave",
+    (() => { const A = document.getElementById("studioBtn"), W = document.getElementById("wfSave"),
+      was = W.disabled;
+      // Сравнение только что включённой кнопки: без кадра WallFit лежит
+      // disabled, и его computed-цвета — из правила `:disabled`.
+      W.disabled = false;
+      const a = getComputedStyle(A), b = getComputedStyle(W);
+      const same = [a.backgroundColor === b.backgroundColor,
+        a.borderTopColor === b.borderTopColor, a.color === b.color];
+      W.disabled = was;
+      return [a.backgroundColor, a.borderTopColor, a.color, ...same]; })(),
+    ["rgb(24, 37, 29)", "rgb(47, 92, 67)", "rgb(78, 194, 127)", true, true, true]);
+  t("п. 1: библиотека — в списке шапки, в рельсе её нет",
+    [[...document.querySelectorAll("#studioPop .pop-h")].map(h => h.textContent.trim()),
+     [...document.querySelectorAll("#railL h2")].some(h => /библиотека/i.test(h.textContent)),
+     [...document.querySelectorAll("#railL button")].map(b => b.textContent.trim())
+       .filter(x => /поставить|удалить/i.test(x)).length],
+    [["режим", "библиотека"], false, 0]);
+  t("п. 1: список закрыт, три режима, выбор — wallfit",
+    [document.getElementById("studioPop").hidden,
+     [...document.querySelectorAll("#studioPop input[name=mode]")].map(r => r.value),
+     S.mode], [true, ["wallfit", "wallgen", "wallai"], "wallfit"]);
+  t("п. 1: клик по кнопке открывает и закрывает список",
+    (() => { togStudio(); const open = !document.getElementById("studioPop").hidden,
+      expanded = document.getElementById("studioBtn").getAttribute("aria-expanded");
+      togStudio(); return [open, expanded, document.getElementById("studioPop").hidden]; })(),
+    [true, "true", true]);
+  t("п. 4: полос прокрутки не видно (рельс, список, поле рецепта)",
+    (() => { const a = getComputedStyle(document.getElementById("railL")),
+      l = getComputedStyle(document.getElementById("libList")),
+      c = getComputedStyle(document.getElementById("cmd"));
+      return [a.scrollbarWidth, l.scrollbarWidth, c.scrollbarWidth, a.overflowY]; })(),
+    ["none", "none", "none", "auto"]);
+  t("выбор файла остался в рельсе: в шапке нет ни input файла, ни Source",
+    [document.querySelectorAll("header input[type=file]").length,
+     [...document.querySelectorAll("header button")].map(b => b.textContent.trim())
+       .filter(x => /source|prev|next/i.test(x)).length], [0, 0]);
   /* Прокрутка осталась только внутри рельсов: страница как целая не должна
      вылезать за окно, иначе статус-бар уедет под нижний край. Случай заявляется
      только на взрослом окне — на коротком он был бы вечным. */
@@ -1702,7 +1927,7 @@ function runSelftest() {
   S.img = { w: f.w, h: f.h, name: "IMG_2.png", rel: "Отпуск/IMG_2.png" };
   renderExport(summary(S.view, S.img));
   const cmdP = document.getElementById("cmd").value;
-  const jsP = JSON.parse(document.getElementById("json").value);
+  const jsP = JSON.parse(jsonText());
   t("вывод: -o = имя кадра с суффиксом _WallFit",
     (fitLine(cmdP).match(/-o (\S+)/) || [])[1], "'IMG_2_WallFit.png'");
   t("вывод: -i ведён из webkitRelativePath выбранной папки",
@@ -1818,14 +2043,14 @@ function runSelftest() {
   S.img = f; S.view = { mmPerPx: coverMpp(f), xPx: -600, yPx: 0 };
   renderExport(summary(S.view, S.img));
   const cmd8 = document.getElementById("cmd").value;
-  const js8 = JSON.parse(document.getElementById("json").value);
+  const js8 = JSON.parse(jsonText());
   t("отказ: рецепт называет rc 8", /rc 8/.test(cmd8), true);
   t("отказ: в json нет полей дорисовки",
     ["threshold_mm", "icon_zone", "bands_px", "synthesized_share"].filter(k => k in js8), []);
   t("отказ: накрытие считается попанельно", js8.panels.map(p => p.covered), [false, true, true]);
   S.view = at(coverMpp(f));
   renderExport(summary(S.view, S.img));
-  const jsC = JSON.parse(document.getElementById("json").value);
+  const jsC = JSON.parse(jsonText());
   t("cover: стол накрывается, и rc 8 в рецепте нет",
     [/rc 8/.test(document.getElementById("cmd").value), jsC.panels.every(p => p.covered)], [false, true]);
   /* ------------------------------------------------------------ ярлыки и текст
@@ -1850,6 +2075,52 @@ function runSelftest() {
   };
   const pxOf = (c, x, y) => [...c.getContext("2d").getImageData(x, y, 1, 1).data];
   renderRead(summary(at(coverMpp(f)), f));
+  /* Правка владельца 28.11, п. 8: дефолт кадра масштабуется по КРАЯМ стола.
+     Числовой критерий тот же, что в брифе: у DP-5 `src.x = 0`, у HDMI-0
+     `src.x + src.w = W` кадра. Брак 4812x2120 выбран потому, что при
+     `mmPerPx = 1203/4812 = 0,25` ширина окна равна ширине кадра ровно. */
+  t("п. 8: дефолт = края DP-5 и HDMI-0, по высоте окно в центре",
+    (() => { const g = { w: 4812, h: 2120, name: "e" }, v = edgesView(g);
+      const plan = panelPlan(v, g);
+      return [v.mmPerPx, v.xPx, plan[0].src.x, plan[2].src.x + plan[2].src.w,
+              plan.every(p => p.covered)]; })(),
+    [0.25, 0, 0, 4812, true]);
+  /* Сверхширокий кадр (соотношение больше 1203/530) по высоте стола не
+     накрывается при масштабе «по краям», и дефолт там откатывается к cover.
+     Накрываемость это чинит, а отказ — нет: 3000x1000 при cover дают
+     0,53 мм/px = апскейл 2,01×, то есть дверь `--allow-upscale`, а не
+     кадрирование. Меньше масштаб для такого стола физически не может накрыть
+     530 мм высоты. */
+  t("п. 8: сверхширокий кадр откатывается к cover и накрывает стол",
+    (() => { const g = { w: 3000, h: 1000, name: "u" }, v = edgesView(g);
+      return [v.mmPerPx === coverMpp(g), Math.round(v.xPx),
+              panelPlan(v, g).every(p => p.covered),
+              +upscale(v).toFixed(2) > 2.0]; })(),
+    [true, 365, true, true]);
+  /* Правка владельца 28.11, п. 3: за зелёными рамками видно ОБРЕЗАЕМОЕ, а не
+     пустоту. Точка замера — полоса над столом (верх стола − 5 мм) у кадра
+     4:3: при масштабе по краям такое фото выступает над столом на 186 мм, а
+     полосы слева и справа от стола на холсте не видно, потому что мир подогнан
+     под ширину стола. Точка вне объединения панелей (у HDMI-0 верх = 0 мм),
+     поэтому ни безель, ни штриховка туда не заходят: красный канал 100..140
+     означает «фото под вуалью», 255 — «вуаль выключена кнопкой обрезать». */
+  t("п. 3: за рамками кадр полупрозрачен, а не стёрт",
+    (() => { const elA = S.el, imgA = S.img, viewA = S.view, showA = S.show;
+      const g = { w: 2000, h: 1500, name: "q" }, d = desk();
+      S.el = srcCanvas(g, "#ff00aa"); S.img = g; S.view = edgesView(g);
+      const px = Math.round(X(600)), py = Math.round(Y(d.top_mm - 5));
+      S.show = { cut: true, labels: false }; draw();
+      const strip = pxOf(cv, px, py);
+      const inside = pxOf(cv, Math.round(X(614)), Math.round(Y(240)));
+      S.show = { cut: false, labels: false }; draw();
+      const stripOff = pxOf(cv, px, py);
+      S.el = elA; S.img = imgA; S.view = viewA; S.show = showA;
+      // Тот же приём, что у теста штриховки: на этом месте набора `S.el` пуст
+      // по устройству, а полный redraw на `S.img` без полотна бросает TypeError.
+      if (elA) draw();
+      return [strip[0] > 100 && strip[0] < 140 && strip[2] > 60 && strip[2] < 110,
+              stripOff.slice(0, 3), inside.slice(0, 3)]; })(),
+    [true, [255, 0, 170], [255, 0, 170]]);
   t("ярлык панели: накрытие называется словом covered",
     [coverLabel({ covered: true, missing: [] }, ": ", 0),
      coverLabel({ covered: false, missing: [["left", 12.34]] }, ": ", 0)],
@@ -1866,6 +2137,26 @@ function runSelftest() {
       S.el = elA; S.img = imgA; S.view = viewA; S.show = showA;
       return calls;
     })(), ["DP-5", "DP-2", "HDMI-0"]);
+  /* Превью (п. 5): размер фиксирован, а рамка окна в нём обязана совпадать с
+     арифметикой `splitPx` — иначе превью показывает не тот кадр, что уйдёт в
+     файл. Замер на фикстуре, состояние возвращается. */
+  t("п. 5: превью = весь кадр плюс окно стола из арифметики splitPx",
+    (() => { const imgA = S.img, elA = S.el, viewA = S.view;
+      const c = document.getElementById("thumb");
+      S.el = srcCanvas(f, "#ff00aa"); S.img = f; S.view = at(coverMpp(f)); drawThumb();
+      const r = S.thumbRect, v = S.view;
+      const k = Math.min(c.width / f.w, c.height / f.h);
+      const ox = (c.width - f.w * k) / 2, oy = (c.height - f.h * k) / 2;
+      const p = splitPx(v, f);
+      const want = [ox + v.xPx * k, oy + v.yPx * k, p.sw * k, p.sh * k]
+                   .map(x => Math.round(x * 10) / 10);
+      // Возврат состояния без `draw()`: на этом месте самопроверки `S.el` пуст
+      // по устройству набора (кадр фикстуры носят точечно), и полный redraw
+      // бросился бы на первом же тесте, который после него не рисует.
+      S.el = elA; S.img = imgA; S.view = viewA; drawThumb();
+      return [c.width, c.height, r, want]; })(),
+    // кадр фикстуры 3840x2160 при cover: окно стола во всю ширину превью
+    [160, 90, [0, 9.8, 160, 70.5], [0, 9.8, 160, 70.5]]);
   /* Пустое состояние обязано убрать и рецепт. До R170 пустая ветка `draw()` звала
      только `renderStatus(null)` и `renderBand(null)`, поэтому после самопроверки в
      `Prompt` и `config.json` оставался `--shift` фикстуры: редактор печатал команду
@@ -1875,17 +2166,16 @@ function runSelftest() {
   t("пустое состояние чистит Prompt, config.json и подсказку: рецепт фикстуры не переживает снос кадра",
     (() => {
       const elA = S.el, imgA = S.img, viewA = S.view;
-      const cmdEl = document.getElementById("cmd"), jsonEl = document.getElementById("json"),
-            tipEl = document.getElementById("tip");
+      const cmdEl = document.getElementById("cmd"), tipEl = document.getElementById("tip");
       S.el = srcCanvas(f, "#ff00aa"); S.img = f; S.view = at(coverMpp(f)); draw();
       /* Первый край: без него «рецепта нет» ничего не утверждает — вдруг поля
          пусты и до сноса кадра. Подсказка мерится той же логикой. */
       const withFrame = [/--shift/.test(cmdEl.value), tipEl.textContent.length > 0];
       S.img = null; draw();
-      const keys = (() => { try { return Object.keys(JSON.parse(jsonEl.value)).length; }
+      const keys = (() => { try { return Object.keys(JSON.parse(jsonText())).length; }
                             catch (e) { return -1; } })();
       const r = [...withFrame, /--shift|--mm-per-px/.test(cmdEl.value),
-                 "mm_per_px" in JSON.parse(jsonEl.value), keys,
+                 "mm_per_px" in JSON.parse(jsonText()), keys,
                  /кадр не загружен/.test(cmdEl.value), tipEl.textContent === ""];
       S.el = elA; S.img = imgA; S.view = viewA;
       return r;
@@ -1966,34 +2256,41 @@ function runSelftest() {
   if (innerHeight >= 600)
     t("штриховка вне кадра рисуется без флага: в полосе есть штрихи",
       hatchSeen, [true, true]);
-  t("ярлыки: блоки экспорта подписаны Prompt и config.json",
-    ["cmd", "json"].map(id => document.getElementById(id).closest("details")
-      .querySelector("summary").textContent.trim()), ["Prompt", "config.json"]);
+  /* Ярлык блока экспорта после п. 7 остаётся один: `config.json` с экрана снят,
+     поэтому и подписывать больше нечего. Узел `#json` проверяется здесь же —
+     иначе мёртвая разметка пережила бы греп. */
+  t("ярлыки: блок экспорта подписан Prompt, поля config.json в разметке нет",
+    [document.getElementById("cmd").closest("details").querySelector("summary").textContent.trim(),
+     document.getElementById("json"),
+     [...document.querySelectorAll("details > summary")].map(s => s.textContent.trim())
+       .filter(x => /config\.json/i.test(x))],
+    ["Prompt", null, []]);
   t("ярлыки: русских подписей блоков и кнопок копирования не осталось",
     [...document.querySelectorAll("button,summary,h2")].map(e => e.textContent.trim())
       .filter(x => /команда fit|json рецепта|скопировать|самитест|copy/i.test(x)), []);
   /* Длинные текстовые блоки свёрнуты (слово пользователя от 15.11): от закрытого
      <details> остаётся один заголовок. Кнопок копирования над ними больше нет —
-     текст берётся выделением из раскрытого поля. */
-  t("тексты свёрнуты: команда, json и отчёт живут под закрытыми <details>",
-    ["cmd", "json", "st"].map(id => { const box = document.getElementById(id).closest("details");
-      return !!box && box.open === false; }), [true, true, true]);
+     текст берётся выделением из раскрытого поля. Поля config.json в списке нет
+     с правки владельца 28.11 п. 7. */
+  t("тексты свёрнуты: команда и отчёт живут под закрытыми <details>",
+    ["cmd", "st"].map(id => { const box = document.getElementById(id).closest("details");
+      return !!box && box.open === false; }), [true, true]);
   t("тексты свёрнуты: у каждого блока есть свой <summary>",
-    ["cmd", "json", "st"].map(id =>
+    ["cmd", "st"].map(id =>
       !!document.getElementById(id).closest("details").querySelector("summary")),
-    [true, true, true]);
+    [true, true]);
   /* Мерить скрытость высотой поля внутри нельзя: у закрытого <details>
      Chromium всё равно отдаёт для `textarea` его CSS-высоту 118 px, хотя на
      экране её нет (замер 15.11 в Chromium 1148). Честный факт — высота самого
      своротка: закрытый, он ровно заголовок плюс собственная рамка. */
   t("тексты свёрнуты: от закрытого блока остаётся один заголовок",
-    ["cmd", "json", "st"].map(id => {
+    ["cmd", "st"].map(id => {
       const box = document.getElementById(id).closest("details"), cs = getComputedStyle(box);
       return Math.round(box.getBoundingClientRect().height) === Math.round(
         box.querySelector("summary").getBoundingClientRect().height +
         parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth) +
         parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom)); }),
-    [true, true, true]);
+    [true, true]);
   /* ------------------------------------------------------------ кнопка WallFit
      Кнопка сохраняет обои сама, без терминала: рисует те же окна, что считает
      страница, и отдаёт их браузерной загрузкой. Отказ rc 8 она повторяет:
@@ -2490,7 +2787,7 @@ function runSelftest() {
         const cmd = fitLine(document.getElementById("cmd").value);
         const g = bandGeom(panelPlan(S.view, S.img));
         return [/--band-mm 0(\s|$)/.test(cmd), /--band-(edge-)?color/.test(cmd),
-                JSON.parse(document.getElementById("json").value).band,
+                JSON.parse(jsonText()).band,
                 /полосы нет/.test(document.getElementById("bandNote").textContent),
                 !!(btn && btn.classList.contains("on")),
                 g ? [g.name, g.bandH, g.edgeH] : null];
@@ -2569,7 +2866,7 @@ function runSelftest() {
       S.view = at(coverMpp(f)); S.band = { fill: "", edge: "" }; S.bandOn = true;
       S.colors = { fill: "#0a141e", edge: "#c80a0a", distinct: true };
       renderRead(summary(S.view, S.img));
-      const b = JSON.parse(document.getElementById("json").value).band;
+      const b = JSON.parse(jsonText()).band;
       S.el = elA; S.img = imgA; S.view = viewA; S.band = bA; S.colors = cA; S.bandOn = onA;
       renderRead(summary(S.view, S.img));
       return b; })(),
