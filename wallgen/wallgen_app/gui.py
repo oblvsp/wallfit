@@ -190,6 +190,11 @@ class MainWindow(Gtk.ApplicationWindow):
         self.cfg = load_config()
         self.items = []
         self.selected = None
+        self.preview = None       # что показывает стадия: фото листания или обои
+        self.folder_files = []    # список папки под нарезку, порядок зафиксирован
+        self.folder_index = 0
+        self.folder_root = None   # None, когда список пришёл одиночным файлом
+        self._restoring_lib = False
         self.thumbs = {}
         self.css_provider = None
         self.syncing = True
@@ -251,6 +256,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._apply_layout(*self.START_SIZE)
         self.connect("size-allocate", self._on_size_allocate)
         self.connect("focus-in-event", self._on_focus_in)
+        self.connect("key-press-event", self._on_key)
         GLib.timeout_add_seconds(30, self._on_tick_refresh)
         self.syncing = False
 
@@ -420,8 +426,15 @@ class MainWindow(Gtk.ApplicationWindow):
         uris = data.get_uris()
         if not uris:
             return
-        path = Path(GLib.filename_from_uri(uris[0])[0])
-        self.slice_entry.set_text(str(path))
+        # Как `onDrop` в макете: сброшенные файлы становятся новым списком, а не
+        # дописываются в папку, с которой человек мог не иметь дела.
+        images = [Path(GLib.filename_from_uri(uri)[0]) for uri in uris]
+        images = [p for p in images if p.is_file() and slicer.is_image(p)]
+        if images:
+            self.folder_files = images
+            self.folder_index = 0
+            self.folder_root = None
+            self._show_photo(images[0])
         self._slice_run()
 
     def _current_desk(self):
@@ -434,8 +447,13 @@ class MainWindow(Gtk.ApplicationWindow):
         return self.desk
 
     def _source_pixbuf(self):
-        """Что показывать на панелях: выбранную картинку, иначе живой фон."""
-        path = self.selected.path if self.selected else desktop.current_path()
+        """Что показывать на панелях: предпросмотр, а если его нет — живой фон.
+
+        `preview` пишет и выбор обоев в библиотеке, и листание папки: стадия always
+        показывает то, до чего пользователь дотронулся последним.
+        """
+        path = self.preview if self.preview and self.preview.is_file() else \
+            (self.selected.path if self.selected else desktop.current_path())
         if path is None or not path.is_file():
             return None
         if self.pixmap is not None and self.pixmap_path == path:
@@ -518,6 +536,31 @@ class MainWindow(Gtk.ApplicationWindow):
         pick.connect("clicked", lambda *_: self._pick_file(self.slice_entry, save=False))
         self._field_row(box, "фото", self.slice_entry, extra=pick)
 
+        # Папка + ‹ › + счётчик: листать надо в окне, а не в файловом менеджере
+        # (просьба владельца 28.11.2026). В макете это pick()/stepFile()/srcLabel().
+        self.folder_entry = Gtk.Entry()
+        self.folder_entry.set_placeholder_text(str(Path.home() / "Изображения"))
+        self.folder_entry.set_hexpand(True)
+        self.folder_entry.connect("activate", lambda *_: self._load_folder())
+        pick_dir = Gtk.Button(label="папка…")
+        pick_dir.set_valign(Gtk.Align.CENTER)
+        pick_dir.connect("clicked", lambda *_: self._pick_folder())
+        self._field_row(box, "папка", self.folder_entry, extra=pick_dir)
+
+        self.prev_btn = Gtk.Button(label="‹")
+        self.next_btn = Gtk.Button(label="›")
+        self.prev_btn.connect("clicked", lambda *_: self._step_file(-1))
+        self.next_btn.connect("clicked", lambda *_: self._step_file(1))
+        self.prev_btn.set_sensitive(False)
+        self.next_btn.set_sensitive(False)
+        self.folder_count = self._label(slicer.count_label(0, 0, None), "mono")
+        line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        line.get_style_context().add_class("row")
+        line.pack_start(self.prev_btn, False, False, 0)
+        line.pack_start(self.next_btn, False, False, 0)
+        line.pack_start(self.folder_count, True, True, 0)
+        box.pack_start(line, False, False, 0)
+
         self.slice_fields = {}
         for field in slicer.FIELDS:
             widget = self._slicer_field(field)
@@ -594,6 +637,71 @@ class MainWindow(Gtk.ApplicationWindow):
         if dlg.run() == Gtk.ResponseType.OK and dlg.get_filename():
             entry.set_text(dlg.get_filename())
         dlg.destroy()
+
+    def _pick_folder(self):
+        dlg = Gtk.FileChooserDialog(title="Папка с фото", transient_for=self,
+                                    action=Gtk.FileChooserAction.SELECT_FOLDER)
+        dlg.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        dlg.add_button("Выбрать", Gtk.ResponseType.OK)
+        start = Path(self.folder_entry.get_text() or "").expanduser()
+        if not start.is_dir():
+            start = Path.home() / "Изображения"
+        if start.is_dir():
+            dlg.set_current_folder(str(start))
+        if dlg.run() == Gtk.ResponseType.OK and dlg.get_filename():
+            self.folder_entry.set_text(dlg.get_filename())
+            self._load_folder()
+        dlg.destroy()
+
+    def _load_folder(self):
+        """Списать папку одним разом: шаг идёт по зафиксированному списку."""
+        raw = (self.folder_entry.get_text() or "").strip()
+        root = Path(raw).expanduser() if raw else None
+        self.folder_root = root if root and root.is_dir() else None
+        self.folder_files = slicer.listing(root) if root else []
+        self.folder_index = 0
+        if self.folder_files:
+            self._show_photo(self.folder_files[0])
+        else:
+            self._sync_folder()
+            if raw:
+                self._say(f"в {raw} нет изображений")
+
+    def _step_file(self, delta: int):
+        if len(self.folder_files) < 2:
+            return
+        self.folder_index = slicer.step(self.folder_index, len(self.folder_files), delta)
+        self._show_photo(self.folder_files[self.folder_index])
+
+    def _show_photo(self, path: Path):
+        self.slice_entry.set_text(str(path))
+        self.preview = path
+        self.pixmap = None
+        self.stage.queue_draw()
+        self._sync_folder()
+
+    def _sync_folder(self):
+        """Кнопки живы, только когда листать есть что — как `syncFiles` в макете."""
+        can = len(self.folder_files) > 1
+        self.prev_btn.set_sensitive(can)
+        self.next_btn.set_sensitive(can)
+        self.folder_count.set_text(
+            slicer.count_label(self.folder_index, len(self.folder_files), self.folder_root))
+
+    def _on_key(self, _widget, event):
+        """←/→ листают папку на странице нарезки.
+
+        В макете клавиш не было (стрелки уходят полю ввода в браузере), здесь они
+        есть, но только пока фокус не в поле: каретка в тексте важнее списка.
+        """
+        if self.pages.get_visible_child_name() != "wallfit":
+            return False
+        if event.keyval not in (Gdk.KEY_Left, Gdk.KEY_Right):
+            return False
+        if isinstance(self.get_focus(), Gtk.Editable):
+            return False
+        self._step_file(-1 if event.keyval == Gdk.KEY_Left else 1)
+        return True
 
     def _slice_run(self):
         raw = (self.slice_entry.get_text() or "").strip()
@@ -917,7 +1025,11 @@ class MainWindow(Gtk.ApplicationWindow):
                 picked = row
         self.lib_count.set_text(f"{shown} из {len(self.items)}")
         if picked is not None:
+            # возврат выделения после перечитки — не действие пользователя: стадия
+            # должна оставлять то фото, до которого дотрагивались, а не прежние обои
+            self._restoring_lib = True
             self.lib_view.get_selection().select_iter(picked)
+            self._restoring_lib = False
 
     def _on_lib_select(self, selection):
         model, tree_iter = selection.get_selected()
@@ -927,6 +1039,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def select_item(self, item):
         self.selected = item
+        if not self._restoring_lib:
+            self.preview = item.path
         self.pixmap = None
         self.btn_apply.set_sensitive(True)
         self.btn_delete.set_sensitive(item.kind == "generated")

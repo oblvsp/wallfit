@@ -105,6 +105,56 @@ def title_for(path: Path | str) -> str:
     return _CUT_SUFFIX.sub("", Path(path).stem)
 
 
+# ------------------------------------------------------------- листание папки
+
+
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff")
+
+
+def is_image(path: Path | str) -> bool:
+    return Path(path).suffix.lower() in IMAGE_EXT
+
+
+def _natural(text: str) -> list:
+    """Числа внутри имени сравниваются числами: `IMG_2` раньше `IMG_10`."""
+    return [int(part) if part.isdigit() else part.casefold()
+            for part in re.split(r"(\d+)", text)]
+
+
+def listing(folder: Path | str) -> list[Path]:
+    """Фото папки одним разом: мусор отброшен, порядок зафиксирован (`pickImages`).
+
+    Сортировка здесь, а не на каждом шаге: шаг идёт по индексу, и пересортировка
+    после «›» сдвинула бы кадр на позицию вперёд.
+    """
+    path = Path(folder)
+    if path.is_file():
+        return [path] if is_image(path) else []
+    if not path.is_dir():
+        return []
+    try:
+        found = [p for p in path.iterdir() if p.is_file() and is_image(p)]
+    except OSError:
+        return []
+    found.sort(key=lambda p: _natural(p.name))
+    return found
+
+
+def step(index: int, count: int, delta: int) -> int:
+    """Шаг по кругу, как `stepFile`: из первой фотографии — в последнюю."""
+    if count <= 0:
+        return 0
+    return (index + delta + count) % count
+
+
+def count_label(index: int, count: int, folder: Path | str | None) -> str:
+    """Счётчик `srcLabel`: позиция, число и название источника словами."""
+    if count <= 0:
+        return "картинок не выбрано"
+    where = "без папки" if folder is None else Path(folder).name
+    return f"{index + 1}/{count} · {where}"
+
+
 def cut(cfg: Config, photo: Path | str, values: dict) -> tuple[Path, dict]:
     """Один вызов `wallfit fit`; возвращает путь холста и отчёт движка.
 
