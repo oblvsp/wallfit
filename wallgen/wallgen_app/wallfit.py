@@ -17,7 +17,10 @@ from pathlib import Path
 
 from .engine import DeskGeometryError
 
-LAYOUT_JSON = Path(os.path.expanduser("~/.local/share/wallgen-app/live-layout.json"))
+_DATA_HOME = Path(os.environ.get("XDG_DATA_HOME")
+                  if os.environ.get("XDG_DATA_HOME", "").startswith("/")
+                  else Path.home() / ".local" / "share")
+LAYOUT_JSON = _DATA_HOME / "wallgen-app" / "live-layout.json"
 FRESHNESS_TOL_PX = 1
 # rc движка (src/error.rs:44-49): 4 и 7 — это «стола нет», остальное — отказ по входу.
 _RC_GEOMETRY = (4, 7)

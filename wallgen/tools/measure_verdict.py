@@ -8,18 +8,25 @@
 * `btn` — доступность и тултип `WallSlice`: при rc 8 кнопка выключена;
 * `read` — семь строк таблицы «что видно»;
 * `note` — `#saveNote` под превью;
-* `red_px` — сколько пикселей снимка красные: штриховка «стол вне кадра» и рамка
-  непокрытой панели; `changed_vs_prev` — что сдвинул тумблер рядом с этим рядом.
-  Тумблер «обрезать» обязан снимать вуаль, не трогая штриховку и рамки.
+* `red` — красное по слоям внутри маски стола: `hatch` (штриховка «вне кадра»),
+  `edge` (рамка непокрытой панели), `text` (то, что ловила прежняя метрика и что
+  оказалось субпиксельным контуром подписей), `outside` (всё красное вне стола —
+  строка состояния, таблицы, превью); `changed_vs_prev` — что сдвинул тумблер
+  рядом с этим рядом. Тумблер «обрезать» обязан снимать вуаль, не трогая штриховку
+  и рамки.
 
 Живой фон, живой стол и живой config.json не трогаются: кадры — свои PNG в
-`tmpdir`, запуск только с песочницей `XDG_CONFIG_HOME`.
+`tmpdir`, запуск только с песочницей `XDG_CONFIG_HOME`. Маска, размеры окна и
+история ресайзов печатаются в артефакт (рецензия 29.11, круг 7, §3.3 и §5): без
+них пара `rc_want` 352 / 724 невоспроизводима, а метрика красного не отделяется
+от строки состояния.
 
     XDG_CONFIG_HOME=/tmp/wallgen-sandbox python3 tools/measure_verdict.py --shots /tmp/verd
 """
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -35,7 +42,7 @@ gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Gtk", "3.0")
 from gi.repository import GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
 
-from wallgen_app import gui  # noqa: E402
+from wallgen_app import deskview, gui  # noqa: E402
 
 # Три слоя стадии и то, чем они различимы на снимке. Точный цвет не сравниваем:
 # и штриховка (`#ff3b30` при 0.55), и вуаль (`#0d0f12`) ложатся с альфа-каналом,
@@ -44,11 +51,38 @@ from wallgen_app import gui  # noqa: E402
 # изменение кадра между снимками «с тумблером» и «без тумблера».
 RED_MIN = 100          # нижняя граница красного для «это нарисовали мы»
 RED_GAP = 40           # отрыв R от max(G, B)
+# Правка 29.11 (рецензия 7, §5): одного отрыва мало — внутри маски красное ловили
+# подписи панелей. Субпиксельный контур буквы даёт (203, 136, 58) и (152, 83, 29):
+# R выше порога, отрыв есть, но это оранжевый, а не наш красный. Наши два цвета
+# розовато-красные, то есть G и B идут рядом: рамка `#ff6b57` = (255, 107, 87),
+# штриховка `#ff3b30` под 0.55 над чёрным кадром = (140, 32, 26), в антиалиасе
+# (153, 70, 60) — разрыв G−B до 20. У субпиксельных полос он 54…78.
+RED_RATIO = 0.55       # потолок max(G, B) / R для «это действительно красный»
+RED_GB = 40            # потолок G − B: оранжевый субпиксельный контур отсекается
+RED_EDGE_MIN = 240     # R рамки непокрытой панели (`#ff6b57` = 255) против штриховки (~140)
+
+
+def is_red(r, g, b):
+    return (r >= RED_MIN and r - max(g, b) >= RED_GAP and max(g, b) <= RED_RATIO * r
+            and g - b <= RED_GB)
 
 # (имя, ширина, высота, поля кадра) — три случая вердикта на живом столе.
 CASES = (("cover", 2304, 1024, {}),
          ("small", 640, 400, {}),
          ("gap", 2304, 1024, {"mm_per_px": "0.5", "focus": "1,0.5"}))
+
+# Запрошенный размер окна: WM отвечает своим (замер 29.11 — 1150/1080/1024 на один
+# и тот же запрос), поэтому он печатается в артефакт вместе с историей ресайзов.
+WIN_W, WIN_H = 1150, 940
+
+
+def _record(sizes):
+    def on_configure(_win, event):
+        pair = [event.width, event.height]
+        if not sizes or sizes[-1] != pair:
+            sizes.append(pair)
+        return False
+    return on_configure
 
 
 def pump(ms):
@@ -71,6 +105,9 @@ def widths(label):
 
 def shot(win, shots, tag):
     png = Path(shots) / f"{tag}.png"
+    # 900 мс, а не 300: при меньшем ожидании `import -window` успевает снять
+    # недорисованную сетку (замер 28.11). Размер снимка сверяется в `row`.
+    pump(900)
     subprocess.run(["import", "-window", str(win.get_window().get_xid()), str(png)],
                    check=False)
     return png
@@ -84,18 +121,96 @@ def raw(png):
             pix.get_width(), pix.get_height())
 
 
-def red_px(png):
-    """Сколько пикселей снимка красные: штриховка «стол вне кадра» плюс рамка."""
+def stage_origin(win):
+    """Левый верх стадии в координатах окна — начало кадра `stage-*.png`.
+
+    Без него маска из `stage_mask()` не переносится в обрезанный снимок, который
+    лежит в пакете (целый снимок печатает домашний путь в полях «фото»/«папка»).
+    """
+    alloc = win.stage.get_allocation()
+    if alloc.width < 2 or alloc.height < 2 or not win.stage.get_mapped():
+        return (0, 0)
+    return win.stage.translate_coordinates(win, 0, 0)
+
+
+def stage_mask(win):
+    """Стёкла панелей и контур стола в координатах окна; `None`, если стол не известен.
+
+    Штриховка и красная рамка рисуются только по ним (`_on_stage_draw`), поэтому
+    красное вне маски — это строка состояния и таблицы, а не кадр (рецензия 7, §5).
+    """
+    desk = win._current_desk()
+    alloc = win.stage.get_allocation()
+    if desk is None or alloc.width < 2 or alloc.height < 2 or not win.stage.get_mapped():
+        return None
+    ox, oy = stage_origin(win)
+    view = deskview.fit_mm(desk, alloc.width, alloc.height)
+    rects = []
+    for box in deskview.panel_boxes(desk, view):
+        pad = math.ceil(box.bezel) + 3          # рамка корпуса лежит снаружи стекла
+        rects.append((ox + box.x - pad, oy + box.y - pad,
+                      ox + box.x + box.w + pad, oy + box.y + box.h + pad))
+    rects.append((ox + view.x(desk.left_mm), oy + view.y(desk.top_mm),
+                  ox + view.x(desk.left_mm + desk.width_mm),
+                  oy + view.y(desk.top_mm + desk.height_mm)))
+    return [(int(a), int(b), int(c), int(d)) for a, b, c, d in rects]
+
+
+def _spans(mask, w, h):
+    """Строка → непересекающиеся диапазоны колонок: иначе пересечение рамок считается дважды."""
+    rows = {}
+    for (x0, y0, x1, y1) in mask:
+        for y in range(max(y0, 0), min(y1, h)):
+            rows.setdefault(y, []).append((max(x0, 0), min(x1, w)))
+    out = {}
+    for y, items in rows.items():
+        merged = []
+        for a, b in sorted(items):
+            if merged and a <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        out[y] = merged
+    return out
+
+
+def red_split(png, mask=None):
+    """Красное по слоям: `hatch` и `edge` внутри маски стола, `outside` — вне её.
+
+    Просьба рецензента 29.11 (§5) — считать отдельно штриховку, рамку панели и всё
+    остальное. Разделитель по каналу R: рамка непокрытой панели — сплошной
+    `#ff6b57` (R = 255), штриховка — `#ff3b30` под альфа 0.55, на чёрном пробном
+    кадре её R ≈ 140. Пробные кадры нарочно чёрные: на цветном фото R штриховки
+    уедет за порог, и деление станет неправдой.
+    `text` — то, что брала прежняя метрика (красный канал с отрывом), но что не
+    проходит строгий фильтр: субпиксельный контур подписей панелей.
+    """
     d = raw(png)
     if d is None:
-        return -1
+        return None
     buf, n, rs, w, h = d
-    out = 0
+    spans = _spans(mask, w, h) if mask else {}
+    out = {"hatch": 0, "edge": 0, "text": 0, "outside": 0}
     for y in range(h):
         o = y * rs
-        for _ in range(w):
-            if buf[o] >= RED_MIN and buf[o] - max(buf[o + 1], buf[o + 2]) >= RED_GAP:
-                out += 1
+        marks = spans.get(y) or ()
+        k = 0
+        for x in range(w):
+            r, g, b = buf[o], buf[o + 1], buf[o + 2]
+            if r >= RED_MIN and r - max(g, b) >= RED_GAP:
+                inside = False
+                if marks:
+                    if k < len(marks) and x >= marks[k][1]:
+                        k += 1
+                    inside = k < len(marks) and marks[k][0] <= x < marks[k][1]
+                if not inside:
+                    out["outside"] += 1
+                elif not is_red(r, g, b):
+                    out["text"] += 1
+                elif r >= RED_EDGE_MIN:
+                    out["edge"] += 1
+                else:
+                    out["hatch"] += 1
             o += n
     return out
 
@@ -121,8 +236,8 @@ def load(win, tmp, tag, w, h, fields):
     path = Path(tmp) / f"{tag}.png"
     GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, w, h).savev(
         str(path), "png", [], [])
-    win.slice_fields["mm_per_px"].set_text("")
-    win.slice_fields["shift"].set_text("")
+    for key in deskview.FRAME_FIELDS:
+        win.slice_fields[key].set_text("")
     win.slice_entry.set_text(str(path))
     pump(500)
     for key, value in fields.items():
@@ -135,8 +250,12 @@ def row(win, shots, tag, prev=None):
     ctx = win.verdict_label.get_style_context()
     cls = "good" if ctx.has_class("good") else "bad" if ctx.has_class("bad") else ""
     png = shot(win, shots, tag) if shots else Path("")
-    pixels = ({"red_px": red_px(png),
-               "changed_vs_prev": changed_px(prev, png) if prev else 0}
+    mask = stage_mask(win)
+    red = red_split(png, mask) if shots else None
+    first = raw(png) if shots else None
+    dims = None if first is None else [first[3], first[4]]
+    stage_alloc = win.stage.get_allocation()
+    pixels = ({"changed_vs_prev": changed_px(prev, png) if prev else 0}
               if shots else {})
     rc_want, rc_alloc = widths(win.verdict_label)
     st_want, st_alloc = widths(win.status_label)
@@ -157,40 +276,53 @@ def row(win, shots, tag, prev=None):
         "read": win.read_rows(),
         "cut_on": int(win.cut_toggle.get_active()),
         "labels_on": int(win.labels_toggle.get_active()),
-        **({f"px_{k}": v for k, v in pixels.items()} if pixels else {}),
+        "win": [win.get_allocated_width(), win.get_allocated_height()],
+        "stage": [stage_alloc.width, stage_alloc.height],
+        "shot": dims,
+        "crop": [*stage_origin(win), stage_alloc.width, stage_alloc.height],
+        "mask": mask,
+        "red": red,
+        "live_bg": int(win.preview is None or not Path(win.preview).is_file()),
+        **pixels,
     }
 
 
-def run(win, shots):
+def run(win, shots, sizes=()):
     rows = []
     prev = None
     win.set_mode("wallfit")
     pump(600)
-    prev = Path(shots) / "empty.png" if shots else None
+    prev = None
     rows.append(row(win, shots, "empty"))
     with tempfile.TemporaryDirectory() as tmp:
         for tag, w, h, fields in CASES:
             load(win, tmp, tag, w, h, fields)
-            prev = Path(shots) / f"{tag}.png" if shots else None
+            # сравнение — с предыдущим снимком, а не с самим собой (правка 29.11)
             rows.append(row(win, shots, tag, prev))
+            prev = Path(shots) / f"{tag}.png" if shots else None
         # тумблер «обрезать» снимает вуаль, штриховка и рамки остаются
         win.cut_toggle.set_active(False)
         pump(600)
-        png = Path(shots) / "gap-nocut.png" if shots else None
         rows.append(row(win, shots, "gap-nocut", prev))
-        prev = png
+        prev = Path(shots) / "gap-nocut.png" if shots else None
         win.labels_toggle.set_active(False)
         pump(600)
-        png = Path(shots) / "gap-nolabels.png" if shots else None
         rows.append(row(win, shots, "gap-nolabels", prev))
-        prev = png
+        prev = Path(shots) / "gap-nolabels.png" if shots else None
         win.cut_toggle.set_active(True)
         win.labels_toggle.set_active(True)
         pump(600)
         rows.append(row(win, shots, "gap-restored", prev))
-    print(json.dumps({"desk": (win.desk.width_mm if win.desk else None),
-                      "window": win.get_allocation().width,
-                      "rows": rows}, ensure_ascii=False, indent=1))
+    print(json.dumps({
+        "requested": [WIN_W, WIN_H],
+        "resizes": sizes,
+        "desk": (win.desk.width_mm if win.desk else None),
+        "window": win.get_allocation().width,
+        "note": ("`resizes` — история configure-event: аллокации строк зависят от неё, "
+                 "без неё пара 352/724 невоспроизводима (рецензия 7, §3.3). `live_bg=1` "
+                 "означает, что стадия взяла живой фон из gsettings: песочница XDG_* его "
+                 "не изолирует (§3.5)."),
+        "rows": rows}, ensure_ascii=False, indent=1))
     return rows
 
 
@@ -211,19 +343,27 @@ def main():
 
     app = Gtk.Application(application_id="ru.wallgen.measure.verdict",
                           flags=Gio.ApplicationFlags.NON_UNIQUE)
+    codes = [0]
 
     def on_activate(a):
         win = gui.MainWindow(a)
-        win.set_default_size(1150, 940)
+        sizes = []
+        win.connect("configure-event", _record(sizes))
+        win.set_default_size(WIN_W, WIN_H)
         win.show_all()
         pump(1400)
         try:
-            run(win, args.shots)
+            run(win, args.shots, sizes)
+        except Exception as exc:  # noqa: BLE001
+            # Прежний вариант печатал трейсбек и выходил rc 0 — пустой артефакт
+            # выглядел как состоявшийся прогон.
+            print(f"прибор не закончил: {exc!r}", file=sys.stderr)
+            codes[0] = 1
         finally:
             a.quit()
 
     app.connect("activate", on_activate)
-    return app.run([])
+    return app.run([]) or codes[0]
 
 
 if __name__ == "__main__":

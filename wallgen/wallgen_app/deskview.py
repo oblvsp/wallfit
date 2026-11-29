@@ -413,6 +413,19 @@ def panel_plan(desk: Desk, crop: CropView, img_w: int, img_h: int,
     return out
 
 
+def _px_count(px: float) -> int:
+    """Сколько пикселей источника занимает стол, без лишнего от округления поля.
+
+    Макет считает `Math.ceil` (591) по масштабу полной точности, а окно читает
+    масштаб из поля — шестью знаками (`to_fields`). Потеря 4-го знака на 1203 мм
+    даёт 2304.0018 вместо 2304.0, и «голый» ceil показывает стол на пиксель шире
+    файла (замер рецензента 29.11: 2305×1016 и 641×282 против 2304 и 640).
+    Относительный допуск в миллионный снимает ровно эту потерю: настоящие
+    доли пикселя (2304.4) остаются лишним столбцом.
+    """
+    return math.ceil(px - max(1e-9, abs(px) * 1e-6))
+
+
 def summary(desk: Desk, crop: CropView, img_w: int, img_h: int) -> Summary:
     plan = panel_plan(desk, crop, img_w, img_h)
     rect = Rect(crop.x_px, crop.y_px, desk.width_mm / crop.mm_per_px,
@@ -432,8 +445,8 @@ def summary(desk: Desk, crop: CropView, img_w: int, img_h: int) -> Summary:
         outside_share=(desk_area - shown_area) / desk_area if desk_area else 0.0,
         cut_share=(photo_area - shown_area) / photo_area if photo_area else 0.0,
         sides=tuple((side, sides[side]) for side in SIDES if side in sides),
-        stamp=(math.ceil(desk.width_mm / crop.mm_per_px),
-               math.ceil(desk.height_mm / crop.mm_per_px)),
+        stamp=(_px_count(desk.width_mm / crop.mm_per_px),
+               _px_count(desk.height_mm / crop.mm_per_px)),
     )
 
 
@@ -452,19 +465,26 @@ def _sides_text(sides: tuple[tuple[str, float], ...], dp: int, sep: str) -> str:
     return sep.join(f"{side} {mm:.{dp}f} мм" for side, mm in sides)
 
 
+def refusal_reason(sum_: Summary, allow_upscale: float = MAX_UPSCALE) -> str:
+    """Почему `wallfit fit` откажет — одна формулировка на строку состояния и таблицу.
+
+    Двери те же, что у `rc_of`: сначала некрытые панели, потом потолок апскейла.
+    Флаг в скобках — только для строки состояния; ячейка таблицы короче на полстроки.
+    """
+    uncovered = [p for p in sum_.plan if not p.covered]
+    if uncovered:
+        return f"стол вне кадра: {_sides_text(sum_.sides, 1, ', ')}"
+    if sum_.upscale > allow_upscale + 1e-4:
+        return (f"апскейл {sum_.upscale:.2f}× > {allow_upscale:.2f}× (--allow-upscale)")
+    return "стол накрыт"
+
+
 def status_text(sum_: Summary, allow_upscale: float = MAX_UPSCALE) -> str:
     """`statusText` (987): код возврата, факт про файл, причина и два числа."""
-    uncovered = [p for p in sum_.plan if not p.covered]
-    over = sum_.upscale > allow_upscale + 1e-4
-    if uncovered:
-        why = f"стол вне кадра: {_sides_text(sum_.sides, 1, ', ')}"
-    elif over:
-        why = (f"апскейл {sum_.upscale:.2f}× > {allow_upscale:.2f}× (--allow-upscale)")
-    else:
-        why = "стол накрыт"
     rc = rc_of(sum_, allow_upscale)
     return (f"rc {rc} · " + ("файла на диске нет" if rc else "файл пишется") +
-            f" · {why} · вне кадра {outside_percent(sum_):.1f} % · "
+            f" · {refusal_reason(sum_, allow_upscale)} · "
+            f"вне кадра {outside_percent(sum_):.1f} % · "
             f"{sum_.mm_per_px:.6f} мм/px")
 
 
@@ -491,6 +511,13 @@ def read_rows(sum_: Summary, img_w: int, img_h: int, name: str,
     """Таблица «что видно» (1052): семь строк — ярлык, значение, класс good/bad."""
     over = sum_.upscale > allow_upscale + 1e-4
     uncovered = [p for p in sum_.plan if not p.covered]
+    rc = rc_of(sum_, allow_upscale)
+    # Правка по рецензии 29.11 (§3.2): у отказа две двери, и «вердикт» обязан
+    # называть ту, которая сработала. Прежняя строка краснела только из-за
+    # некрытых панелей, и при «стол накрыт, но источник мал» вся таблица, кроме
+    # апскейла, оставалась зелёной рядом с красной строкой состояния.
+    why = (", ".join(p.name for p in uncovered)
+           or refusal_reason(sum_, allow_upscale).split(" (")[0])
     pct = outside_percent(sum_)
     return [
         ("апскейл", f"{sum_.upscale:.3f}" + (" · rc 8" if over else ""),
@@ -499,8 +526,8 @@ def read_rows(sum_: Summary, img_w: int, img_h: int, name: str,
         ("вне кадра", f"{pct:.1f} % стола", "bad" if pct >= 0.05 else "good"),
         ("обрезать", f"{sum_.cut_share * 100.0:.1f} % кадра", ""),
         ("пропуск", _sides_text(sum_.sides, 0, " · ") if sum_.sides else "нет", ""),
-        ("вердикт", ("rc 8 — " + ", ".join(p.name for p in uncovered)) if uncovered
-         else GOOD_VERDICT, "bad" if uncovered else "good"),
+        ("вердикт", GOOD_VERDICT if not rc else f"rc 8 — {why}",
+         "good" if not rc else "bad"),
         ("кадр", f"{img_w}x{img_h} px · {name}", ""),
     ]
 
@@ -554,9 +581,17 @@ def wheel_step(notches: float) -> float:
     return math.exp(notches * WHEEL_NOTCH * WHEEL_RATE)
 
 
-def _num(text: object) -> float | None:
+def parse_num(text: object) -> float | None:
+    """Число из поля: пробелы по краям и запятая вместо точки — не ошибка.
+
+    Поле «масштаб» в макете — `<input type="number">` (271), а в русской локали
+    браузер принимает «0,5»; GTK-`Entry` такой подсказки не даёт, и человек
+    печатает то, что привык. Мусор остаётся None: окно обязано показать отказ,
+    а не молча пересчитать кадр по другому правилу.
+    """
+    raw = str(text).strip().replace(",", ".")
     try:
-        value = float(str(text).strip())
+        value = float(raw)
     except (TypeError, ValueError):
         return None
     return value if math.isfinite(value) else None
@@ -567,8 +602,45 @@ def _pair(text: object) -> tuple[float, float] | None:
     parts = str(text or "").replace(" ", "").split(",")
     if len(parts) != 2:
         return None
-    a, b = _num(parts[0]), _num(parts[1])
+    a, b = parse_num(parts[0]), parse_num(parts[1])
     return None if a is None or b is None else (a, b)
+
+
+FRAME_FIELDS = ("mm_per_px", "focus", "shift", "allow_upscale")
+
+
+def field_ok(name: str, text: object) -> bool:
+    """Разбирается ли поле `name` так, как его поймёт расчёт кадра.
+
+    Пустое — всегда «да»: у каждого поля есть осмысленный дефолт (`edges_view`
+    для масштаба, центр для фокуса, ноль для сдвига, потолок макета для
+    апскейла). Доля вне `[0,1]` — «нет»: на ней CLI отдаёт rc 3, и показывать
+    её принятой окно не вправе.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return True
+    if name in ("mm_per_px", "allow_upscale"):
+        value = parse_num(raw)
+        if value is None:
+            return False
+        return value >= 0 if name == "allow_upscale" else value > 0
+    if name == "focus":
+        pair = _pair(raw)
+        return pair is not None and all(0.0 <= uv <= 1.0 for uv in pair)
+    if name == "shift":
+        return _pair(raw) is not None
+    raise ValueError(f"неизвестное поле кадра: {name}")
+
+
+def bad_frame_fields(**fields: object) -> tuple[str, ...]:
+    """Имена полей секции «кадр», которые окно не смогло разобрать.
+
+    Порядок — `FRAME_FIELDS`, он же порядок полей в секции: по этим ключам окно
+    красит рамку и оставляет в расчёте прежнее значение.
+    """
+    return tuple(name for name in FRAME_FIELDS
+                 if name in fields and not field_ok(name, fields[name]))
 
 
 def crop_from_fields(desk: Desk, img_w: int, img_h: int, mm_per_px: str = "",
@@ -585,7 +657,7 @@ def crop_from_fields(desk: Desk, img_w: int, img_h: int, mm_per_px: str = "",
     «пусто» и «0,0» дают разные окна — нарочно, иначе секция не воспроизвела бы
     то, что рисует стадия. Доля вне `[0,1]` — мусор: CLI на неё отдаёт rc 3.
     """
-    mpp = _num(mm_per_px)
+    mpp = parse_num(mm_per_px)
     if mpp is None or mpp <= 0:
         return edges_view(desk, img_w, img_h)
     anchor = _pair(focus)

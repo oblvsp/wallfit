@@ -295,6 +295,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.selected = None
         self.preview = None       # что показывает стадия: фото листания или обои
         self.folder_files = []    # список папки под нарезку, порядок зафиксирован
+        self._frame_ok = {}       # последняя разобранная версия полей кадра (рецензия 29.11, §3.1)
         self.folder_index = 0
         self.folder_root = None   # None, когда список пришёл одиночным файлом
         self._restoring_lib = False
@@ -1074,10 +1075,12 @@ class MainWindow(Gtk.ApplicationWindow):
         return bool(raw) and path is not None and Path(raw).expanduser() == Path(path)
 
     def _frame_crop(self, desk, pixbuf):
-        """Кадр по трём полям секции, или None, если стадия показывает не фото под нарезку.
+        """Кадр по полям секции, или None, если стадия показывает не фото под нарезку.
 
-        Отдельного состояния кадра нет намеренно: поля и есть кадр, поэтому правка
-        «масштаба» руками и тяга мышью дают один и тот же рисунок и один рецепт.
+        Поля и есть кадр: правка «масштаба» руками и тяга мышью дают один рисунок
+        и один рецепт. Исключение одно, и оно видно: неразобранное поле окно
+        игнорирует, как `onMpp` в макете (1748), а не пересаживает кадр на правило
+        «по краям стола» молча (рецензия 29.11, §3.1).
         """
         if desk is None or pixbuf is None:
             return None
@@ -1085,11 +1088,33 @@ class MainWindow(Gtk.ApplicationWindow):
             return None
         if not self._is_frame_photo(self.preview):
             return None
-        values = {key: self._field_text(widget) for key, widget in self.slice_fields.items()}
+        values = self._kept_fields()
         return deskview.crop_from_fields(
             desk, pixbuf.get_width(), pixbuf.get_height(),
             mm_per_px=values.get("mm_per_px", ""), focus=values.get("focus", ""),
             shift=values.get("shift", ""))
+
+    def _kept_fields(self) -> dict[str, str]:
+        """Значения полей кадра, которыми окно считает сейчас.
+
+        Разобранное поле запоминается; неразобранное остаётся в виджете (его печатал
+        человек, и стирать его окно не вправе), помечается классом `bad` и в расчёт
+        попадает в прежнем виде — иначе статус печатал масштаб, которого в поле нет.
+        """
+        values = {key: self._field_text(self.slice_fields[key])
+                  for key in deskview.FRAME_FIELDS if key in self.slice_fields}
+        bad = set(deskview.bad_frame_fields(**values))
+        for key in values:
+            ctx = self.slice_fields[key].get_style_context()
+            ctx.remove_class("good")
+            ctx.remove_class("bad")
+            if key in bad:
+                ctx.add_class("bad")
+            else:
+                self._frame_ok[key] = values[key]
+        for key in bad:
+            values[key] = self._frame_ok.get(key, "")
+        return values
 
     def _paint_plan(self, area, desk, pixbuf):
         """Вся геометрия стадии за один проход: (вид, стёкла панелей, кадр, окна канвы).
@@ -1449,10 +1474,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _allow_upscale(self) -> float:
         """Поле `--allow-upscale` секции: окно судит тем же потолком, что и CLI."""
-        try:
-            return float((self._field_text(self.slice_fields["allow_upscale"]) or "").strip())
-        except ValueError:
-            return deskview.MAX_UPSCALE
+        text = self._kept_fields().get("allow_upscale", "")
+        value = deskview.parse_num(text)
+        return deskview.MAX_UPSCALE if value is None else value
 
     def _set_verdict_class(self, cls: str):
         ctx = self.verdict_label.get_style_context()
@@ -1827,9 +1851,12 @@ class MainWindow(Gtk.ApplicationWindow):
 
         Раскладка перестала быть полем рельса, но обязана доехать до
         `fit --monitors` и попасть в хеш имени: два стола — два разных среза.
+        Четыре поля кадра берутся разобранными: кнопка обязана резать тем же
+        кадром, который нарисован на стадии, а не тем, что осталось в виджете.
         """
         values = {key: self._field_text(widget)
                   for key, widget in self.slice_fields.items()}
+        values.update(self._kept_fields())
         values[slicer.LAYOUT_KEY] = self.layout_path
         return values
 

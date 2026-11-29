@@ -1,6 +1,7 @@
 """Конфиг доходит до рендера: полотно и стол приходят из движка, а не из xrandr."""
 
 import dataclasses
+import os
 import sys
 import tempfile
 import unittest
@@ -31,6 +32,16 @@ class StubBinary(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         self.cfg = Config(wall_dir=tmp.name)
+
+
+class DefaultLayoutPath(unittest.TestCase):
+    """Дефолт снимка раскладки не называет личную папку: репо публично, путь — состояние приложения."""
+
+    def test_default_snapshot_lives_in_the_app_data_dir(self):
+        xdg = os.environ.get("XDG_DATA_HOME", "")
+        data = Path(xdg) if xdg.startswith("/") else Path.home() / ".local" / "share"
+        self.assertEqual(wallfit.LAYOUT_JSON,
+                         data / "wallgen-app" / "live-layout.json")
 
 
 class LayoutFor(StubBinary):

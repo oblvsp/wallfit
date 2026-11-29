@@ -1059,7 +1059,12 @@ function renderRead(sum) {
       ? Object.entries(sum.sides).map(([s, mm]) => `${s} ${mm.toFixed(0)} мм`).join(" · ") : "нет"],
     ["вердикт", uncovered.length
       ? `<span class=bad>rc 8 — ${uncovered.map(p => p.name).join(", ")}</span>`
-      : '<span class=good>стол накрывается кадром</span>', true],
+      // Правка 29.11 (рецензия 7, §3.2): у `rcOf` две двери, и вторая обязана быть
+      // видна здесь же. Без неё при «стол накрыт, но источник мал» вся таблица,
+      // кроме апскейла, оставалась зелёной рядом с красной строкой состояния.
+      : sum.upscale > MAX_UPSCALE + 0.0001
+        ? `<span class=bad>rc 8 — апскейл ${sum.upscale.toFixed(2)}× > 2.00×</span>`
+        : '<span class=good>стол накрывается кадром</span>', true],
     ["кадр", `${S.img.w}x${S.img.h} px · ${S.img.name}`],
   ];
   /* Ячейки строятся узлами, а не склейкой всей строки: имя файла приходит извне

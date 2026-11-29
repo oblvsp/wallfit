@@ -247,8 +247,9 @@ class VerdictMath(unittest.TestCase):
         got = dict((k, (v, cls)) for k, v, cls in
                    deskview.read_rows(deskview.summary(DESK, crop, w, h), w, h, name))
         self.assertEqual(got["апскейл"], ("2.852 · rc 8", "bad"))
-        # Панели накрыты: вердикт по накрытию остаётся зелёным, судит другая дверь.
-        self.assertEqual(got["вердикт"], ("стол накрывается кадром", "good"))
+        # Правка 29.11 (рецензия 7, §3.2): панели накрыты, но отказ есть — и «вердикт»
+        # обязан назвать ту дверь, которая сработала, а не rester зелёным.
+        self.assertEqual(got["вердикт"], ("rc 8 — апскейл 2.85× > 2.00×", "bad"))
 
     def test_cover_label_matches_the_cli_wording(self):
         crop, w, h, _ = case_gap()
@@ -378,21 +379,60 @@ class WindowVerdict(WindowCase):
                 self.assertEqual(self.win.read_cells[key].get_tooltip_text(), value)
 
     def test_the_verdict_outranks_the_desk_size(self):
-        """Ряд не хватает на всех: многоточие идёт `.k`, а не причине rc 8.
+        """Ряд не хватает на всех: место режет `.k`, а не причину rc 8.
 
-        В макете `#status .k` — приглушённый `--dim`, и при нехватке ширины
-        `flex-wrap` уносит его же на вторую строку. Второй ряд окне запрещён
-        минимумом колонки стадии, поэтому здесь габарит просто короче.
+        В макете при нехватке ширины `flex-wrap` уносит `.k` на вторую строку
+        (пересъёмка рецензента 7: перенос стоит +16 px высоты полосы и 0 px
+        всем минимумам). Второй ряд окне запрещён минимумом колонки стадии,
+        поэтому приоритет задан капом: `dsize` — `max_width_chars = 14` и
+        `ellipsize = END`, вердикт — `ellipsize = MIDDLE`, то есть и причина
+        `rc 8` в начале, и ось в конце обрезанного ряда остаются читаемыми.
+
+        Ширину окна проверка не закрепляет: Muffin отдаёт её не по запросу
+        (`tools/probe_statusrow.py`, 29.11: на 1400 окно осталось 1150, в
+        прогоне полного гейта — 960×800 против запрошенного 1150×940). Ряд
+        вместо этого вызывается к нужной ширине напрямую (`size_allocate`):
+        при 420 px вердикт и габарит получают по 94 px, и это предел делёжки —
+        габарит не берёт больше вердикта. Что именно видно глазами на 94 px,
+        API не проверяется: `Pango.Layout.get_text()` при обрезке возвращает
+        исходную строку целиком (замер 29.11: 118 символов против 118),
+        многоточие появляется только при отрисовке. Это снимок
+        `tools/measure_verdict.py`, здесь — механизм.
         """
+        from gi.repository import Pango
+
         self.load(2304, 1024)
         self.win.slice_fields["mm_per_px"].set_text("0.5")
         self.win.slice_fields["focus"].set_text("1,0.5")
-        self.pump(300)
-        rc = self.win.verdict_label.get_allocated_width()
-        ds = self.win.dsize_label.get_allocated_width()
-        self.assertGreaterEqual(rc, 2 * ds,
-                                f"ряд отдаёт ширину габариту стола: rc {rc} px, "
-                                f"dsize {ds} px")
+        self.assertTrue(
+            self.wait(lambda: "rc 8" in self.win.verdict_label.get_text(), 12000),
+            f"кадр не загружен, ряд меряется на пустом вердикте "
+            f"({self.win.verdict_label.get_text()!r}): {self.layout_state(self.win)}")
+        row = self.win.verdict_label.get_parent()
+        box = row.get_allocation()
+        box.width = 420                       # заведомо не хватает на всех
+        row.size_allocate(box)
+        rc = self.win.verdict_label
+        ds = self.win.dsize_label
+        self.assertGreaterEqual(
+            rc.get_allocated_width(), ds.get_allocated_width(),
+            f"на узком ряде габарит стола взял больше вердикта: "
+            f"rc {rc.get_allocated_width()} px против {ds.get_allocated_width()} px "
+            f"при ряде 420 px")
+        self.assertLessEqual(
+            ds.get_allocated_width(), ds.get_preferred_width()[1] + 1,
+            f"габарит стола вылез за свой кап: аллокация {ds.get_allocated_width()} px "
+            f"при запросе {ds.get_preferred_width()[1]} px")
+        self.assertGreaterEqual(
+            rc.get_preferred_width()[1], 2 * ds.get_preferred_width()[1],
+            f"ряд просит для вердикта меньше, чем вдвое больше габарита — кап не спасает: "
+            f"{rc.get_preferred_width()[1]} px против {ds.get_preferred_width()[1]} px")
+        self.assertEqual(ds.get_max_width_chars(), 14,
+                         "кап `.k` съехал — обрезка пойдёт по вердикту")
+        self.assertEqual(ds.get_ellipsize(), Pango.EllipsizeMode.END,
+                         "габарит без обрезки с конца вытесняет вердикт из ряда")
+        self.assertEqual(rc.get_ellipsize(), Pango.EllipsizeMode.MIDDLE,
+                         "вердикт режется одним концом — «rc 8» или ось исчезнет из ряда")
 
     def test_the_read_table_prints_the_seven_numbers(self):
         self.load(2304, 1024)

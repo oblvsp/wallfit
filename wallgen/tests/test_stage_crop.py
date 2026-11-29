@@ -142,6 +142,82 @@ class StageCropTest(unittest.TestCase):
         win.slice_entry.set_text(str(self.photo)[:-4])
         self.assertEqual(win.preview, self.other)
 
+    # ------------------------------------------------- неразобранное поле (рецензия 7, §3.1)
+
+    def field(self, win, key):
+        return win.slice_fields[key].get_style_context()
+
+    def test_garbage_in_the_scale_field_leaves_the_frame_alone(self):
+        """Макет на битый ввод игнорит правку (`onMpp`, 1748), а не пересаживает кадр.
+
+        молчаливый откат к «по краям стола» и есть та рассинхронизация, из-за которой
+        строка состояния печатала масштаб, которого в поле нет.
+        """
+        win = self.make_window()
+        pixbuf = self.show_frame(win)
+        before = self.crop(win, pixbuf)
+        win.slice_fields["mm_per_px"].set_text("полпикселя")
+        win._apply_verdict()
+        after = self.crop(win, pixbuf)
+        self.assertEqual((after.mm_per_px, after.x_px, after.y_px),
+                         (before.mm_per_px, before.x_px, before.y_px))
+        self.assertTrue(self.field(win, "mm_per_px").has_class("bad"))
+        self.assertIn(f"{before.mm_per_px:.6f}", win.verdict_label.get_text())
+
+    def test_a_valid_number_clears_the_mark(self):
+        win = self.make_window()
+        self.show_frame(win)
+        win.slice_fields["mm_per_px"].set_text("нет")
+        win._apply_verdict()
+        self.assertTrue(self.field(win, "mm_per_px").has_class("bad"))
+        win.slice_fields["mm_per_px"].set_text("1.0")
+        win._apply_verdict()
+        self.assertFalse(self.field(win, "mm_per_px").has_class("bad"))
+
+    def test_a_comma_and_a_dot_seed_the_same_frame(self):
+        """Запятая — десятичный разделитель: `type=number` в макете её принимает."""
+        win = self.make_window()
+        pixbuf = self.show_frame(win)
+        win.slice_fields["mm_per_px"].set_text("0,5")
+        win._apply_verdict()
+        comma = self.crop(win, pixbuf)
+        win.slice_fields["mm_per_px"].set_text("0.5")
+        win._apply_verdict()
+        dot = self.crop(win, pixbuf)
+        self.assertEqual((comma.mm_per_px, comma.x_px, comma.y_px),
+                         (dot.mm_per_px, dot.x_px, dot.y_px))
+        self.assertFalse(self.field(win, "mm_per_px").has_class("bad"))
+
+    def test_the_upscale_ceiling_reads_a_comma_too(self):
+        """Контроль рецензента: `9` и `9,5` в потолке дают один и тот же rc 0."""
+        win = self.make_window()
+        self.show_frame(win)
+        for text in ("9", "9,5"):
+            with self.subTest(потолок=text):
+                win.slice_fields["allow_upscale"].set_text(text)
+                win._apply_verdict()
+                self.assertIn("rc 0", win.verdict_label.get_text())
+                self.assertFalse(self.field(win, "allow_upscale").has_class("bad"))
+
+    # ----------------------------------------------- таблица «что видно» (рецензия 7, §4, §3.2)
+
+    def test_the_seeded_frame_reports_the_width_it_has(self):
+        """Ячейка «источник» = ширина файла, а не ширина плюс пиксель округления поля."""
+        win = self.make_window()
+        self.show_frame(win)
+        win._apply_verdict()
+        self.assertEqual(win.read_cells["источник"].get_text(), "1006x444 px")
+
+    def test_the_verdict_row_names_the_door_that_refused(self):
+        """Отказ по апскейлу: стол накрыт, но источник мал — «вердикт» обязан быть красным."""
+        win = self.make_window()
+        self.show_frame(win)
+        win._apply_verdict()
+        cell = win.read_cells["вердикт"]
+        self.assertIn("rc 8", win.verdict_label.get_text())
+        self.assertIn("апскейл", cell.get_text())
+        self.assertTrue(cell.get_style_context().has_class("bad"))
+
     # ------------------------------------------------------------- тяга
 
     def test_dragging_the_stage_pans_the_frame_and_writes_the_recipe(self):
