@@ -8,11 +8,18 @@ fail=0
 # На машине автора cargo вне PATH (README: команды даны полным путём).
 cargo="$HOME/.cargo/bin/cargo"
 [ -x "$cargo" ] || cargo=cargo
+# Полный вывод каждого шага — в лог, на экран только последние строки: `tail -4`
+# в пайпе съедал трейсбеки падения, и имена упавших тестов приходилось переснимать.
+log="${PREFLIGHT_LOG:-/tmp/preflight.log}"
+: > "$log"
 echo "== python: unittest"
-python3 -m unittest discover -s wallgen/tests -t wallgen 2>&1 | tail -4 || fail=1
+python3 -m unittest discover -s wallgen/tests -t wallgen >> "$log" 2>&1 || fail=1
+tail -4 "$log"
 echo "== rust: nextest"
-"$cargo" nextest run 2>&1 | tail -4 || fail=1
+"$cargo" nextest run >> "$log" 2>&1 || fail=1
+tail -4 "$log"
 echo "== rust: clippy"
-"$cargo" clippy --all-targets -- -D warnings 2>&1 | tail -4 || fail=1
-[ "$fail" = 0 ] && echo "PASS" || echo "FAIL: смотри вывод выше"
+"$cargo" clippy --all-targets -- -D warnings >> "$log" 2>&1 || fail=1
+tail -4 "$log"
+[ "$fail" = 0 ] && echo "PASS (лог: $log)" || echo "FAIL: полный вывод — $log"
 exit "$fail"

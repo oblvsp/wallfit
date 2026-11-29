@@ -303,6 +303,28 @@ class StageVeil(Base):
             with self.subTest(where=label):
                 self.assertClose(self.pixel(surface, int(px), int(py)), want, tol=5)
 
+    def test_a_panel_outside_the_photo_is_hatched(self):
+        """Второй конец маски: где стол выступает за кадр — полосы, а не пустота.
+
+        Кадр 2000×1500 при 0,5 мм/px накрывает стол только до 797 мм, поэтому весь
+        `HDMI-0` вне кадра; центр `DP-2` под кадром остаётся чистым красным.
+        """
+        win = self.make_window()
+        self.show_frame(win)
+        win.slice_fields["mm_per_px"].set_text("0.5")
+        win.slice_fields["focus"].set_text("1,0.5")
+        surface = self.paint_stage(win)
+        view = self.deskview.fit_mm(self.desk, STAGE_W, STAGE_H)
+
+        def reds(mm_x, mm_y):
+            cx, cy = int(view.x(mm_x)), int(view.y(mm_y))
+            return sum(1 for dx in range(-9, 10, 3) for dy in range(-9, 10, 3)
+                       if self.pixel(surface, cx + dx, cy + dy)[0] > 100)
+
+        self.assertGreaterEqual(reds(1000, 265), 12, "панель вне кадра не заштрихована")
+        self.assertEqual(self.pixel(surface, int(view.x(600)), int(view.y(200))),
+                         (255, 0, 0), "штриховка легла на кадр")
+
     def test_no_photo_means_no_veil(self):
         win = self.make_window()
         win._source_pixbuf = lambda: None

@@ -25,6 +25,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -150,9 +151,43 @@ class WindowCase(unittest.TestCase):
         self.pump(1200)
 
     def pump(self, ms):
+        """Прокрутить главный цикл, не засыпая на ожидании события X.
+
+        `main_iteration_do(True)` спит в poll(): замер 29.11 — 8 итераций за 900 мс
+        против 180 у этого цикла. Разложение окна после маппинга и отложенный
+        `search-changed` приходят из dispatch'ей цикла, поэтому под нагрузкой
+        полного гейта фиксированный бюджет истекал раньше них.
+        """
         end = self.GLib.get_monotonic_time() + ms * 1000
         while self.GLib.get_monotonic_time() < end:
-            self.Gtk.main_iteration_do(True)
+            if self.Gtk.events_pending():
+                self.Gtk.main_iteration_do(False)
+            else:
+                time.sleep(0.002)
+
+    def wait(self, cond, budget: int = 4000):
+        """Ждать условия цикла, а не фиксированной паузы (см. `pump`)."""
+        end = self.GLib.get_monotonic_time() + budget * 1000
+        while self.GLib.get_monotonic_time() < end:
+            if cond():
+                return True
+            self.pump(50)
+        return False
+
+    def wait_layout(self, *widgets, budget: int = 4000):
+        """Дождаться реального разложения виджетов."""
+        return self.wait(lambda: all(w.get_allocated_width() > 1
+                                     and w.get_allocated_height() > 1
+                                     for w in widgets), budget)
+
+    def layout_state(self, *widgets):
+        """Почему «не разложено» — числа падения читались из лога, без пересъёмки."""
+        bits = [f"{type(w).__name__} {w.get_allocation().width}x"
+                f"{w.get_allocation().height} mapped={w.get_mapped()} "
+                f"visible={w.get_visible()}" for w in widgets]
+        win = self.win.get_allocation()
+        bits.append(f"окно {win.width}x{win.height} mapped={self.win.get_mapped()}")
+        return " · ".join(bits)
 
     def walls(self, n, kind="sliced", tag="обои"):
         out = []
@@ -167,7 +202,17 @@ class WindowCase(unittest.TestCase):
         self.win.items = self.walls(n)
         self.win._reload_lib()
         self.win.set_mode("library")
-        self.pump(900)
+        # Разложение деки и сетки даёт Muffin, а не мы: в прогоне гейта 29.11 окно
+        # стояло 1×1 дольше 900 мс, поэтому здесь условие с потолком, а не пауза.
+        # Потолок щедрый, потому что здоровый прогон выходит на первом же витке, а
+        # ждём по очереди: падение должно называть виджет, а не «что-то из двух».
+        deck = self.wait_layout(self.win.vault_deck, budget=12000)
+        grid = self.wait_layout(self.win.lib_grid, budget=12000)
+        self.assertTrue(
+            deck and grid,
+            f"WallVault не разложил деку={deck} сетку={grid}: "
+            + self.layout_state(self.win.vault_deck, self.win.lib_grid))
+        self.pump(300)
 
 
 class WindowChrome(WindowCase):
@@ -312,9 +357,12 @@ class WindowPaging(WindowCase):
     def test_the_page_follows_the_filter(self):
         self.in_library(9)
         self.win.filter_entry.set_text("обои-8")
-        self.pump(600)
-        self.assertEqual([i.title for i in self.win.carpets], ["обои-8"],
-                         "фильтр не дошёл до сетки ковров")
+        # В WallVault рельс скрыт, а `Gtk.SearchEntry` отдаёт `search-changed`
+        # только на следующем витке цикла: замер 29.11 — 157 мс. Макету (`oninput=
+        # "renderLib()"`) это не противоречит: обработчик тот же, разится циклом.
+        self.assertTrue(
+            self.wait(lambda: [i.title for i in self.win.carpets] == ["обои-8"]),
+            "фильтр не дошёл до сетки ковров")
         self.assertEqual(self.win.vault_count.get_text(),
                          "ковры 1–1 из 1 · страница 1 из 1")
 

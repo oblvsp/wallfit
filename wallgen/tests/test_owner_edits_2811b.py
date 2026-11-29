@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -227,9 +228,14 @@ class WindowTest(unittest.TestCase):
         self.gui = gui
 
     def pump(self, ms):
+        # Тот же недобивающий цикл, что и в `test_owner_edits_2911c`: блокирующая
+        # итерация съедает бюджет ожиданием события X вместо разложения окна.
         end = self.GLib.get_monotonic_time() + ms * 1000
         while self.GLib.get_monotonic_time() < end:
-            self.Gtk.main_iteration_do(True)
+            if self.Gtk.events_pending():
+                self.Gtk.main_iteration_do(False)
+            else:
+                time.sleep(0.002)
 
     def make_window(self):
         WindowTest.seq += 1
@@ -346,7 +352,10 @@ class WindowTest(unittest.TestCase):
         """`_apply_mode` вызывается и на смене складки: он не вправе включать кнопку прогона.
 
         Потянуть окно за край во время `wallfit fit` — и акцентная кнопка снова живая,
-        если доступность вне библиотеки проставлять безусловно.
+        если доступность вне библиотеки проставлять безусловно. Пара дверей `renderStatus`
+        (`btn.disabled = rc !== 0`) видна и здесь: без кадра rc 8, и после прогона
+        кнопка остаётся выключенной. Что дверь прогона открывается вместе с кадром —
+        `test_verdict_mirror.WindowVerdict.test_the_cut_door_and_the_frame_door`.
         """
         win = self.make_window()
         win.slice_run_btn.set_sensitive(False)
@@ -356,7 +365,9 @@ class WindowTest(unittest.TestCase):
                          "раскладка вернула кнопку нарезки посреди прогона")
         win._slicing = False
         win._apply_mode()
-        self.assertTrue(win.slice_run_btn.get_sensitive())
+        self.assertFalse(win.slice_run_btn.get_sensitive(),
+                         "без кадра нечего сохранять — кнопка не вправе включиться")
+        self.assertEqual(win.slice_run_btn.get_tooltip_text(), "кадр не загружен")
 
     def test_the_fourth_radio_is_the_library(self):
         win = self.make_window()

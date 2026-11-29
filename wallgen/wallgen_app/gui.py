@@ -40,7 +40,8 @@ MODES = [
 
 # страницы рельса: (имя режима, ((ключ секции, заголовок), ...)). Порядок = порядок на экране.
 PAGES = (
-    ("wallfit", (("frame", "кадр"), ("desk", "стол"))),
+    ("wallfit", (("frame", "кадр"), ("desk", "стол"), ("layers", "слои"),
+                 ("read", ""))),
     ("wallgen", (("generate", "генерация"),)),
     ("wallai", (("ai", "генерация через AI"),)),
 )
@@ -82,6 +83,18 @@ ORIGINS = {"sliced": "нарезка", "modern": "wallgen", "classic": "wallgen"
 CUT_VEIL = "#0d0f12"
 CUT_VEIL_ALPHA = 0.55
 THUMB_DIM = 0x8C / 255.0
+
+# Штриховка «стол вне кадра» = `hatch()` макета (832): тайл 12 px, линия 4 px,
+# #ff3b30 поверх всего со globalAlpha .55. Сплошной красный читался бы как
+# «здесь достроят», полосатый — как запрет, чем rc 8 и является.
+HATCH_TILE = 12
+HATCH_COLOR = "#ff3b30"
+HATCH_WIDTH = 4
+HATCH_ALPHA = 0.55
+# Пустое состояние строки состояния и таблицы — литералы разметки, а не выдумка окна.
+RC_EMPTY = deskview.RC_EMPTY
+READ_KEYS = ("апскейл", "источник", "вне кадра", "обрезать", "пропуск", "вердикт", "кадр")
+READ_KEY_W = 139      # колонка ярлыков `#read` в рельсе 340 px (замер docs/editor.md)
 
 
 def _bezel_summary(cfg) -> str:
@@ -134,7 +147,6 @@ window, .background { background-color: #14161a; color: #d8dce3;
 .thumb { background-color: #101318; border: 1px solid #2b2f37; border-radius: 4px; }
 .statusbar { background-color: #11141a; color: #8b93a1; padding: 9px 14px;
   font-family: ui-monospace, monospace; font-size: 11px; }
-.statusbar .k { color: #8b93a1; }
 .bad { color: #ff6b57; }
 .good { color: #4ec27f; }
 entry.bad, spinbutton.bad { border: 1px solid #ff6b57; }
@@ -188,6 +200,12 @@ combobox button { background-color: #1e222a; color: #d8dce3; border: 1px solid #
 
 checkbutton label { color: #d8dce3; }
 separator { background-color: #2b2f37; }
+
+/* Слои (макет 171): `button.on { border-color:var(--ok); color:var(--ok) }`.
+   Столбцы таблицы «что видно» — как `td.k { width:44% }` (202): узкая колонка
+   ярлыков не едет от содержимого. */
+button.on { border-color: #4ec27f; color: #4ec27f; }
+.k { color: #8b93a1; }
 
 menu, .menu, popover.background, .popup-menu {
   background-color: #1e222a; color: #d8dce3; border: 1px solid #2b2f37; }
@@ -365,6 +383,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.rail.pack_start(self.rail_scroll, True, True, 0)
         self._build_frame_section()
         self._build_desk_section()
+        self._build_layers_section()
+        self._build_read_section()
         self._build_generate_section()
         self._build_ai_section()
         self._build_library_section()
@@ -551,10 +571,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.vault_deck.hide()
             self.lib_grid.hide()
         self.mode_btn.set_label(MODE_LABELS[self.current_mode()])
-        self.slice_run_btn.set_tooltip_text("нарезать кадр движком wallfit")
-        # rc 8 к выбору ковра отношения не имеет: вне WallVault кнопку выключает
-        # только прогон нарезки (`_slicing`), а не смена склада
-        self.slice_run_btn.set_sensitive(not self._slicing)
+        # Судья один: `renderStatus` макета глушит WallSlice при rc 8, а не только
+        # прогон нарезки (правка 29.11 — «фон не меняется никогда на отказе генератора»).
+        self._apply_verdict()
 
     def deck_action(self):
         """Одна кнопка деки на два режима: в библиотеке она ставит, вне — режет."""
@@ -564,17 +583,41 @@ class MainWindow(Gtk.ApplicationWindow):
             self._slice_run()
 
     def _build_status(self):
-        """Полоса под стадией: что нарисовано, чем ответила нарезка, по одному числу в строке."""
+        """Полоса под стадией: что нарисовано, чем ответила нарезка, по одному числу в строке.
+
+        `#status` макета (329) — одна flex-строка `rc` + `.k` (`align-items:baseline`,
+        `flex-wrap:wrap`), а не два ряда: второй ряд добавлял полосе 28 px и поднимал
+        минимум колонки стадии с 326 до 368 px. Все три ярлыка однострочные
+        с многоточием — перенос здесь означал бы вторую строку.
+        """
         strip = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         strip.get_style_context().add_class("statusbar")
 
-        line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         self.status_thumb = Gtk.Image()
         self.status_thumb.set_size_request(96, 42)
         line.pack_start(self.status_thumb, False, False, 0)
+        # Порядок рядов = порядок span'ов `#status`: `#rc`, `.k #dsize`, последняя
+        # строка. GTK снимает ширину с конца ряда, поэтому вердикт первым — иначе в
+        # узком окне многоточие съедало причину rc 8 раньше «сейчас: …».
+        self.verdict_label = Gtk.Label(label=RC_EMPTY)
+        self.verdict_label.set_xalign(0)
+        self.verdict_label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        self.verdict_label.get_style_context().add_class("mono")
+        line.pack_start(self.verdict_label, False, True, 0)
+        self.dsize_label = Gtk.Label(label="")
+        self.dsize_label.set_xalign(0)
+        self.dsize_label.set_ellipsize(Pango.EllipsizeMode.END)
+        # Ряд стадии уже 686 px при окне 1150: без потолка габарит стола выиграл бы
+        # ширину у причины rc (замер 29.11 — 238 px против 394). В макете `.k` —
+        # приглушённый `--dim`, и `flex-wrap` уносит его же; те же числа есть в
+        # рельсе («стол …») и в таблице («кадр»), поэтому здесь он короче.
+        self.dsize_label.set_max_width_chars(14)
+        self.dsize_label.get_style_context().add_class("k")
+        line.pack_start(self.dsize_label, False, False, 0)
         self.status_label = Gtk.Label(label="загрузка…")
         self.status_label.set_xalign(0)
-        self.status_label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        self.status_label.set_ellipsize(Pango.EllipsizeMode.END)
         self.status_label.set_hexpand(True)
         line.pack_start(self.status_label, True, True, 0)
         strip.pack_start(line, False, False, 0)
@@ -852,11 +895,17 @@ class MainWindow(Gtk.ApplicationWindow):
         return pixbuf, pixbuf.get_width() / desk.canvas_w
 
     def _section(self, title: str, parent: Gtk.Widget = None) -> Gtk.Box:
+        """Блок рельса; пустой `title` — блок без заголовка, как в макете.
+
+        Таблица «что видно» лежит в своём `<section>` без `<h2>` (306–308), поэтому
+        и в окне у неё нет титула: заголовок, которого нет в макете, — расхождение.
+        """
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        head = Gtk.Label(label=title.upper())
-        head.get_style_context().add_class("section-title")
-        head.set_xalign(0)
-        box.pack_start(head, False, False, 0)
+        if title:
+            head = Gtk.Label(label=title.upper())
+            head.get_style_context().add_class("section-title")
+            head.set_xalign(0)
+            box.pack_start(head, False, False, 0)
         (parent if parent is not None else self.rail).pack_start(box, False, False, 0)
         box.show_all()
         return box
@@ -1149,15 +1198,25 @@ class MainWindow(Gtk.ApplicationWindow):
             cr.show_text("перетащите изображение на стадию")
             return False
         view, boxes, frame, windows = self._paint_plan(area, desk, pixbuf)
+        # Вердикт по панелям есть только у кадра нарезки: у готовых обоев своего
+        # окна нет, и рамки остаются зелёными.
+        covered = None
+        if frame is not None:
+            sum_ = deskview.summary(desk, frame[0], pixbuf.get_width(),
+                                    pixbuf.get_height())
+            covered = [p.covered for p in sum_.plan]
         if frame is None:
             for box, src in windows:
                 self._blit(cr, pixbuf, box, src)
         else:
-            # порядок как в макете: кадр целиком, поверх — вуаль «отрежется»
+            # порядок как в макете: кадр целиком, поверх — штриховка «вне кадра»
+            # и вуаль «отрежется»
             self._blit(cr, pixbuf, frame[1],
                        (0, 0, pixbuf.get_width(), pixbuf.get_height()))
-            self._cut_veil(cr, frame[1], boxes)
-        for panel, box in zip(desk.panels, boxes):
+            self._hatch_outside(cr, boxes, frame[1])
+            if self.cut_toggle.get_active():
+                self._cut_veil(cr, frame[1], boxes)
+        for i, (panel, box) in enumerate(zip(desk.panels, boxes)):
             # рамка корпуса — снаружи стекла, как безель в оболочке
             if box.bezel > 0.5:
                 cr.set_line_width(1)
@@ -1166,13 +1225,22 @@ class MainWindow(Gtk.ApplicationWindow):
                              box.w + 2 * box.bezel, box.h + 2 * box.bezel)
                 cr.stroke()
             cr.set_line_width(2)
-            cr.set_source_rgb(*_rgb("#4ec27f"))
+            cr.set_source_rgb(*_rgb("#4ec27f" if not covered or covered[i]
+                                    else "#ff6b57"))
             cr.rectangle(box.x, box.y, box.w, box.h)
             cr.stroke()
-            cr.set_source_rgb(*_rgb("#d8dce3"))
+            if not self.labels_toggle.get_active():
+                continue
+            cr.set_source_rgb(*_rgb("#eef2f8"))
             cr.set_font_size(11)
-            cr.move_to(box.x + 6, box.y + 18)
-            cr.show_text(f"{panel.name} · {panel.mm_rect[2]:g}×{panel.mm_rect[3]:g} мм")
+            cr.move_to(box.x + 6, box.y + 14)
+            cr.show_text(f"{panel.name} {panel.canvas[2]}x{panel.canvas[3]} px  "
+                         f"{panel.mm_rect[2]:.0f}x{panel.mm_rect[3]:.0f} мм")
+            if covered is None:
+                continue
+            cr.move_to(box.x + 6, box.y + 27)
+            cr.show_text(deskview.cover_label(sum_.plan[i], ": ", 0) +
+                         ("" if covered[i] else " мм"))
         cr.set_source_rgb(*_rgb("#8b93a1"))
         cr.set_dash([5, 4])
         cr.set_line_width(1)
@@ -1220,20 +1288,76 @@ class MainWindow(Gtk.ApplicationWindow):
         cr.paint()
         cr.restore()
 
+    def _mask(self, cr, paint, holes, alpha: float):
+        """`mask()` макета (810): закрасить своё, затем вырезать `holes` и положить слоем.
+
+        Черёд `FILL_RULE_EVEN_ODD` даёт не это: пересечение двух прямоугольников в
+        нём снимается, а всё, что попало в список один раз, красится. Для штриховки
+        это переворот — кадр, выступающий за стол, покрывается полосами там, где
+        «вне кадра» нет ничего (замер 29.11: (122, 22, 21) вместо (122, 8, 10)).
+        Группа с `OPERATOR_CLEAR` — тот же `destination-out`, что в макете.
+        """
+        cr.save()
+        cr.push_group()
+        paint(cr)
+        if holes:
+            cr.set_operator(cairo.OPERATOR_CLEAR)
+            cr.set_source_rgba(0, 0, 0, 1)
+            for box in holes:
+                cr.rectangle(box.x, box.y, box.w, box.h)
+            cr.fill()
+            cr.set_operator(cairo.OPERATOR_OVER)
+        cr.pop_group_to_source()
+        cr.paint_with_alpha(alpha)
+        cr.restore()
+
+    def _hatch_outside(self, cr, boxes, photo):
+        """Штриховка «стол вне кадра» = `mask(c => hatch(c), mmR, [photo])` при alpha .55.
+
+        Слой рисуется всегда: с R162 у него нет кнопки — при накрытом столе область
+        пуста, а нужна полоса ровно там, где отказ rc 8. Группой, а не полупрозрачным
+        источником, иначе в пересечении линий альфа сложилась бы дважды.
+        """
+        pattern = self._hatch_pattern()
+
+        def paint(c):
+            c.set_source(pattern)
+            for box in boxes:
+                c.rectangle(box.x, box.y, box.w, box.h)
+            c.fill()
+
+        self._mask(cr, paint, [photo], HATCH_ALPHA)
+
     def _cut_veil(self, cr, photo, boxes):
         """Слой «это отрежется»: кадр вне стёкол темнеет, но остаётся видимым.
 
         В макете это `mask("#0d0f12", [photo], mmR)` при `globalAlpha = .55`; дырки
-        в панелях делает чередование заполнения, а не второй проход рисования.
+        в панелях делает `destination-out`, а не второй проход рисования.
         """
-        cr.save()
-        cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
-        cr.set_source_rgba(*_rgb(CUT_VEIL), CUT_VEIL_ALPHA)
-        cr.rectangle(photo.x, photo.y, photo.w, photo.h)
-        for box in boxes:
-            cr.rectangle(box.x, box.y, box.w, box.h)
-        cr.fill()
-        cr.restore()
+
+        def paint(c):
+            c.set_source_rgb(*_rgb(CUT_VEIL))
+            c.rectangle(photo.x, photo.y, photo.w, photo.h)
+            c.fill()
+
+        self._mask(cr, paint, boxes, CUT_VEIL_ALPHA)
+
+    def _hatch_pattern(self):
+        """Тайл 12×12 с двумя диагоналями — те же отрезки, что `hatch()` макета (832)."""
+        tile = cairo.ImageSurface(cairo.FORMAT_ARGB32, HATCH_TILE, HATCH_TILE)
+        t = cairo.Context(tile)
+        t.set_source_rgb(*_rgb(HATCH_COLOR))
+        t.set_line_width(HATCH_WIDTH)
+        t.move_to(-4, 8)
+        t.line_to(8, -4)
+        t.stroke()
+        t.move_to(4, 16)
+        t.line_to(16, 4)
+        t.stroke()
+        tile.flush()
+        pattern = cairo.SurfacePattern(tile)
+        pattern.set_extend(cairo.EXTEND_REPEAT)
+        return pattern
 
     def _on_thumb_draw(self, area, cr):
         """Превью кадра 160×90: весь кадр, окно стола ярче, рамка — по вердикту отказa.
@@ -1273,12 +1397,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _refuses(self, desk, crop, img_w, img_h) -> bool:
         """Отказ — те же две двери, что у CLI: непокрытый стол или потолок растяжения."""
-        allow = deskview.MAX_UPSCALE
-        try:
-            allow = float((self._field_text(self.slice_fields["allow_upscale"]) or "").strip())
-        except ValueError:
-            pass
-        return deskview.refuses(desk, crop, img_w, img_h, allow)
+        return deskview.refuses(desk, crop, img_w, img_h, self._allow_upscale())
 
     def _repaint(self):
         """Стадия, превью и ковры показывают один кадр — перерисовывать их вместе.
@@ -1289,6 +1408,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.stage.queue_draw()
         self.thumb.queue_draw()
         self._sync_thumb_note()
+        self._apply_verdict()
         # Стол мог измениться между аллокациями (`_current_desk`, «переснять стол»),
         # а поля деки считаются именно по нему: без пересчёта здесь ряд остаётся
         # на центре полосы до следующего размера окна.
@@ -1310,6 +1430,147 @@ class MainWindow(Gtk.ApplicationWindow):
         self.thumb_note.set_text(
             f"{pixbuf.get_width()}×{pixbuf.get_height()} px · "
             f"{crop.mm_per_px:.4f} мм/px · растяжение {deskview.upscale(self.desk, crop):.2f}×")
+
+    # ------------------------------------------------------------------
+    # Вердикт движка: строка `rc`, тумблеры слоёв, таблица «что видно»
+
+    def _verdict_state(self):
+        """`(стол, кадр, ширина, высота, имя)` кадра под нарезку или None.
+
+        Стадия показывает и живые обои, и выбор из библиотеки: вердикт есть
+        только у кадра нарезки — у готового коврика своего окна нет.
+        """
+        desk = self._current_desk()
+        pixbuf = self._source_pixbuf()
+        crop = self._frame_crop(desk, pixbuf)
+        if desk is None or pixbuf is None or crop is None:
+            return None
+        return desk, crop, pixbuf.get_width(), pixbuf.get_height(), self.preview.name
+
+    def _allow_upscale(self) -> float:
+        """Поле `--allow-upscale` секции: окно судит тем же потолком, что и CLI."""
+        try:
+            return float((self._field_text(self.slice_fields["allow_upscale"]) or "").strip())
+        except ValueError:
+            return deskview.MAX_UPSCALE
+
+    def _set_verdict_class(self, cls: str):
+        ctx = self.verdict_label.get_style_context()
+        for old in ("good", "bad"):
+            ctx.remove_class(old)
+        if cls:
+            ctx.add_class(cls)
+
+    def _apply_verdict(self):
+        """`renderStatus` (1001) + `renderRead` (1053): один судья на строку, таблицу и кнопку.
+
+        Кнопка сохраняет ровно то, что обещает статус: при rc 8 `wallfit fit`
+        файла не пишет, и окно в этом случае тоже не даёт ни резать, ни ставить.
+        """
+        state = self._verdict_state()
+        desk = self._current_desk()
+        self.dsize_label.set_text(deskview.desk_size_text(desk) if desk is not None else "")
+        allow = self._allow_upscale()
+        canvas = f"{desk.canvas_w}×{desk.canvas_h}" if desk is not None else ""
+        if state is None:
+            self._set_verdict_class("")
+            self.verdict_label.set_text(RC_EMPTY)
+            self._sync_read([("кадр", "не загружен", "")])
+            rc, name = 8, ""
+        else:
+            _, crop, img_w, img_h, name = state
+            sum_ = deskview.summary(desk, crop, img_w, img_h)
+            rc = deskview.rc_of(sum_, allow)
+            self._set_verdict_class("good" if not rc else "bad")
+            self.verdict_label.set_text(deskview.status_text(sum_, allow))
+            self._sync_read(deskview.read_rows(sum_, img_w, img_h, name, allow))
+        if self._slicing:
+            self.slice_run_btn.set_tooltip_text("нарезать кадр движком wallfit")
+            self.slice_run_btn.set_sensitive(False)
+            return
+        if state is None:
+            tip = deskview.NO_FRAME
+        elif rc:
+            tip = deskview.NO_FILE
+        else:
+            tip = deskview.save_tip(canvas)
+        self.slice_run_btn.set_tooltip_text(tip)
+        self.slice_run_btn.set_sensitive(not rc)
+        self.save_note.set_text(
+            deskview.RC8_NOTE if rc else
+            f"PNG {canvas} · {name} → {self.cfg.sliced_path}")
+
+    def read_rows(self):
+        """Что напечатано в таблице «что видно» — ярлык и значение по порядку макета."""
+        return [(key, label.get_text()) for key, label in self.read_cells.items()
+                if label.get_text()]
+
+    def _sync_read(self, rows):
+        shown = {key: (value, cls) for key, value, cls in rows}
+        for key, label in self.read_cells.items():
+            value, cls = shown.get(key, ("", ""))
+            label.set_text(value)
+            # макет прячет обрезанное значение в `title` (1044, 1076), а не переносит
+            # строку: `td { white-space:nowrap; text-overflow:ellipsis }`
+            label.set_tooltip_text(value)
+            ctx = label.get_style_context()
+            for old in ("good", "bad"):
+                ctx.remove_class(old)
+            if cls:
+                ctx.add_class(cls)
+
+    def _build_layers_section(self):
+        """Секция `слои` (285): тумблеры «обрезать» и «подписи», оба включены.
+
+        Кнопки, а не чекбоксы — в макете `button.on`, и в окне включённый тумблер
+        подсвечивается тем же зелёным. Флаг «обрезать» гасит вуаль, рамку панели —
+        нет (правка владельца 28.11, п. 3).
+        """
+        box = self.sections["layers"]
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row.get_style_context().add_class("row")
+        self.cut_toggle = Gtk.ToggleButton(label="обрезать")
+        self.labels_toggle = Gtk.ToggleButton(label="подписи")
+        for btn, tip in ((self.cut_toggle, "вуаль «это отрежется» на стадии"),
+                         (self.labels_toggle, "имя, размер и накрытие каждой панели")):
+            btn.set_active(True)
+            btn.get_style_context().add_class("on")
+            btn.set_tooltip_text(tip)
+            btn.connect("toggled", self._on_layer_toggled)
+            row.pack_start(btn, False, False, 0)
+        box.pack_start(row, False, False, 0)
+
+    def _on_layer_toggled(self, *_):
+        for btn in (self.cut_toggle, self.labels_toggle):
+            ctx = btn.get_style_context()
+            if btn.get_active():
+                ctx.add_class("on")
+            else:
+                ctx.remove_class("on")
+        self._repaint()
+
+    def _build_read_section(self):
+        """Таблица `#read`: семь строк, колонка ярлыков — `td.k { width:44% }` (202)."""
+        box = self.sections["read"]
+        grid = Gtk.Grid()
+        grid.set_row_spacing(2)
+        grid.set_column_spacing(8)
+        self.read_cells = {}
+        for row, key in enumerate(READ_KEYS):
+            name = Gtk.Label(label=key)
+            name.set_xalign(0)
+            name.set_size_request(READ_KEY_W, -1)
+            name.get_style_context().add_class("k")
+            value = Gtk.Label(label="")
+            value.set_xalign(0)
+            value.set_hexpand(True)
+            value.set_ellipsize(Pango.EllipsizeMode.END)
+            value.get_style_context().add_class("mono")
+            grid.attach(name, 0, row, 1, 1)
+            grid.attach(value, 1, row, 1, 1)
+            self.read_cells[key] = value
+        box.pack_start(grid, False, False, 0)
+        self._sync_read([("кадр", "не загружен", "")])
 
     # ------------------------------------------------------------------
     # Секция «кадр» — нарезка фото движком wallfit
@@ -1345,6 +1606,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.slice_fields[field.key] = widget
             if field.help:
                 widget.set_tooltip_text(field.help)
+            self._watch_field(widget)
             self._field_row(box, field.label, widget, help_text=field.help)
 
         # Правка владельца 28.11.2026, п. 5: превью кадра сразу под полями кадрирования —
@@ -1360,6 +1622,11 @@ class MainWindow(Gtk.ApplicationWindow):
         line.pack_start(self.thumb, False, False, 0)
         line.pack_start(self.thumb_note, True, True, 0)
         box.pack_start(line, False, False, 0)
+
+        # `#saveNote` (277): строка под превью называет то место, куда реально уйдут
+        # байты, и говорит, почему кнопка выключена при rc 8.
+        self.save_note = self._label("", "note")
+        box.pack_start(self.save_note, False, False, 0)
 
         self.slice_apply = Gtk.CheckButton(label="сразу поставить на фон")
         self.slice_apply.set_active(True)
@@ -1416,6 +1683,19 @@ class MainWindow(Gtk.ApplicationWindow):
             row.pack_start(pick, False, False, 0)
             return row
         return entry
+
+    def _watch_field(self, widget):
+        """Поле зовёт перерисовку само — `oninput` макета, а не соседний repaint.
+
+        Без этого вердикт отстаёт от правки «масштаб»/«фокус»: окно показывало
+        «rc 0 · файл пишется» на кадр, который движок уже отверг бы, и живую
+        `WallSlice` рядом.
+        """
+        if isinstance(widget, (Gtk.Entry, Gtk.ComboBoxText)):
+            widget.connect("changed", lambda *_: self._repaint())
+        elif isinstance(widget, Gtk.Container):
+            for child in widget.get_children():
+                self._watch_field(child)
 
     def _field_text(self, widget):
         if isinstance(widget, Gtk.ComboBoxText):

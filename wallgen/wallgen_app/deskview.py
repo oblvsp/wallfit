@@ -330,6 +330,20 @@ def edges_view(desk: Desk, img_w: int, img_h: int) -> CropView:
                     (img_h - win_h) / 2)
 
 
+OUTSIDE = "вне кадра"   # то же слово в подписи панели и в строке состояния
+COVERED = "covered"   # `const COVERED` (524) — то же слово, что поле `covered` в `fit --json`
+GOOD_VERDICT = "стол накрывается кадром"
+# Слова вердикта живут рядом с самим вердиктом: окно печатает их, не переформулируя,
+# иначе строка состояния, тултип кнопки и таблица разъедутся при первой правке.
+RC_EMPTY = "rc — кадр не загружен"        # пустое состояние `#rc` из разметки (329)
+NO_FRAME = "кадр не загружен"             # `btn.title` без кадра (1016)
+NO_FILE = "rc 8: на этом масштабе файла нет — кнопка не сохраняет"
+RC8_NOTE = ("при rc 8 кнопка выключена: файл пишет только команда из блока "
+            "«экспорт», когда стол накрыт")
+
+
+def save_tip(canvas: str) -> str:
+    return f"сохранить PNG {canvas} в папку, которую вы выберете"
 MAX_UPSCALE = 2.0     # `const MAX_UPSCALE = 2.0` в макете — потолок `--allow-upscale`
 COVER_TOL_PX = 0.5    # полпикселя допуска, как в `fit::desk_fit`
 THUMB_W, THUMB_H = 160, 90    # `<canvas id="thumb" width="160" height="90">`
@@ -340,24 +354,166 @@ def upscale(desk: Desk, crop: CropView) -> float:
     return crop.mm_per_px * worst_px_per_mm(desk)
 
 
+SIDES = ("left", "right", "top", "bottom")
+
+
+def missing(rect: Rect, img_w: int, img_h: int, mm_per_px: float,
+            tol_px: float = COVER_TOL_PX) -> tuple[tuple[str, float], ...]:
+    """`missing()` макета (509): какие стороны окна источника высунулись за кадр.
+
+    Порядок — left, right, top, bottom: его же печатают строка состояния и
+    таблица, поэтому вторая партия «своих» порядков в окне не нужна.
+    """
+    tol = tol_px * mm_per_px
+    out = []
+    for side, mm in (("left", -rect.x * mm_per_px),
+                     ("right", (rect.x + rect.w - img_w) * mm_per_px),
+                     ("top", -rect.y * mm_per_px),
+                     ("bottom", (rect.y + rect.h - img_h) * mm_per_px)):
+        if mm > tol:
+            out.append((side, mm))
+    return tuple(out)
+
+
+@dataclass(frozen=True)
+class PanelPlan:
+    """Панель глазами вердикта: окно источника, дырки и слово о накрытии."""
+
+    name: str
+    mm: tuple[float, float, float, float]
+    canvas: tuple[int, int]
+    src: Rect
+    missing: tuple[tuple[str, float], ...]
+    covered: bool
+
+
+@dataclass(frozen=True)
+class Summary:
+    """`summary(v, img)` макета (780) — всё, чем платит кадр за размер стола."""
+
+    plan: tuple[PanelPlan, ...]
+    desk_rect: Rect
+    upscale: float
+    mm_per_px: float
+    outside_share: float
+    cut_share: float
+    sides: tuple[tuple[str, float], ...]
+    stamp: tuple[int, int]
+
+
+def panel_plan(desk: Desk, crop: CropView, img_w: int, img_h: int,
+               tol_px: float = COVER_TOL_PX) -> list[PanelPlan]:
+    """`panelPlan(v, img)`: окно источника каждой панели и его дырки в кадре."""
+    out = []
+    for p in desk.panels:
+        src = crop.src_rect(desk, p)
+        gap = missing(src, img_w, img_h, crop.mm_per_px, tol_px)
+        out.append(PanelPlan(p.name, tuple(p.mm_rect), tuple(p.canvas), src, gap,
+                             not gap))
+    return out
+
+
+def summary(desk: Desk, crop: CropView, img_w: int, img_h: int) -> Summary:
+    plan = panel_plan(desk, crop, img_w, img_h)
+    rect = Rect(crop.x_px, crop.y_px, desk.width_mm / crop.mm_per_px,
+                desk.height_mm / crop.mm_per_px)
+    shown = Rect(max(rect.x, 0.0), max(rect.y, 0.0),
+                 min(rect.x + rect.w, float(img_w)) - max(rect.x, 0.0),
+                 min(rect.y + rect.h, float(img_h)) - max(rect.y, 0.0))
+    shown_area = max(0.0, shown.w) * max(0.0, shown.h)
+    desk_area, photo_area = rect.w * rect.h, float(img_w * img_h)
+    sides: dict[str, float] = {}
+    for p in plan:
+        for side, mm in p.missing:
+            sides[side] = max(sides.get(side, 0.0), mm)
+    return Summary(
+        plan=tuple(plan), desk_rect=rect, upscale=upscale(desk, crop),
+        mm_per_px=crop.mm_per_px,
+        outside_share=(desk_area - shown_area) / desk_area if desk_area else 0.0,
+        cut_share=(photo_area - shown_area) / photo_area if photo_area else 0.0,
+        sides=tuple((side, sides[side]) for side in SIDES if side in sides),
+        stamp=(math.ceil(desk.width_mm / crop.mm_per_px),
+               math.ceil(desk.height_mm / crop.mm_per_px)),
+    )
+
+
+def rc_of(sum_: Summary, allow_upscale: float = MAX_UPSCALE) -> int:
+    """Единственный судья `rcOf` (971): стол не накрыт либо источник мал."""
+    return 8 if (any(not p.covered for p in sum_.plan)
+                 or sum_.upscale > allow_upscale + 1e-4) else 0
+
+
+def outside_percent(sum_: Summary) -> float:
+    """Проценты «вне кадра»: площади сравниваются в float и дают −1.6e-16."""
+    return max(0.0, sum_.outside_share * 100.0)
+
+
+def _sides_text(sides: tuple[tuple[str, float], ...], dp: int, sep: str) -> str:
+    return sep.join(f"{side} {mm:.{dp}f} мм" for side, mm in sides)
+
+
+def status_text(sum_: Summary, allow_upscale: float = MAX_UPSCALE) -> str:
+    """`statusText` (987): код возврата, факт про файл, причина и два числа."""
+    uncovered = [p for p in sum_.plan if not p.covered]
+    over = sum_.upscale > allow_upscale + 1e-4
+    if uncovered:
+        why = f"стол вне кадра: {_sides_text(sum_.sides, 1, ', ')}"
+    elif over:
+        why = (f"апскейл {sum_.upscale:.2f}× > {allow_upscale:.2f}× (--allow-upscale)")
+    else:
+        why = "стол накрыт"
+    rc = rc_of(sum_, allow_upscale)
+    return (f"rc {rc} · " + ("файла на диске нет" if rc else "файл пишется") +
+            f" · {why} · вне кадра {outside_percent(sum_):.1f} % · "
+            f"{sum_.mm_per_px:.6f} мм/px")
+
+
+def desk_size_text(desk: Desk) -> str:
+    """`#dsize` (1010): габарит стола и холст, если он известен."""
+    text = f"стол {desk.width_mm:g}×{desk.height_mm:g} мм"
+    if desk.canvas_w and desk.canvas_h:
+        text += f" · холст {desk.canvas_w}×{desk.canvas_h}"
+    return text
+
+
+def cover_label(p: PanelPlan, joiner: str, dp: int) -> str:
+    """`coverLabel` (525): то же слово, что поле `covered` в `fit --json`."""
+    if p.covered:
+        return COVERED
+    if not p.missing:
+        return OUTSIDE
+    return "вне кадра" + joiner + ", ".join(
+        f"{side} {mm:.{dp}f}" for side, mm in p.missing)
+
+
+def read_rows(sum_: Summary, img_w: int, img_h: int, name: str,
+              allow_upscale: float = MAX_UPSCALE) -> list[tuple[str, str, str]]:
+    """Таблица «что видно» (1052): семь строк — ярлык, значение, класс good/bad."""
+    over = sum_.upscale > allow_upscale + 1e-4
+    uncovered = [p for p in sum_.plan if not p.covered]
+    pct = outside_percent(sum_)
+    return [
+        ("апскейл", f"{sum_.upscale:.3f}" + (" · rc 8" if over else ""),
+         "bad" if over else ""),
+        ("источник", f"{sum_.stamp[0]}x{sum_.stamp[1]} px", ""),
+        ("вне кадра", f"{pct:.1f} % стола", "bad" if pct >= 0.05 else "good"),
+        ("обрезать", f"{sum_.cut_share * 100.0:.1f} % кадра", ""),
+        ("пропуск", _sides_text(sum_.sides, 0, " · ") if sum_.sides else "нет", ""),
+        ("вердикт", ("rc 8 — " + ", ".join(p.name for p in uncovered)) if uncovered
+         else GOOD_VERDICT, "bad" if uncovered else "good"),
+        ("кадр", f"{img_w}x{img_h} px · {name}", ""),
+    ]
+
+
 def uncovered(desk: Desk, crop: CropView, img_w: int, img_h: int,
               tol_px: float = COVER_TOL_PX) -> list[str]:
     """Имена панелей, окно источника которых не влезает в кадр.
 
-    Это `p.covered` из `fit --json` и `missing()` макета: сравнение идёт в
-    миллиметрах стола с допуском в полпикселя, потому что окно источника
-    считается непрерывно, а вырезается — по пикселям.
+    Это `p.covered` в `fit --json`, `missing()` макета и та же дверь, что в
+    `fit::desk_fit`: сравнение идёт в миллиметрах стола с допуском в полпикселя,
+    потому что окно источника считается непрерывно, а вырезается — по пикселям.
     """
-    tol = tol_px * crop.mm_per_px
-    out = []
-    for p in desk.panels:
-        r = crop.src_rect(desk, p)
-        if (-r.x * crop.mm_per_px > tol
-                or (r.x + r.w - img_w) * crop.mm_per_px > tol
-                or -r.y * crop.mm_per_px > tol
-                or (r.y + r.h - img_h) * crop.mm_per_px > tol):
-            out.append(p.name)
-    return out
+    return [p.name for p in panel_plan(desk, crop, img_w, img_h, tol_px) if not p.covered]
 
 
 def refuses(desk: Desk, crop: CropView, img_w: int, img_h: int,

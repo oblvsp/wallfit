@@ -18,6 +18,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -112,9 +113,14 @@ class WindowDeck(unittest.TestCase):
         self.pump(1500)
 
     def pump(self, ms):
+        # Тот же недобивающий цикл, что и в `test_owner_edits_2911c`: блокирующая
+        # итерация съедает бюджет ожиданием события X вместо разложения окна.
         end = self.GLib.get_monotonic_time() + ms * 1000
         while self.GLib.get_monotonic_time() < end:
-            self.Gtk.main_iteration_do(True)
+            if self.Gtk.events_pending():
+                self.Gtk.main_iteration_do(False)
+            else:
+                time.sleep(0.002)
 
     def test_the_counter_is_a_second_row(self):
         deck = self.win.deck

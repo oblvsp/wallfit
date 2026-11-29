@@ -21,7 +21,9 @@ from wallgen_app import deskview  # noqa: E402
 MAX_MIN_WIDTH = 960
 MAX_MIN_HEIGHT = 980
 
-SECTIONS = ("frame", "desk", "generate", "ai")
+# Порядок секций = порядок `<h2>` в макете: кадр (263), стол (281), слои (286), затем
+# блок таблицы без заголовка (306), и дальше страницы генерации.
+SECTIONS = ("frame", "desk", "layers", "read", "generate", "ai")
 
 
 def _gtk():

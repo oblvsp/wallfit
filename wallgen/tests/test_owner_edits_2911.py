@@ -24,6 +24,7 @@
 import os
 import re
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -149,9 +150,14 @@ class WindowChrome(unittest.TestCase):
         self.pump(1200)
 
     def pump(self, ms):
+        # Тот же недобивающий цикл, что и в `test_owner_edits_2911c`: блокирующая
+        # итерация съедает бюджет ожиданием события X вместо разложения окна.
         end = self.GLib.get_monotonic_time() + ms * 1000
         while self.GLib.get_monotonic_time() < end:
-            self.Gtk.main_iteration_do(True)
+            if self.Gtk.events_pending():
+                self.Gtk.main_iteration_do(False)
+            else:
+                time.sleep(0.002)
 
     def test_the_window_title_is_wallstudio(self):
         self.assertEqual(self.win.get_title(), "WallStudio")
@@ -168,7 +174,10 @@ class WindowChrome(unittest.TestCase):
         hb = self.win.header
         self.win._fullscreen = True
         self.win._sync_header()
-        self.pump(200)
+        # Без `pump`: `_sync_header` синхронный, а за 200 мс цикла из Muffin успевал
+        # прийти `window-state-event` реального окна (него fullscreen нет) и сбросить
+        # флаг обратно — падение гейта 29.11 в 15:3x. Живой путь флага проверяется
+        # отдельным `test_the_fullscreen_flag_is_read_from_the_real_window_state`.
         self.assertTrue(hb.get_show_close_button(), "в fullscreen не осталось кнопок окна")
         self.assertEqual(hb.props.title, "WallStudio")
 
