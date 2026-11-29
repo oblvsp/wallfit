@@ -61,6 +61,13 @@
      тот же запрет через min-height у #stage/#wrap не требуется. */
   main { flex:1 1 auto; min-height:0; display:grid; grid-template-rows:minmax(0,1fr);
          grid-template-columns:340px minmax(0,1fr); gap:var(--cm); padding:0 var(--cm); }
+  /* WallVault (правка владельца 29.11, ночь): в режиме библиотеки рельса нет, а
+     превью и дека стоят по центру ОКНА. Поэтому у `main.vault` одна колонка на всю
+     ширину и нулевые поля, а деке отключается ось стола (`--axis` + `translateX`),
+     которую считает `deskview.deck_axis_x`. Правило «1 физ. см от края стола»
+     здесь не действует — это выбор владельца, а не упущение. */
+  main.vault { grid-template-columns:minmax(0,1fr); padding:0; }
+  main.vault #railL { display:none; }
   /* Дека (правка владельца 28.11, вечер, п. 2): транспорт — под предпросмотром,
      а не в рельсе. Ширина по содержимому (вариант V1-A): с фиксированной
      шириной между акцентной кнопкой и счётчиком образовалась пустота, и владелец её
@@ -69,19 +76,23 @@
   #stagecol { min-width:0; display:flex; flex-direction:column; gap:10px; }
   #stage { flex:1 1 auto; min-height:0; min-width:0; display:grid;
            grid-template-rows:minmax(180px,1fr) auto; }
-  #deck { flex:0 0 auto; align-self:flex-start; width:max-content;
+  #deck, #vaultDeck { flex:0 0 auto; align-self:flex-start; width:max-content;
           margin-left:var(--axis); transform:translateX(-50%);
           display:flex; flex-direction:column; align-items:center; gap:4px;
           padding:8px 10px;
           background:#11141a; border:1px solid var(--line); border-radius:6px; }
+  #vaultDeck[hidden] { display:none; }
+  /* В WallVault деке не на что опираться: рельса нет, ось стола к ней не
+     применяется, панель стоит по центру окна. */
+  main.vault #deck, main.vault #vaultDeck { margin-left:0; transform:none; align-self:center; }
   /* Ряд кнопок — отдельный flex-контейнер: панель по ширине равна ряду, поэтому
      центр кнопок совпадает с осью, которую считает `deck_margins`. Счётчик живёт
      вторым рядом: в одном ряду с кнопками он расширял панель на свою ширину, и
      ряд уезжал от оси на половину этой разницы (замер 28.11, 21:26 — 66 px). */
-  #deck .row { display:flex; align-items:center; gap:6px; }
-  #deck .sep { width:1px; height:26px; flex:0 0 1px; background:var(--line); margin:0 4px; }
-  #deck button { min-width:44px; }
-  #deckCount { color:var(--dim); font-size:11px; white-space:nowrap; }
+  #deck .row, #vaultDeck .row { display:flex; align-items:center; gap:6px; }
+  #deck .sep, #vaultDeck .sep { width:1px; height:26px; flex:0 0 1px; background:var(--line); margin:0 4px; }
+  #deck button, #vaultDeck button { min-width:44px; }
+  #deckCount, #vaultCount { color:var(--dim); font-size:11px; white-space:nowrap; }
   /* Глифы деки рисуются рамками, а не шрифтом: эмодзи в системном шрифте
      выглядят по-разному на X11 и в браузере, а символы транспорта обязаны
      совпадать с тем, что рисует окно. */
@@ -97,6 +108,13 @@
             border-bottom:8px solid transparent; }
   .gl.tri.l { border-right:11px solid var(--fg); }
   .gl.tri.r { border-left:11px solid var(--fg); }
+  /* Листание страниц WallVault (правка 29.11, ночь): вверх/вниз, а не назад/вперёд
+     по файлам. Прозрачные стороны обязаны быть нулевой ширины: иначе к
+     треугольнику добавляется невидимая полоса, и кнопка «вверх» шире «вниз». */
+  .gl.tri.u { border-top:0; border-bottom:11px solid var(--fg);
+              border-left:8px solid transparent; border-right:8px solid transparent; }
+  .gl.tri.d { border-top:11px solid var(--fg); border-bottom:0;
+              border-left:8px solid transparent; border-right:8px solid transparent; }
   /* Библиотека как режим (правка владельца 28.11, вечер, п. 3): не список в
      шапке, а сетка готовых обоев на месте предпросмотра. Четыре ковра — не
      один: слово владельца «только не 1, а можно по 4 на одном экране». Каждый
@@ -155,10 +173,10 @@
   /* Главная кнопка деки: те же окна, что на холсте, только байты пишет
      браузер, и в терминал за этим идти не надо. Ширины у неё нет — в деке
      `width:max-content` растягивала бы её на всю деку. */
-  #wfSave { padding:10px 12px; font-size:14px; font-weight:600;
+  #wfSave, #libSave { padding:10px 12px; font-size:14px; font-weight:600;
             background:#18251d; border-color:#2f5c43; color:var(--ok); }
-  #wfSave:hover:not(:disabled) { border-color:var(--ok); }
-  #wfSave:disabled { background:#1a1d23; border-color:var(--line); color:var(--dim);
+  #wfSave:hover:not(:disabled), #libSave:hover:not(:disabled) { border-color:var(--ok); }
+  #wfSave:disabled, #libSave:disabled { background:#1a1d23; border-color:var(--line); color:var(--dim);
             cursor:not-allowed; }
   input[type=range] { flex:1; }
   input[type=number] { width:74px; background:#1e222a; color:var(--fg); border:1px solid var(--line);
@@ -214,14 +232,17 @@
   <button id="studioBtn" aria-expanded="false" onclick="togStudio()">WallFit</button>
   <div id="studioPop" hidden>
     <div class="pop-h">режим</div>
+    <!-- Правка владельца 29.11 (ночь, вторая партия): подписи радио = те же четыре
+         имени, что показывает кнопка, — `MODE_BTN`. Русские пояснения в скобках
+         убраны: режимы различаются по имени, а не по описанию. -->
     <label class="pop-i"><input type="radio" name="mode" value="wallfit" checked
-           onchange="setMode(this.value)">нарезка (wallfit)</label>
+           onchange="setMode(this.value)">WallFit</label>
     <label class="pop-i"><input type="radio" name="mode" value="wallgen"
-           onchange="setMode(this.value)">генерация (wallgen)</label>
+           onchange="setMode(this.value)">WallGen</label>
     <label class="pop-i"><input type="radio" name="mode" value="wallai"
-           onchange="setMode(this.value)">AI (wallai)</label>
+           onchange="setMode(this.value)">WallAI</label>
     <label class="pop-i"><input type="radio" name="mode" value="library"
-           onchange="setMode(this.value)">библиотека</label>
+           onchange="setMode(this.value)">WallVault</label>
     <div class="pop-h">библиотека</div>
     <div class="pop-line">
       <input type="text" id="libSearch" placeholder="поиск…" style="flex:1;width:auto"
@@ -355,6 +376,18 @@
       </div>
       <span id="deckCount">картинок не выбрано</span>
     </div>
+    <!-- Дека WallVault (правка владельца 29.11, ночь): своя, отдельная от
+         нарезки. Кнопок «фото» и «папка» в ней нет — источники подхватываются
+         сами (обход `wall_dir` рекурсивно плюс папки истории), а ‹ › нарезки
+         здесь заменяются листанием страниц сетки: «вверх», WallPlace, «вниз». -->
+    <div id="vaultDeck" hidden>
+      <div class="row">
+        <button id="libPrev" onclick="vaultPage(-1)" disabled title="вверх"><span class="gl tri u"></span></button>
+        <button id="libSave" onclick="applyLib()" disabled>WallPlace</button>
+        <button id="libNext" onclick="vaultPage(1)" disabled title="вниз"><span class="gl tri d"></span></button>
+      </div>
+      <span id="vaultCount">ковров не найдено</span>
+    </div>
   </div>
 </main>
 <input type="file" id="fileOne" accept="image/*" style="display:none" onchange="onPickOne(this)">
@@ -411,6 +444,7 @@ const S = {
   snapMark: [],              // при какие края прилип кадр при последней тяге
   files: [],                 // картинки выбранной папки, в порядке srcLabel()
   fi: 0,                     // текущая из них
+  libPage: 0,                // страница сетки WallVault, по 4 ковра (правка 29.11)
   mode: "wallfit",           // активный режим шапки (п. 1): нарезка/генерация/AI
   json: "{}",                // текст config.json: считается, но не показывается (п. 7)
   thumbRect: null,           // окно стола в пикселях превью, [x, y, w, h]
@@ -1486,19 +1520,17 @@ function setMode(name) { S.mode = name; applyMode(); draw(); }
    режиме ставит выбранный ковёр, а не режет кадр. */
 function applyMode() {
   const lib = S.mode === "library";
+  /* WallVault (правка 29.11, ночь): рельс скрыт целиком, поэтому единственная
+     колонка `main.vault` и есть окно, а деке отключается ось стола. */
+  document.querySelector("main").classList.toggle("vault", lib);
   document.getElementById("stage").style.display = lib ? "none" : "";
   document.getElementById("libGrid").hidden = !lib;
   const deck = document.getElementById("deck");
   /* Транспорт относится к кадру: в «генерации» и «AI» выбираются палитра и
-     промпт, а не фото, поэтому деки там нет совсем (правка 28.11, вечер). */
-  deck.style.display = (S.mode === "wallgen" || S.mode === "wallai") ? "none" : "";
-  /* Акцент деки в режиме библиотеки ставит выбранный ковёр, а не режет кадр,
-     поэтому и доступен он по другому условию: rc 8 к выбору ковра отношения не
-     имеет, а `draw()` с спрятанным холстом возвращается раньше `renderStatus`. */
-  const btn = document.getElementById("wfSave");
-  btn.textContent = lib ? "Поставить" : "WallSlice";
+     промпт, а в WallVault листается сетка — во всех трёх деки нарезки нет. */
+  deck.style.display = S.mode === "wallfit" ? "" : "none";
+  document.getElementById("vaultDeck").hidden = !lib;
   document.getElementById("studioBtn").textContent = MODE_BTN[S.mode] || "WallFit";
-  if (lib) { btn.disabled = !S.files.length; btn.title = "поставить выбранный ковёр на фон"; }
   if (lib) renderLibGrid(); else draw();
 }
 function deckAction() { if (S.mode === "library") applyLib(); else saveWallpaper(); }
@@ -1510,7 +1542,9 @@ function libBadge(f, i) {
 /* Позиции рамок считаются от стола, а не переписываются руками: тот же стол,
    что читает `deskview.panel_boxes`, иначе ковёр разойдётся с холстом. */
 function paintLibGrid() {
-  const d = desk(), list = libShown().slice(0, 4);
+  const d = desk(), all = libShown();
+  S.libPage = libPage(all.length);
+  const list = all.slice(S.libPage * 4, S.libPage * 4 + 4);
   const box = document.getElementById("libGrid");
   box.textContent = "";
   for (const o of list) {
@@ -1539,9 +1573,39 @@ function paintLibGrid() {
   if (!list.length) {
     const n = document.createElement("div");
     n.className = "note";
-    n.textContent = "библиотека пуста: выберите папку кнопкой «папка»";
+    n.textContent = "библиотека пуста: обоев в папке нет";
     box.append(n);
   }
+  syncVault(all.length);
+}
+/* Страницы WallVault (правка 29.11, ночь): по четыре ковра, счётчик говорит и
+     номер страницы, и сколько ковров всего. `libPage()` обязана срезать хвост,
+     иначе после удаления единственного ковра второй страницы не существует, а
+     стрелка «вверх» вела бы в пустоту. */
+function libPage(total) {
+  const pages = Math.max(1, Math.ceil((total === undefined ? libShown().length : total) / 4));
+  return Math.max(0, Math.min(S.libPage, pages - 1));
+}
+function vaultPage(d) {
+  S.libPage = libPage() + d;
+  renderLibGrid();
+}
+function syncVault(total) {
+  const n = total === undefined ? libShown().length : total;
+  const pages = Math.max(1, Math.ceil(n / 4));
+  S.libPage = Math.max(0, Math.min(S.libPage, pages - 1));
+  document.getElementById("libPrev").disabled = S.libPage <= 0;
+  document.getElementById("libNext").disabled = S.libPage >= pages - 1;
+  const from = n ? S.libPage * 4 + 1 : 0, to = Math.min(n, S.libPage * 4 + 4);
+  document.getElementById("vaultCount").textContent = n
+    ? `ковры ${from}–${to} из ${n} · страница ${S.libPage + 1} из ${pages}`
+    : "ковров не найдено";
+  /* WallPlace живёт ровно тем же, чем жил акцент деки в библиотеке: выбором
+     ковра. rc 8 нарезки к нему отношения не имеет. */
+  const sel = S.fi >= 0 && !!S.files[S.fi];
+  const btn = document.getElementById("libSave");
+  btn.disabled = !sel;
+  btn.title = "поставить выбранный ковёр на фон";
 }
 function renderLibGrid() { if (S.mode === "library") paintLibGrid(); }
 /* Ковёр — это тот же кадр, что рисует холст, только уменьшенный: окно
@@ -2014,9 +2078,10 @@ function runSelftest() {
        Math.round(document.documentElement.clientWidth - wrap0.right), Math.round(cm),
        wrap0.width > rail0.width, Math.round(deck0.top - wrap0.bottom) >= 0],
       [32, 32, 32, 32, true, true]);
-    t("панели инструментов: управляющие узлы — только рельс и дека (п. 2)",
+    t("панели инструментов: узлы — только рельс, дека нарезки и дека WallVault (п. 2)",
       [...document.querySelectorAll("main button, main input, main textarea, main table, main h2, main summary")]
-        .filter(e => !e.closest("#railL") && !e.closest("#deck")).length, 0);
+        .filter(e => !e.closest("#railL") && !e.closest("#deck")
+               && !e.closest("#vaultDeck")).length, 0);
   }
   if (innerWidth < 1080) {
     /* Складка (<1080 px): рельс и холст — две тянущиеся полосы, и холст обязан
@@ -2121,16 +2186,75 @@ function runSelftest() {
   /* Живой счёт сетки берётся на пустом списке: `paintLibGrid()` обязан
      сообщить словами, что обоев нет, а не оставить четыре карточки разметки. */
   t("п. 3: режим библиотеки прячет предпросмотр, пустой список — словами",
-    (() => { const mode0 = S.mode, files0 = S.files, fi0 = S.fi;
-      S.files = []; S.fi = 0; setMode("library");
+    (() => { const mode0 = S.mode, files0 = S.files, fi0 = S.fi, page0 = S.libPage;
+      S.files = []; S.fi = 0; S.libPage = 0; setMode("library");
       const r = [document.getElementById("stage").style.display === "none",
                  !document.getElementById("libGrid").hidden,
                  document.querySelectorAll("#libGrid .libItem").length,
                  /библиотека пуста/.test(document.getElementById("libGrid").textContent),
-                 document.getElementById("deckCount").textContent];
-      setMode(mode0); S.files = files0; S.fi = fi0; syncFiles();
+                 getComputedStyle(document.getElementById("deck")).display,
+                 document.getElementById("vaultCount").textContent];
+      setMode(mode0); S.files = files0; S.fi = fi0; S.libPage = page0; syncFiles();
       return [r, document.getElementById("libGrid").hidden]; })(),
-    [[true, true, 0, true, "картинок не выбрано"], true]);
+    [[true, true, 0, true, "none", "ковров не найдено"], true]);
+  /* Правка владельца 29.11 (ночь), п. 2–3: у WallVault своя дека и листание
+     страницами по четыре ковра. Фикстура — девять ковров: 4 + 4 + 1, ровно три
+     страницы, чтобы видно было и верхнюю границу, и неполний хвост. */
+  const vaultFix = () => Array.from({ length: 9 }, (_x, i) =>
+    ({ name: `v${i}.png`, webkitRelativePath: `sliced/v${i}.png` }));
+  t("WallVault: дека = вверх / WallPlace / вниз, без фото и папки",
+    [[...document.querySelectorAll("#vaultDeck button")].map(b => b.id),
+     [...document.querySelectorAll("#vaultDeck button")].map(b => b.textContent.trim()),
+     ["wfPhoto", "wfFolder"].some(id =>
+       document.getElementById("vaultDeck").contains(document.getElementById(id)))],
+    [["libPrev", "libSave", "libNext"], ["", "WallPlace", ""], false]);
+  t("WallVault: девять ковров листаются страницами 4+4+1",
+    (() => { const mode0 = S.mode, files0 = S.files, fi0 = S.fi, page0 = S.libPage;
+      S.files = vaultFix(); S.fi = 0; S.libPage = 0; setMode("library");
+      const seen = [];
+      for (let p = 0; p < 3; p++) {
+        seen.push([document.querySelectorAll("#libGrid .libItem").length,
+                   document.getElementById("libPrev").disabled,
+                   document.getElementById("libNext").disabled,
+                   document.getElementById("vaultCount").textContent]);
+        if (p < 2) vaultPage(1);
+      }
+      setMode(mode0); S.files = files0; S.fi = fi0; S.libPage = page0; syncFiles();
+      return seen; })(),
+    [[4, true, false, "ковры 1–4 из 9 · страница 1 из 3"],
+     [4, false, false, "ковры 5–8 из 9 · страница 2 из 3"],
+     [1, false, true, "ковры 9–9 из 9 · страница 3 из 3"]]);
+  t("WallVault: рельс скрыт, сетка и дека — по центру окна",
+    (() => { const mode0 = S.mode, files0 = S.files, fi0 = S.fi, page0 = S.libPage;
+      S.files = vaultFix(); S.fi = 0; S.libPage = 0; setMode("library");
+      const g = document.getElementById("libGrid").getBoundingClientRect(),
+        d = document.getElementById("vaultDeck").getBoundingClientRect(),
+        cs = getComputedStyle(document.getElementById("vaultDeck"));
+      const r = [getComputedStyle(document.getElementById("railL")).display,
+                 Math.abs((g.left + g.right) / 2 - innerWidth / 2) <= 1,
+                 Math.abs((d.left + d.right) / 2 - innerWidth / 2) <= 1,
+                 cs.marginLeft, cs.transform];
+      setMode(mode0); S.files = files0; S.fi = fi0; S.libPage = page0; syncFiles();
+      return r; })(),
+    ["none", true, true, "0px", "none"]);
+  /* П. 1: «удалить» не разбирается, чей файл. В окне тот же смысл: guard по
+     kind снят — на живом списке 29.11 все девять ковров были `sliced`, и кнопка
+     оказывалась серой ровно на том, что владелец и называл «не работает». */
+  t("WallVault: «удалить» активно для любого выбранного ковра",
+    (() => { const files0 = S.files, fi0 = S.fi;
+      S.files = [{ name: "a.png", webkitRelativePath: "sliced/a.png" }]; S.fi = 0;
+      renderLib();
+      const on = [document.getElementById("libDel").disabled,
+                  document.getElementById("libApply").disabled];
+      S.files = files0; S.fi = fi0; renderLib();
+      return on; })(),
+    [false, false]);
+  t("WallVault: подписи режимов в списке = имена кнопки",
+    (() => { const r = [...document.querySelectorAll("#studioPop input[name=mode]")];
+      return [r.map(x => x.closest(".pop-i").textContent.trim()),
+              r.map(x => MODE_BTN[x.value])]; })(),
+    [["WallFit", "WallGen", "WallAI", "WallVault"],
+     ["WallFit", "WallGen", "WallAI", "WallVault"]]);
   t("п. 1: клик по кнопке открывает и закрывает список",
     (() => { togStudio(); const open = !document.getElementById("studioPop").hidden,
       expanded = document.getElementById("studioBtn").getAttribute("aria-expanded");

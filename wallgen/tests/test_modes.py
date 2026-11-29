@@ -117,7 +117,9 @@ class ModesTest(unittest.TestCase):
             len(SHELL.read_text(encoding="utf-8").split('name="mode"')) - 1, len(labels),
             "число режимов в окне разошлось с макетом")
         for name in MODES:
-            self.assertIn(True, [name in text for text in labels],
+            # правка 29.11 (ночь): список подписан именами режимов (`WallFit`), ключ
+            # режима узнаётся в них без регистра
+            self.assertIn(True, [name in text.lower() for text in labels],
                           f"режима {name} нет в списке: {labels}")
 
     def test_picking_a_mode_shows_its_page(self):

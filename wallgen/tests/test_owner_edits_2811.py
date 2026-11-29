@@ -140,7 +140,9 @@ class ModeButtonList(Base):
         walked = list(self.walk(pop))
         labels = [w.get_label() for w in walked if isinstance(w, self.Gtk.RadioButton)]
         for name in ("wallfit", "wallgen", "wallai"):
-            self.assertIn(True, [name in text for text in labels],
+            # правка 29.11 (ночь): подпись = имя режима (`WallFit`), поэтому ключ
+            # сверяется без регистра
+            self.assertIn(True, [name in text.lower() for text in labels],
                           f"режима {name} в списке нет: {labels}")
         for widget in (win.lib_view, win.btn_apply, win.btn_delete, win.filter_entry):
             self.assertTrue(any(w is widget for w in walked),

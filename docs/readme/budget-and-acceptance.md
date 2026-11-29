@@ -369,3 +369,87 @@ mtime 2026-11-29 01:39:43, права `755 vsp:vsp`, `Name=WallStudio` / `Name[r
 introspection-namespace `GMenu` на машине не установлен (`ValueError: Namespace GMenu not available`),
 так что подтверждение — снимком.
 
+## Дополнение 29.11.2026 (ночь, вторая партия): дека WallVault, листание, «удалить»
+
+Принятые решения владельца (постановка из четырёх пунктов, «Да. Все так»): чинить «удалить» в
+WallVault, листать сетку страницами по четыре в новой деке с акцентом `WallPlace` без «фото» и
+«папки», в WallVault скрывать рельс и центрировать превью с декой по окну, подписать режимы
+`WallFit` / `WallGen` / `WallAI` / `WallVault`.
+
+### Макет
+
+Самопроверка `tools/wallfit-desk.html` (headless chromium 1148, `--virtual-time-budget=8000
+--dump-dom`): **169/169 PASS** при 1600×1000 и 1280×800, **168/168** при 980×900 — одна проверка
+живёт внутри `if (innerWidth >= 1080)`. Число выросло с 163 до 169: добавлены строки про
+`#vaultDeck`, `main.vault` без полей, счётчик страниц и четыре имени режима; гейд «управляющие
+узлы — только рельс и дека» переписан на «рельс, дека нарезки и дека WallVault», потому что
+третья панель — решение владельца, а не утечка: при прежней формулировке он падал на 3 узлах
+(`3 != 0`) при 1600×1000.
+
+### Тесты и гейт
+
+`python3 -m unittest discover -s tests -t .` — `Ran 333 tests in 421.859s`, `OK`, пропусков 0
+(прогон 10:30–10:37, `XDG_CONFIG_HOME=/tmp/xdg-2911c`). Новый модуль — 21 тест
+`tests/test_owner_edits_2911c.py`. Пять прежних модулей затронуты (+61/−26): три теста
+переименованы и переписаны под новые решения (`…_becomes_apply_in_the_library` →
+`…_moves_to_the_vault_deck`, `…_and_the_counter_stays` → `…_and_the_vault_has_wallplace`,
+`…_is_wallslice_outside_the_library` → `…_in_every_mode`); в остальных правки фикстур — подписи
+списка теперь имена режимов (ключ сверяется без регистра), `css_rule` находит селектор и в группе
+(`#deck, #vaultDeck`), а правило видимости деки в `2811c` сверяется по `S.mode === "wallfit"` и по
+`vaultDeck.hidden`.
+
+Первый полный прогон дал два падения в `WindowPaging` — и это была не логика, а гонка: тик
+`GLib.timeout_add_seconds(30, self._on_tick_refresh)` звал `_refresh_visible` → `refresh_library`
+и приносил живую библиотеку поверх подставных `items` прямо во время теста (вместо девяти
+подставных ковров в сетке оказались `fireflies_sunset`, `light_beam_plants`, `retro_computers`,
+`vintage_car_landscape`). Причина подтверждена трейсом вызова из `pump()`; правка — в фикстуре
+теста (`self.win._refresh_visible = lambda: None`), продукт не тронут: живое перечитывание по
+фокусу и тику — штатное поведение окна. После правки модуль — 21/21 за 249.073 с.
+
+`./.preflight` на этом дереве — rc 0 (10:36–10:52): Python `Ran 333 tests in 415.864s`,
+`OK (skipped=1)`; `cargo nextest run` — 276 tests run: 276 passed, 0 skipped, `Summary [73.381s]`;
+`cargo clippy --all-targets -- -D warnings` — PASS. `py_compile` по 47 Python-файлам
+(11 832 строки) — rc 0. Единственный пропуск —
+`test_owner_edits_2811b.WindowTest.test_the_header_is_a_row_of_the_content`: `skipTest("WM не
+пускает окно в fullscreen")` после 700 мс ожидания флага. Под нагрузкой общего прогона Muffin не
+успевает; в отдельном прогоне оба fullscreen-теста (`2811b.WindowTest`,
+`2911.WindowChrome.test_the_fullscreen_flag_is_read_from_the_real_window_state`) прошли 3/3 без
+пропусков — 33.678, 60.573, 60.820 с.
+
+### Живая приёмка
+
+Прибор — `tools/measure_header.py`, расширенный этой правкой (`rail_mapped`, аллокации и
+смещение центра `vault_deck`/`lib_grid` относительно окна, счётчик страниц, обход трёх страниц и
+факт удаления по `stat`). Прогон 11:14–11:16:43, `XDG_CONFIG_HOME=/tmp/wallgen-sandbox-2911` с
+копией живого `config.json`, окно 1150×940 на `DP-2`, затем fullscreen 1920×1080 (снимки
+подтверждают: 1150×940 и 1920×1080, флаг `fullscreen_flag` = `True`). 12 замерных строк + 4
+строки листания, JSON — `/tmp/vault-2911.json`, PNG — `/tmp/vault-2911/`.
+
+1. **Рельс скрыт только в WallVault.** `win-library` и `fs-library`: `rail_visible` = 0,
+   `rail_mapped` = 0, `deck_mapped` = 0, `vault_mapped` = 1. `win-wallfit` / `win-wallgen` /
+   `win-wallai` и те же в fullscreen: `rail_mapped` = 1; `deck_mapped` = 1 только в `wallfit`.
+2. **Центр — по окну.** Окно 1150 px: `vault_deck` = `[456, 862, 237, 78]` → центр 574,5 px при
+   центре окна 575 px (`vault_deck_center_off` = −0,5), `lib_grid` = `[0, 47, 1150, 805]` →
+   `lib_grid_center_off` = 0,0. Fullscreen 1920 px: `vault_deck` = `[841, 1002, 237, 78]` →
+   959,5 против 960 (−0,5), `lib_grid` = `[0, 47, 1920, 945]` → 0,0. Порог прибора — ±1 px.
+3. **Подписи.** `mode_btn` по 12 строкам: `WallFit` / `WallGen` / `WallAI` / `WallVault`;
+   `deck_btn` (`slice_run_btn`) = `WallSlice` во всех 12 — акцент кадровой деки больше не
+   переименовывается под режим; `vault_place` = `WallPlace`. `header_height` = 47 px во всех 12,
+   `_NET_FRAME_EXTENTS` в оконном режиме — `0, 0, 32, 0`.
+4. **Листание страницами по четыре** на живой библиотеке (11 обоев): страница 1 — «ковры 1–4 из
+   11 · страница 1 из 3», `prev` = 0, `next` = 1; страница 2 — «5–8 из 11 · страница 2 из 3»,
+   `prev` = 1, `next` = 1; страница 3 — «9–11 из 11 · страница 3 из 3», `prev` = 1, `next` = 0;
+   шаг за конец — те же «9–11» и `lib_page` = 2. Снимки: p1↔p2 = 1 038 810 различающихся пикселей,
+   p2↔p3 = 1 211 660, p3↔overflow = 0 (переполнение не меняет экран). Кроп деки
+   (`/tmp/deck-crop-p2.png`) показывает «↑ WallPlace ↓» и «ковры 5–8 из 11 · страница 2 из 3»,
+   `WallPlace` — акцентная, без выбранного ковра неактивна.
+5. **«Удалить» по `stat`** (файл-проба 84 Б в песочнице, живая библиотека не тронута):
+   `kind=sliced` — `sensitive` = 1, `before` rc 0 / `after` rc 1 (файла нет),
+   `confirm_asked` = `[]`, выбор сброшен (`cleared` = true); `kind=source` при отказе —
+   `before` и `after` rc 0, размер те же 84 Б, `confirm_asked` = `["source"]` ровно один раз,
+   `cleared` = false; `kind=source` после подтверждения — rc 1. Прежний guard
+   (`kind == "generated"`) делал кнопку глухой: 11 обоев живого каталога — `sliced`.
+6. **Фон не трогался.** Прибор не вызывает `apply_path`, `WallPlace` не нажималась. Постановки
+   11:12:30, 11:12:57, 11:17:34, 11:17:47 и 11:18:47 в `~/.local/state/wallgen-app/state.json`
+   (`style: sliced`) принадлежат живому окну владельца — `python3 ~/.local/bin/wallgen-gui`,
+   pid 1470004, старт 11:10:02.

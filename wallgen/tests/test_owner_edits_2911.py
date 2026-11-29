@@ -78,15 +78,20 @@ class MockupNames(unittest.TestCase):
                 if "studioBtn" in l and "textContent" in l]
         self.assertTrue(line, "`applyMode` не меняет подпись кнопки режима")
 
-    def test_the_deck_button_is_wallslice_and_the_counter_stays(self):
+    def test_the_deck_button_is_wallslice_and_the_vault_has_wallplace(self):
+        """Акцент деки нарезки не зависит от режима (правка 29.11, ночь).
+
+        Прежняя пара «WallSlice / Поставить» на одной кнопке умерла: в WallVault
+        появилась своя дека с `WallPlace`, а `#wfSave` осталась только резать.
+        """
         src = html()
         markup = '<button id="wfSave" onclick="deckAction()" disabled>WallSlice</button>'
         self.assertTrue(markup in src, "в разметке деки акцент не WallSlice")
-        rule = [l for l in body(src, "function applyMode()").splitlines()
-                if "wfSave" in l or "btn.textContent" in l]
-        joined = " ".join(rule)
-        self.assertIn('"WallSlice"', joined, f"в `applyMode` акцент деки не переименован: {joined!r}")
-        self.assertIn('"Поставить"', joined, f"в библиотеке акцент перестал ставить: {joined!r}")
+        self.assertIn(">WallPlace<", src, "в деке WallVault нет WallPlace")
+        mode = body(src, "function applyMode()")
+        self.assertNotIn("wfSave", mode, "`applyMode` снова трогает акцент деки")
+        self.assertIn('deck.style.display = S.mode === "wallfit" ? "" : "none"', mode,
+                      "дека нарезки не прячется в WallVault")
 
 
 class DisplayNames(unittest.TestCase):
@@ -184,13 +189,13 @@ class WindowChrome(unittest.TestCase):
                 self.pump(300)
                 self.assertEqual(self.win.mode_btn.get_label(), label)
 
-    def test_the_deck_button_is_wallslice_outside_the_library(self):
-        self.win.set_mode("wallfit")
-        self.pump(300)
-        self.assertEqual(self.win.slice_run_btn.get_label(), "WallSlice")
-        self.win.set_mode("library")
-        self.pump(300)
-        self.assertEqual(self.win.slice_run_btn.get_label(), "Поставить")
+    def test_the_deck_button_is_wallslice_in_every_mode(self):
+        """Правка 29.11 (ночь): акцент деки нарезки больше не притворяется «поставить»."""
+        for mode in gui.MODE_NAMES:
+            with self.subTest(mode=mode):
+                self.win.set_mode(mode)
+                self.pump(300)
+                self.assertEqual(self.win.slice_run_btn.get_label(), "WallSlice")
 
 
 if __name__ == "__main__":

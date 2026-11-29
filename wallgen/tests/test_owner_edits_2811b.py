@@ -37,8 +37,15 @@ def html() -> str:
 
 
 def css_rule(css: str, selector: str) -> str:
-    """Тело правила для точно указанного селектора, или пустая строка."""
-    m = re.search(rf"(?:^|[,\s])\s*{re.escape(selector)}\s*{{([^}}]*)}}", css, re.M)
+    """Тело правила для точно указанного селектора, или пустая строка.
+
+    Селектор вправе стоять в группе (`#deck, #vaultDeck { …}`): правка 29.11 (ночь)
+    свела деку нарезки и деку WallVault в общие правила. После селектора разрешён
+    список через запятую, но не продолжение составного (`#deck .row` — не он).
+    """
+    m = re.search(
+        rf"(?:^|[\s,{{}}])\s*{re.escape(selector)}(?![\w-])\s*(?:,[^{{}}]*)?\{{([^}}]*)\}}",
+        css, re.M)
     return m.group(1) if m else ""
 
 
@@ -319,12 +326,21 @@ class WindowTest(unittest.TestCase):
         self.assertTrue(win.stage.get_visible())
         self.assertFalse(win.lib_grid.get_visible())
 
-    def test_the_deck_action_becomes_apply_in_the_library(self):
+    def test_the_deck_action_moves_to_the_vault_deck(self):
+        """Правка 29.11 (ночь): «поставить» ушло из деки нарезки в деку WallVault.
+
+        Дека нарезки остаётся `WallSlice` при любом режиме, листание и постановка
+        живут в своей деке под именем `WallPlace`.
+        """
         win = self.make_window()
         win.set_mode("library")
-        self.assertEqual(win.slice_run_btn.get_label(), "Поставить")
-        win.set_mode("wallfit")
         self.assertEqual(win.slice_run_btn.get_label(), "WallSlice")
+        self.assertEqual(win.vault_place_btn.get_label(), "WallPlace")
+        self.assertFalse(win.deck.get_visible(), "дека нарезки лезет в WallVault")
+        self.assertTrue(win.vault_deck.get_visible())
+        win.set_mode("wallfit")
+        self.assertTrue(win.deck.get_visible())
+        self.assertFalse(win.vault_deck.get_visible())
 
     def test_a_layout_change_during_a_cut_keeps_the_button_off(self):
         """`_apply_mode` вызывается и на смене складки: он не вправе включать кнопку прогона.
@@ -347,7 +363,9 @@ class WindowTest(unittest.TestCase):
         labels = [w.get_label() for w in self.walk(win.mode_btn.get_popover())
                   if isinstance(w, self.Gtk.RadioButton)]
         self.assertEqual(len(labels), 4, f"режимов в списке: {labels}")
-        self.assertIn("библиотека", labels)
+        # Правка 29.11 (ночь): подписи списка = имена режимов, пояснение «библиотека»
+        # ушло — четвёртый режим называется `WallVault`.
+        self.assertEqual(labels[-1], "WallVault")
 
     # ----------------------------------------------------------------- меню
 

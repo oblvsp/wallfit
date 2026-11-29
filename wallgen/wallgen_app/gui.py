@@ -50,17 +50,11 @@ PAGES = (
 LIBRARY_MODE = "library"
 MODE_NAMES = tuple(name for name, _ in PAGES) + (LIBRARY_MODE,)
 
-# подписи в списке кнопки режима — те же строки, что `name=mode` в макете
-MODE_TITLES = {
-    "wallfit": "нарезка (wallfit)",
-    "wallgen": "генерация (wallgen)",
-    "wallai": "AI (wallai)",
-    LIBRARY_MODE: "библиотека",
-}
-
-# Правка владельца 29.11.2026: кнопка показывает текущий режим, а не имя программы —
-# `MODE_BTN` в макете. Имя программы при этом остаётся в заголовке окна.
-MODE_BTN_LABELS = {
+# Подписи режимов — одной таблицей (правка владельца 29.11, ночь, вторая партия):
+# список кнопки и сама кнопка показывают те же четыре имени, что `MODE_BTN` в макете.
+# Русские пояснения в скобках убраны — режимы различаются по имени, а не по описанию;
+# две таблицы (`MODE_TITLES` + `MODE_BTN_LABELS`) расходились при каждой правке.
+MODE_LABELS = {
     "wallfit": "WallFit",
     "wallgen": "WallGen",
     "wallai": "WallAI",
@@ -304,6 +298,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.library_mode = False
         self._slicing = False       # прогонов нарезки у кнопки деки не перебивают
         self.carpets = []
+        self.lib_page = 0    # страница сетки WallVault, по `LIB_CARPETS` (правка 29.11)
         self._carpet_pixbufs = {}
         self.layout_path = str(wallfit.monitors_file())
 
@@ -349,11 +344,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self.status_strip = self._build_status()
         self.lib_grid = self._build_library_grid()
         self.deck = self._build_deck()
+        self.vault_deck = self._build_vault_deck()
         # Порядок как в макете: `#stage` (с `#status` внутри) → `#libGrid` → `#deck`.
         self.stage_column.pack_start(self.stage, True, True, 0)
         self.stage_column.pack_start(self.status_strip, False, False, 0)
         self.stage_column.pack_start(self.lib_grid, True, True, 0)
         self.stage_column.pack_start(self.deck, False, False, 0)
+        self.stage_column.pack_start(self.vault_deck, False, False, 0)
 
         self.sections = {}
         self.pages = Gtk.Stack()
@@ -478,12 +475,12 @@ class MainWindow(Gtk.ApplicationWindow):
         (в макете `#studioBtn` и `#wfSave` делят `#18251d`/`#2f5c43`/`--ok`), потому
         что «w» не говорила, что внутри. Список несёт библиотеку: в рельсе под
         складкой на 299 px от неё оставалось две строки полей. Правка 29.11: подпись
-        = текущий режим (`MODE_BTN_LABELS`), имя программы — в заголовке окна.
+        = текущий режим (`MODE_LABELS`), имя программы — в заголовке окна.
         """
         btn = Gtk.MenuButton()
         # до построения списка: `set_active` ниже вызывает `_apply_mode`, а тот читает подпись
         self.mode_btn = btn
-        btn.set_label(MODE_BTN_LABELS[DEFAULT_MODE])
+        btn.set_label(MODE_LABELS[DEFAULT_MODE])
         btn.get_style_context().add_class("suggested-action")
         btn.set_tooltip_text("Режим и библиотека обоев")
 
@@ -494,7 +491,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.mode_radios = {}
         first = None
         for name in MODE_NAMES:
-            radio = Gtk.RadioButton.new_with_label_from_widget(first, MODE_TITLES[name])
+            radio = Gtk.RadioButton.new_with_label_from_widget(first, MODE_LABELS[name])
             first = first or radio
             radio.connect("toggled", self._on_mode_toggled, name)
             self.mode_radios[name] = radio
@@ -530,29 +527,34 @@ class MainWindow(Gtk.ApplicationWindow):
         return LIBRARY_MODE if self.library_mode else self.pages.get_visible_child_name()
 
     def _apply_mode(self):
-        """`applyMode` макета: холст ↔ сетка ковров и подпись акцентной кнопки деки.
+        """`applyMode` макета: рельс, холст ↔ сетка ковров и дека своего режима.
 
-        Сами коврЫ рисует `_repaint`: перерисовка одна на предпросмотр и на сетку,
-        иначе выбор обоев в списке шапки оставил бы метку «выбран» на старом ковре.
+        Правка владельца 29.11 (ночь, вторая партия): в WallVault рельс скрыт целиком
+        (`main.vault #railL { display:none }`), поэтому кадровая дека уступает место
+        деке листания. Акцент деки нарезки больше не переименовывается: «поставить»
+        живёт в своей деке и называется `WallPlace`.
         """
         lib = self.library_mode
+        self.rail.set_visible(not lib)
         self.stage.set_visible(not lib)
         self.status_strip.set_visible(not lib)
-        # Транспорт — про кадр: в «генерации» и «AI» ни фото, ни нарезки нет,
-        # поэтому дека уходит целиком, а не резервирует высоту (правка 28.11, п. 2).
-        if lib or self.current_mode() == "wallfit":
+        # Транспорт — про кадр: в «генерации» и «AI» ни фото, ни нарезки нет, а в
+        # WallVault листают сетку, поэтому дека уходит целиком, а не резервирует
+        # высоту (правка 28.11, п. 2 + 29.11).
+        if not lib and self.current_mode() == "wallfit":
             self.deck.show()
         else:
             self.deck.hide()
-        self.mode_btn.set_label(MODE_BTN_LABELS[self.current_mode()])
-        self.slice_run_btn.set_label("Поставить" if lib else "WallSlice")
-        self.slice_run_btn.set_tooltip_text("поставить выбранный ковёр на фон" if lib
-                                           else "нарезать кадр движком wallfit")
-        # rc 8 к выбору ковра отношения не имеет: в библиотеке кнопка жива, пока есть
-        # что ставить; вне библиотеки кнопку включает только конец прогона (`_slicing`)
-        self.slice_run_btn.set_sensitive(bool(self.items) if lib else not self._slicing)
-        if not lib:
+        if lib:
+            self.vault_deck.show()
+        else:
+            self.vault_deck.hide()
             self.lib_grid.hide()
+        self.mode_btn.set_label(MODE_LABELS[self.current_mode()])
+        self.slice_run_btn.set_tooltip_text("нарезать кадр движком wallfit")
+        # rc 8 к выбору ковра отношения не имеет: вне WallVault кнопку выключает
+        # только прогон нарезки (`_slicing`), а не смена склада
+        self.slice_run_btn.set_sensitive(not self._slicing)
 
     def deck_action(self):
         """Одна кнопка деки на два режима: в библиотеке она ставит, вне — режет."""
@@ -633,6 +635,53 @@ class MainWindow(Gtk.ApplicationWindow):
         deck.set_no_show_all(True)
         return deck
 
+    def _build_vault_deck(self) -> Gtk.Box:
+        """Дека WallVault = `#vaultDeck`: «↑ WallPlace ↓» и счётчик страниц.
+
+        Она отдельная, а не переписанная кадровая: транспорт деки относится к кадру.
+        `фото` и `папка` сюда не переезжают — слова владельца: в WallVault источники
+        подхватываются сами.
+        """
+        deck = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        deck.get_style_context().add_class("deck")
+        # центр — по окну: в WallVault полей нет (`main.vault { padding:0 }`), а ось
+        # стола в `_apply_gutters` отключена
+        deck.set_halign(Gtk.Align.CENTER)
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row.set_halign(Gtk.Align.CENTER)
+        self.vault_prev_btn = self._deck_icon("pan-up-symbolic", "вверх")
+        self.vault_place_btn = Gtk.Button(label="WallPlace")
+        self.vault_place_btn.get_style_context().add_class("suggested-action")
+        self.vault_place_btn.set_tooltip_text("поставить выбранный ковёр на фон")
+        self.vault_place_btn.connect("clicked", lambda *_: self._apply_selected())
+        self.vault_next_btn = self._deck_icon("pan-down-symbolic", "вниз")
+        for btn, delta in ((self.vault_prev_btn, -1), (self.vault_next_btn, 1)):
+            btn.connect("clicked", lambda _w, d=delta: self._vault_page(d))
+            btn.set_sensitive(False)
+        self.vault_count = self._label("ковров не найдено", "dim")
+        self.vault_count.set_halign(Gtk.Align.CENTER)
+
+        for widget in (self.vault_prev_btn, self.vault_place_btn, self.vault_next_btn):
+            row.pack_start(widget, False, False, 0)
+        deck.pack_start(row, False, False, 0)
+        deck.pack_start(self.vault_count, False, False, 0)
+        # Порядок как в `_build_deck`: ряд виден до того, как поднят флаг, иначе
+        # `show_all()` на виджете с `no_show_all` не показывает ничего.
+        deck.show_all()
+        deck.set_no_show_all(True)
+        self.vault_place_btn.set_sensitive(False)
+        return deck
+
+    def _vault_page(self, delta: int):
+        """`vaultPage`: страница сетки по четыре ковра; за границы её режет `_lib_page`.
+
+        Перерисовка общая с предпросмотром (`_repaint`), иначе выбор ковра и счётчик
+        разъедутся: сетка пересобирается именно там.
+        """
+        self.lib_page = self._lib_page() + delta
+        self._repaint()
+
     def _deck_icon(self, icon: str, tip: str) -> Gtk.Button:
         """Кнопка деки с глифом вместо текста: `.gl.pic`/`.gl.dir` рисует рамки, не шрифт."""
         btn = Gtk.Button()
@@ -664,8 +713,26 @@ class MainWindow(Gtk.ApplicationWindow):
         grid.set_no_show_all(True)
         return grid
 
+    def _lib_shown(self):
+        """Ковры по фильтру = `libShown` макета: порядок списка, не алфавит папки."""
+        query = (self.filter_entry.get_text() or "").strip().lower()
+        return [item for item in self.items if not query
+                or query in f"{item.path.name} {item.title} {item.style}".lower()]
+
+    def _lib_page(self, total=None) -> int:
+        """`libPage`: страница в границах списка.
+
+        Срез обязателен: после удаления единственного ковра второй страницы не
+        существует, а «вверх» вела бы в пустоту.
+        """
+        if total is None:
+            total = len(self._lib_shown())
+        pages = max(1, -(-total // LIB_CARPETS))
+        self.lib_page = max(0, min(self.lib_page, pages - 1))
+        return self.lib_page
+
     def _paint_library(self):
-        """`paintLibGrid`: первые четыре ковра по живому списку, порядок = порядок списка.
+        """`paintLibGrid`: четыре ковра текущей страницы (правка 29.11, п. 2).
 
         Рамки считаются от того же стола, что и холст (`fit_mm` + `panel_boxes`),
         иначе ковёр разъедется с предпросмотром на первых же миллиметрах.
@@ -676,10 +743,10 @@ class MainWindow(Gtk.ApplicationWindow):
         gap = self.cm_px()
         self.lib_grid.set_column_spacing(gap)
         self.lib_grid.set_row_spacing(gap)
-        query = (self.filter_entry.get_text() or "").strip().lower()
-        shown = [item for item in self.items if not query
-                 or query in f"{item.path.name} {item.title} {item.style}".lower()]
-        for pos, item in enumerate(shown[:LIB_CARPETS]):
+        shown = self._lib_shown()
+        page = self._lib_page(len(shown))
+        page_items = shown[page * LIB_CARPETS:(page + 1) * LIB_CARPETS]
+        for pos, item in enumerate(page_items):
             self.lib_grid.attach(self._carpet_card(item), pos % 2, pos // 2, 1, 1)
             self.carpets.append(item)
         if not self.carpets:
@@ -694,6 +761,23 @@ class MainWindow(Gtk.ApplicationWindow):
         for child in self.lib_grid.get_children():
             child.show_all()
         self.lib_grid.show()
+        self._sync_vault(len(shown))
+
+    def _sync_vault(self, total: int):
+        """`syncVault`: счётчик «ковры 5–8 из 9 · страница 2 из 3», границы листания.
+
+        WallPlace живёт ровно тем же, чем жил акцент деки в библиотеке: выбором
+        ковра. rc 8 нарезки к нему отношения не имеет.
+        """
+        pages = max(1, -(-total // LIB_CARPETS))
+        self.vault_prev_btn.set_sensitive(self.lib_page > 0)
+        self.vault_next_btn.set_sensitive(self.lib_page < pages - 1)
+        first = self.lib_page * LIB_CARPETS + 1 if total else 0
+        last = min(total, (self.lib_page + 1) * LIB_CARPETS)
+        self.vault_count.set_text(
+            f"ковры {first}–{last} из {total} · страница {self.lib_page + 1} из {pages}"
+            if total else "ковров не найдено")
+        self.vault_place_btn.set_sensitive(self.selected is not None)
 
     def _carpet_card(self, item) -> Gtk.EventBox:
         """Карточка ковра: метка происхождения сверху, мини-стол под ней."""
@@ -855,12 +939,17 @@ class MainWindow(Gtk.ApplicationWindow):
         и дека центром на оси центрального монитора. Считается раз на аллокацию и
         только при изменении числа: `set_margin*` сам провоцирует следующую
         аллокацию, и без проверки раскрутился бы цикл.
+
+        В WallVault полей нет вовсе (`main.vault { padding:0 }`), а центром служит
+        окно: рельса там нет, и ось стола уводила бы деку вбок.
         """
-        cm = self.cm_px()
+        cm = 0 if self.library_mode else self.cm_px()
         if self.root.get_spacing() != cm:
             self.root.set_spacing(cm)
             self.root.set_margin_start(cm)
             self.root.set_margin_end(cm)
+        if self.library_mode:
+            return
         stage_w, stage_h = self._stage_box()
         if self.desk is None or stage_w < 2 or stage_h < 2:
             return
@@ -1769,7 +1858,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.btn_apply.set_sensitive(False)
         self.btn_delete = Gtk.Button(label="удалить")
         self.btn_delete.get_style_context().add_class("destructive")
-        self.btn_delete.set_tooltip_text("удалить выбранный сгенерированный файл")
+        self.btn_delete.set_tooltip_text("удалить выбранный файл: срез, обои или исходник")
         self.btn_delete.connect("clicked", self._delete_selected)
         self.btn_delete.set_sensitive(False)
 
@@ -1822,6 +1911,10 @@ class MainWindow(Gtk.ApplicationWindow):
             self._restoring_lib = True
             self.lib_view.get_selection().select_iter(picked)
             self._restoring_lib = False
+        if self.library_mode:
+            # фильтр меняет и сетку ковров: счётчик страниц обязан считать по тому
+            # же списку, что рисуется под ним (правка 29.11, п. 2)
+            self._repaint()
 
     def _on_lib_select(self, selection):
         model, tree_iter = selection.get_selected()
@@ -1835,7 +1928,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.preview = item.path
         self.pixmap = None
         self.btn_apply.set_sensitive(True)
-        self.btn_delete.set_sensitive(item.kind == "generated")
+        self.btn_delete.set_sensitive(True)
         self._repaint()
         meta = service._png_meta(item.path)
         note = ""
@@ -1857,15 +1950,45 @@ class MainWindow(Gtk.ApplicationWindow):
             self._say(f"ошибка: {exc}")
 
     def _delete_selected(self, *_):
-        if not self.selected or self.selected.kind != "generated":
+        """«Удалить» в WallVault уходит по всему видимому списку (правка 29.11, п. 1).
+
+        Прежний guard пропускал только `kind="generated"`, а живой каталог на 29.11 —
+        девять `sliced`: кнопка была глухой. Исходник (`source`) генератор не
+        вернёт, поэтому он уходит только после одного подтверждения.
+        """
+        item = self.selected
+        if not item:
+            return
+        if item.kind == "source" and not self._confirm_delete(item):
+            self._say("удаление отменено")
             return
         try:
-            self.selected.path.unlink()
-            self._say("удалено: " + self.selected.path.name)
+            item.path.unlink()
+            self._say("удалено: " + item.path.name)
             self.selected = None
             self.refresh_all()
         except Exception as exc:
             self._say(f"ошибка: {exc}")
+
+    def _confirm_delete(self, item) -> bool:
+        """Один вопрос перед удалением исходника: движок его не восстановит."""
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            modal=True,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.NONE,
+            text=f"Удалить исходный файл {item.path.name}?",
+        )
+        dialog.format_secondary_text(
+            "Это не обои движка: генератор его не вернёт.\n"
+            "Файл уходит с диска безвозвратно."
+        )
+        dialog.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Удалить", Gtk.ResponseType.ACCEPT)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        response = dialog.run()
+        dialog.destroy()
+        return response == Gtk.ResponseType.ACCEPT
 
     def _delete_all(self, *_):
         count = sum(1 for i in self.items if i.kind == "generated")

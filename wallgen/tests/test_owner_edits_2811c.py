@@ -61,11 +61,18 @@ class MockupDeck(Desk):
         self.assertIn('id="deckCount"', body.group(1), "счётчика нет вторым рядом деки")
 
     def test_the_mockup_hides_the_deck_in_generation_and_ai(self):
-        line = [l for l in self.apply_mode().splitlines()
-                if "deck" in l and "display" in l]
+        """Дека нарезки — только про кадр (правка 29.11, ночь): сверка по условию.
+
+        Прежнее правило перечисляло режимы; теперь их отсекает одно «wallfit», а
+        листание живёт в своей деке `#vaultDeck`.
+        """
+        body = self.apply_mode()
+        line = [l for l in body.splitlines() if "deck" in l and "display" in l]
         self.assertTrue(line, "`applyMode` не прячет деку")
-        for mode in ("wallgen", "wallai"):
-            self.assertIn(f'"{mode}"', line[0], f"в правиле нет {mode}: {line[0]!r}")
+        self.assertIn('S.mode === "wallfit"', line[0],
+                      f"дека показывается не только в wallfit: {line[0]!r}")
+        self.assertIn('document.getElementById("vaultDeck").hidden = !lib', body,
+                      "дека WallVault не показывается своим режимом")
 
 
 class WindowDeck(unittest.TestCase):
@@ -132,7 +139,8 @@ class WindowDeck(unittest.TestCase):
                              "центр ряда не совпадает с центром панели")
 
     def test_the_deck_is_gone_in_generation_and_ai(self):
-        expected = {"wallfit": True, "wallgen": False, "wallai": False, "library": True}
+        # правка 29.11 (ночь): в WallVault своя дека листания, кадровая гаснет и там
+        expected = {"wallfit": True, "wallgen": False, "wallai": False, "library": False}
         for mode in MODES:
             with self.subTest(mode=mode):
                 self.win.set_mode(mode)

@@ -17,6 +17,10 @@
 Запускать только с песочницей конфига; живой фон скрипт не трогает:
 
     XDG_CONFIG_HOME=/tmp/wallgen-sandbox python3 tools/measure_header.py --shots /tmp/hdr
+
+Вторая партия 29.11 (ночь) добавляет к тем же строкам WallVault: скрыт ли рельс,
+по центру ли окна стоят сетка ковров и дека листания, что показывает счётчик
+страниц и уходит ли файл с диска по кнопке «удалить» (`stat` до и после).
 """
 
 import argparse
@@ -24,6 +28,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -34,9 +39,23 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gio, Gdk, GLib, Gtk  # noqa: E402
 
-from wallgen_app import gui  # noqa: E402
+from wallgen_app import gui, service  # noqa: E402
 
 MODES = ("wallfit", "wallgen", "wallai", "library")
+
+
+def geom(win, widget, name):
+    """Центр виджета относительно центра окна: в WallVault они обязаны совпасть."""
+    a = widget.get_allocation()
+    return {f"{name}_alloc": [a.x, a.y, a.width, a.height],
+            f"{name}_mapped": int(widget.get_mapped()),
+            f"{name}_center_off": round(a.x + a.width / 2 - win.get_allocation().width / 2, 1)}
+
+
+def stat_of(path):
+    out = subprocess.run(["stat", "-c", "%s", str(path)],
+                         capture_output=True, text=True, check=False)
+    return {"rc": out.returncode, "size": out.stdout.strip()}
 
 
 def pump(ms):
@@ -71,6 +90,17 @@ def row(win, shots, tag):
         "mode_btn": win.mode_btn.get_label(),
         "deck_btn": win.slice_run_btn.get_label(),
         "deck_mapped": int(win.deck.get_mapped()),
+        "rail_mapped": int(win.rail.get_mapped()),
+        "rail_visible": int(win.rail.get_visible()),
+        "vault_place": win.vault_place_btn.get_label(),
+        "vault_mapped": int(win.vault_deck.get_mapped()),
+        "vault_count": win.vault_count.get_text(),
+        "carpets": [i.title for i in win.carpets],
+        "page": win.lib_page,
+        "prev": int(win.vault_prev_btn.get_sensitive()),
+        "next": int(win.vault_next_btn.get_sensitive()),
+        **geom(win, win.vault_deck, "vault_deck"),
+        **geom(win, win.lib_grid, "lib_grid"),
         "header_height": a.height,
         "header_mapped": int(hb.get_mapped()),
         "fullscreen_flag": state(win),
@@ -82,6 +112,30 @@ def row(win, shots, tag):
         subprocess.run(["import", "-window", str(xid), str(png)], check=False)
         r["shot"] = str(png)
     return r
+
+
+def delete_probe(win, tmp):
+    """«Удалить» по `stat`: файл свой, песочничный, живая библиотека не трогается."""
+    from gi.repository import GdkPixbuf
+
+    recs = {}
+    for kind, answer in (("sliced", None), ("source", False), ("source", True)):
+        path = Path(tmp) / f"probe-{kind}-{answer}.png"
+        GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 2, 2).savev(
+            str(path), "png", [], [])
+        asked = []
+        win._confirm_delete = lambda wall: (asked.append(wall.kind), answer)[1]
+        win.select_item(service.Item(path, kind, "wall", "01-copper", 0,
+                                     path.stem, 0.0, path.stat().st_size))
+        pump(400)
+        rec = {"before": stat_of(path), "sensitive": int(win.btn_delete.get_sensitive())}
+        win._delete_selected()
+        pump(400)
+        rec.update(after=stat_of(path), confirm_asked=list(asked),
+                   cleared=win.selected is None)
+        recs[f"{kind}-{answer}"] = rec
+        path.unlink(missing_ok=True)
+    return recs
 
 
 def run(win, shots):
@@ -101,7 +155,18 @@ def run(win, shots):
         win.set_mode(mode)
         pump(900)
         rows.append(row(win, shots, f"fs-{mode}"))
-    print(json.dumps({"app_name": gui.APP_NAME, "rows": rows}, ensure_ascii=False, indent=1))
+    win.set_mode("library")
+    pump(900)
+    pages = []
+    for _ in range(3):
+        pages.append(row(win, shots, f"vault-p{win.lib_page + 1}"))
+        win._vault_page(1)
+        pump(700)
+    pages.append(row(win, shots, "vault-overflow"))
+    with tempfile.TemporaryDirectory() as tmp:
+        deleted = delete_probe(win, tmp)
+    print(json.dumps({"app_name": gui.APP_NAME, "rows": rows, "pages": pages,
+                      "delete": deleted}, ensure_ascii=False, indent=1))
     return rows
 
 
