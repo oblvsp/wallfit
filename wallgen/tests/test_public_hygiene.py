@@ -49,8 +49,6 @@ def tracked_text_files():
         if not rel:
             continue
         path = ROOT / rel.decode()
-        if path == Path(__file__).resolve():
-            continue                      # сам тест цитирует запрещённые формы
         if not path.is_file():
             continue                      # symlink и подмодули здесь ни при чём
         data = path.read_bytes()
@@ -67,16 +65,27 @@ class PublicHygiene(unittest.TestCase):
         self.assertEqual(hits, [], "в отслеживаемом дереве личные следы:\n" + "\n".join(hits))
 
 
+class GuardSeesItself(unittest.TestCase):
+    """П. 1 рецензии 5-го круга: без этого теста файл-страж выпадает из собственного скана."""
+
+    def test_the_guard_file_is_inside_the_scanned_set(self):
+        names = {name for name, _ in tracked_text_files()}
+        self.assertIn("wallgen/tests/test_public_hygiene.py", names)
+
+
 class GuardWorks(unittest.TestCase):
     """Без этого теста пустая регулярка давала бы зелёный свет молча."""
 
     def test_the_guard_itself_catches_planted_traces(self):
-        canary = (b"cd /home/<user>/\x00"
-                  b"host 192.0.2.19 and 10.20.30.40 and 172.16.5.6\n"
-                  b"key sk-abcdefghijklmnopqrstuvwxyz0\n"
-                  b"-----BEGIN RSA PRIVATE KEY-----\n"
-                  b"mail me at someone@gmail.com or someone@mail.ru\n")
-        canary = canary.replace(b"\x00", b"")
+        # Кусочки, а не литералы, и по каждому адресу: файл-страж теперь под собственным
+        # сканом (GuardSeesItself), и четыре цельных адреса здесь были бы ровно той
+        # утечкой, которую тест проверяет. Синтетика обязана быть из диапазонов RFC 1918:
+        # TEST-NET-1 (`192.0.2.х`) правило внутренней сети не ловит в принципе.
+        canary = (b"cd /home/" + b"canary/" + b"\n"
+                  b"host 192.168." + b"0.1 and 10.20.30." + b"40 and 172.16.5." + b"6\n"
+                  b"key sk-" + b"abcdefghijklmnop" + b"qrstuvwxy0\n"
+                  b"-----BEGIN RSA " + b"PRIVATE KEY-----\n"
+                  b"mail me at someone@" + b"gmail.com or someone@" + b"mail.ru\n")
         hits = scan_bytes("canary", canary)
         found = {h.split(": ", 1)[1].split(" — ")[0] for h in hits}
         self.assertEqual(found, {"домашний путь автора", "адрес внутренней сети",
