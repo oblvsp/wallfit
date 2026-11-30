@@ -584,6 +584,9 @@ rc 0, 0 строк `warning`, и перезапущен на пустом кат
 672,9 МиБ) — `Checking wallfit` + `Finished` за 0,97 с, rc 0; `compileall` — rc 0, 53 Python-файла /
 14 605 строк в `wallgen/`. `.preflight` теперь печатает хвост каждого шага и его `rc=`; раньше под
 заголовком шага стоял общий хвост лога, из-за чего под `== rust: clippy` оказывались строки nextest.
+Тот же гейт, перезапущенный на закоммиченном дереве круга (`f8ae7cd`, 14:14:33–14:19:13,
+`/tmp/preflight-3011f.log`), — `PASS`: 409 за 211,477 с, пропусков 0, nextest 276 за 64,802 с,
+clippy rc 0, compileall rc 0.
 
 Тестов стало 409 (дельта снята счётчиком открытий на отдельном worktree `HEAD`):
 `test_owner_edits_2811c` 15 → 18, `test_public_hygiene` 4 → 5, новый
@@ -658,7 +661,9 @@ in 123.282s`, `OK (skipped=2)`, 0 `Traceback`. Найденное в круге 
   `./.preflight` — `PASS`, лог `/tmp/preflight-3011e.log`, 28 761 Б; 276/276 `cargo nextest` за
   72.779 с; clippy после `touch` 18 `.rs` — rc 0, 0 строк `warning`, и на пустом каталоге
   (`cargo clean -p wallfit`) — `Finished` за 0,97 с, rc 0; `compileall` — rc 0, 53 Python-файла /
-  14 605 строк в `wallgen/`). +16 против предыдущего пункта: 12 — новый `test_verdict_masking.py`
+  14 605 строк в `wallgen/`; повтор на закоммиченном дереве `f8ae7cd` — 14:14:33–14:19:13,
+  `/tmp/preflight-3011f.log`, `PASS`, те же 409 за 211.477 с и 276 за 64.802 с). +16 против
+  предыдущего пункта: 12 — новый `test_verdict_masking.py`
   (вторая колонка «вне стола» + среда прогона), 3 — `test_owner_edits_2811c.py`, 1 —
   `test_public_hygiene.py`. Python-шаг ускорился в 2,2 раза (464,991 → 212,599 с) не из-за нагрузки:
   ряд `срез:` перестал звать `service.status()` — 299,1 / 297,0 мс против 3,8 / 3,7 мс у

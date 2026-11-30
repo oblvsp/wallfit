@@ -1192,6 +1192,11 @@ GREEN — `OK`, 2 теста за 0,027 с (`wallgen/tests/test_verdict_masking.
 `HEAD`: `test_owner_edits_2811c` 15 → 18, `test_public_hygiene` 4 → 5, новый
 `test_verdict_masking` +12. Итого +16.
 
+Повтор на закоммиченном дереве круга (`f8ae7cd`, 14:14:33–14:19:13, `/tmp/preflight-3011f.log`, те
+же 28 761 Б): `PASS`, `Ran 409 tests in 211.477s`, пропусков 0, nextest
+`Summary [ 64.802s] 276 passed, 0 skipped`, clippy `Finished` 0.08 s по кэшу, compileall rc 0.
+Числа в таблице — прогон `e` на том же коде; `f` подтверждает, что тег указывает на зелёное дерево.
+
 Время python-шага упало с 464,991 с (11:31, тот же гейт на `f0d249a`) до 212,599 с при **большем**
 числе тестов. Механизм — правка ряда `срез:` в `wallgen/wallgen_app/gui.py:2676`: он больше не
 зовёт `service.status()`. Замер `/tmp/kr10-cost.py` (по 5 вызовов, две серии, медианы):
