@@ -2673,7 +2673,10 @@ class MainWindow(Gtk.ApplicationWindow):
         parts = [
             f"сейчас: {cur.name if cur else '—'}",
             f"всего: {len(self.items)}",
-            f"срез: {service.status(cfg).get('sliced', 0)}",
+            # Срезы считаем из библиотеки, а не через `service.status()`: тот же счётчик,
+            # но без похода к движку — иначе при отсутствии снимка раскладки ряд падал
+            # с необработанным `WallfitGeometry` на каждом focus-in (рецензия 8, §9 п. 3).
+            f"срез: {sum(1 for i in service.library(cfg) if i.mode == 'sliced')}",
             f"режим: {dict(MODES).get(cfg.mode, cfg.mode)}",
             "пуск: " + (time.strftime("%Y-%m-%d %H:%M", time.localtime(state.last_tick))
                         if state.last_tick else "—"),

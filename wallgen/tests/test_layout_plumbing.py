@@ -35,7 +35,10 @@ class StubBinary(unittest.TestCase):
 
 
 class DefaultLayoutPath(unittest.TestCase):
-    """Дефолт снимка раскладки не называет личную папку: репо публично, путь — состояние приложения."""
+    """Дефолт обязан уважать `XDG_DATA_HOME`: иначе песочница прогона читает снимок авторской
+    машины. Причина правки — не «путь лежал в личной папке» (в `8227b67^` он уже был
+    `~/.local/share/wallgen-app/`), а то, что переменная окружения игнорировалась совсем.
+    """
 
     def test_default_snapshot_lives_in_the_app_data_dir(self):
         xdg = os.environ.get("XDG_DATA_HOME", "")

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Один гейт на слитое дерево: python-тесты wallgen, rust-тесты, rust-lint. Ветка сверки
-# геометрии удалена вместе с самой второй реализацией (спека слияния §2 и §7).
+# Один гейт на слитое дерево: python-тесты wallgen, rust-тесты, rust-lint, компиляция пакетов.
+# Ветка сверки геометрии удалена вместе с самой второй реализацией (спека слияния §2 и §7).
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$root" || exit 2
@@ -12,14 +12,25 @@ cargo="$HOME/.cargo/bin/cargo"
 # в пайпе съедал трейсбеки падения, и имена упавших тестов приходилось переснимать.
 log="${PREFLIGHT_LOG:-/tmp/preflight.log}"
 : > "$log"
-echo "== python: unittest"
-python3 -m unittest discover -s wallgen/tests -t wallgen >> "$log" 2>&1 || fail=1
-tail -4 "$log"
-echo "== rust: nextest"
-"$cargo" nextest run >> "$log" 2>&1 || fail=1
-tail -4 "$log"
-echo "== rust: clippy"
-"$cargo" clippy --all-targets -- -D warnings >> "$log" 2>&1 || fail=1
-tail -4 "$log"
+
+# Шаг печатает СВОЙ хвост, а не хвост накопленного лога: пока `tail -4` читал весь
+# файл, под заголовком `== rust: clippy` оказывались строки nextest (рецензия 8, §7),
+# и две строки гейта нельзя было проверить по log-файлу. rc печатается для каждого шага.
+step() {
+    local title="$1" from rc
+    shift
+    echo "== $title"
+    from=$(( $(wc -l < "$log") + 1 ))
+    "$@" >> "$log" 2>&1
+    rc=$?
+    tail -n "+$from" "$log" | tail -4
+    echo "rc=$rc"
+    [ "$rc" = 0 ] || fail=1
+}
+
+step "python: unittest" python3 -m unittest discover -s wallgen/tests -t wallgen
+step "rust: nextest" "$cargo" nextest run
+step "rust: clippy" "$cargo" clippy --all-targets -- -D warnings
+step "python: compileall" python3 -m compileall -q wallgen
 [ "$fail" = 0 ] && echo "PASS (лог: $log)" || echo "FAIL: полный вывод — $log"
 exit "$fail"

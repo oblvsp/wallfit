@@ -16,6 +16,7 @@
 
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -36,6 +37,20 @@ from tests.test_slicer import EnvCase  # noqa: E402
 DECK_PAD = 22  # padding 8px 10px + border 1px: панель шире ряда ровно на поля
 MODES = ("wallfit", "wallgen", "wallai", "library")
 CANVAS = (4024, 1920)
+
+
+def desk_or_skip(case, win):
+    """Стол измерен — отдать; движка или снимка раскладки нет — пропуск с причиной.
+
+    `_current_desk()` отказ глотает и пишет причину в ряд статуса: на машине без
+    `live-layout.json` тест обязан пропускается, а не падать (рецензия 8, §11 п. 4) —
+    тот же класс хрупкости, что снят в fullscreen-тесте ожиданием состояния.
+    """
+    desk = win._current_desk()
+    if desk is None:
+        reason = win.status_label.get_text()
+        case.skipTest(reason or "стол не измерен, причины в ряду нет")
+    return desk
 
 
 class MockupDeck(Desk):
@@ -153,6 +168,46 @@ class WindowDeck(unittest.TestCase):
                 self.pump(400)
                 self.assertEqual(self.win.deck.get_mapped(), expected[mode])
 
+    def test_the_status_row_survives_a_missing_layout(self):
+        """Строка статуса не измеряет стол (рецензия 8, §9 п. 3 — всплывшее).
+
+        Без снятой раскладки `refresh_status()` звал `service.status()` → `probe()` и
+        ронял необработанное `WallfitGeometry` на каждом focus-in (трейсбек в логе
+        запуска ревьюера). Счётчик срезов от стола не зависит: тот же `library(cfg)`.
+        """
+        from wallgen_app import wallfit
+
+        live = wallfit.monitors_file()
+        if not live.is_file():
+            self.skipTest(f"нет живого снимка раскладки {live} — столе нет")
+        desk = wallfit.probe(live)
+        missing = str(Path("/tmp") / "wallgen-нет-раскладки" / "live-layout.json")
+        with unittest.mock.patch.dict(os.environ, {"WALLFIT_MONITORS": missing}):
+            self.win.desk = desk                 # стол известен, файла раскладки нет
+            try:
+                self.win.refresh_status()
+            except Exception as exc:
+                self.fail(f"строка статуса упала без раскладки: {exc!r}")
+            row = self.win.status_label.get_text()
+        self.assertIn("срез:", row, f"ряда нет: {row!r}")
+        self.assertEqual(
+            f"срез: {sum(1 for i in service.library(self.win.cfg) if i.mode == 'sliced')}",
+            [part for part in row.split(" · ") if part.startswith("срез:")][0],
+            f"число срезов не из библиотеки: {row!r}")
+
+    def test_the_refusal_reason_reaches_the_row_without_crashing(self):
+        """Ни стола, ни раскладки: отказ печатается в ряд, исключения наружу нет."""
+        missing = str(Path("/tmp") / "wallgen-нет-раскладки" / "live-layout.json")
+        with unittest.mock.patch.dict(os.environ, {"WALLFIT_MONITORS": missing}):
+            self.win.desk = None
+            self.win.layout_path = missing      # ряд строится на этом пути, не на env
+            try:
+                self.win.refresh_status()
+            except Exception as exc:
+                self.fail(f"отказ вышел наружу из обработчика: {exc!r}")
+            row = self.win.status_label.get_text()
+        self.assertIn("нет файла раскладки", row, f"причина не измерена: {row!r}")
+
     def test_the_deck_lands_on_the_axis_when_the_desk_arrives_late(self):
         """Стол пришёл после первой аллокации — поля деки обязаны пересчитаться.
 
@@ -166,7 +221,7 @@ class WindowDeck(unittest.TestCase):
 
         self.win.set_mode("wallfit")
         self.pump(400)
-        self.assertIsNotNone(self.win._current_desk(), "стол не измерен — оси нет")
+        desk_or_skip(self, self.win)
         stage_w, stage_h = self.win._stage_box()
         self.assertGreater(stage_w, 1, "стадия ещё не имела размера")
         self.win.desk = None
@@ -268,6 +323,34 @@ class LibrarySources(EnvCase):
                                extra_dirs=[self.outside, self.tmp / "WallGen"])
         paths = [str(i.path) for i in both]
         self.assertEqual(len(paths), len(set(paths)), f"дубли в библиотеке: {paths}")
+
+
+DESK_TEST = ("tests.test_owner_edits_2811c.WindowDeck."
+             "test_the_deck_lands_on_the_axis_when_the_desk_arrives_late")
+
+
+class DeckTestSurvivesMissingLayout(unittest.TestCase):
+    """Рецензия 8, §9 п. 3: без снятой раскладки тест обязан пропускаться, а не падать.
+
+    Машине без `live-layout.json` (чистый клон, песочница ревьюера) гейт на этом тесте
+    давал FAIL вместо SKIP — та же хрупкость, что была снята в fullscreen-тесте
+    ожиданием состояния. Проверка идёт подпроцессом: условие «раскладки нет» живёт в
+    окружении запуска, а не в настройке окна.
+    """
+
+    def test_the_desk_test_skips_when_no_layout_is_present(self):
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            self.skipTest("нет графической сессии")
+        env = dict(os.environ, WALLFIT_MONITORS=str(Path("/tmp") / "wallgen-нет-раскладки"
+                                                    / "live-layout.json"))
+        proc = subprocess.run([sys.executable, "-m", "unittest", "-v", DESK_TEST],
+                              cwd=str(Path(__file__).resolve().parents[1]), env=env,
+                              capture_output=True, text=True, timeout=180)
+        tail = "\n".join(proc.stderr.splitlines()[-12:])
+        self.assertNotIn("FAILED", proc.stderr, f"тест упал без раскладки, а не пропустился:\n{tail}")
+        self.assertIn("skipped", proc.stderr, f"пропуска нет — вывод не похож ни на что:\n{tail}")
+        self.assertIn("live-layout.json", proc.stderr,
+                      f"ветка отказа не печатает измеренную причину:\n{tail}")
 
 
 if __name__ == "__main__":

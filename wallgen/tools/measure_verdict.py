@@ -11,7 +11,9 @@
 * `red` — красное по слоям внутри маски стола: `hatch` (штриховка «вне кадра»),
   `edge` (рамка непокрытой панели), `text` (то, что ловила прежняя метрика и что
   оказалось субпиксельным контуром подписей), `outside` (всё красное вне стола —
-  строка состояния, таблицы, превью); `changed_vs_prev` — что сдвинул тумблер
+  строка состояния, таблицы, превью) и `outside_masked` (то же, но без строк ввода
+  «фото»/«папка», которые печатают путь автора и ловят красное антиалиасом —
+  рецензия 8, §8.1). `changed_vs_prev` — что сдвинул тумблер
   рядом с этим рядом. Тумблер «обрезать» обязан снимать вуаль, не трогая штриховку
   и рамки.
 
@@ -19,7 +21,14 @@
 `tmpdir`, запуск только с песочницей `XDG_CONFIG_HOME`. Маска, размеры окна и
 история ресайзов печатаются в артефакт (рецензия 29.11, круг 7, §3.3 и §5): без
 них пара `rc_want` 352 / 724 невоспроизводима, а метрика красного не отделяется
-от строки состояния.
+от строки состояния. Рядом с каждым кадром кладётся `<tag>-full.png` — целый
+снимок, из которого стёрты прямоугольники полей; это та же геометрия, что у
+`outside_masked`, поэтому полный кадр уходит наружу, не печатая путь.
+
+`HOME` в прогоне подменять нельзя: тема окна лежит в `~/.themes`, и без неё GTK
+применяет фолбэк — шапка становится на 2 px выше, стадия на 4 px ниже (замер
+30.11: `crop` [404,47,714,735] против [404,49,714,731]). Что именно было подставлено,
+печатается в поле `env`.
 
     XDG_CONFIG_HOME=/tmp/wallgen-sandbox python3 tools/measure_verdict.py --shots /tmp/verd
 """
@@ -36,11 +45,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import cairo  # noqa: E402
 import gi  # noqa: E402
 
+gi.require_version("Gdk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Gtk", "3.0")
-from gi.repository import GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
 
 from wallgen_app import deskview, gui  # noqa: E402
 
@@ -156,6 +167,29 @@ def stage_mask(win):
     return [(int(a), int(b), int(c), int(d)) for a, b, c, d in rects]
 
 
+PATH_FIELDS = ("slice_entry", "folder_entry")   # виджеты, печатающие домашний путь
+
+
+def field_rects(win):
+    """Прямоугольники полей «фото»/«папка» в координатах окна — чем застирается кадр.
+
+    Та же механика, что у `stage_mask`: аллокация виджета плюс `translate_coordinates`,
+    а не константа (рецензия 8, §8.1 п. 3). Скрытое поле — вне списка: в WallVault
+    рельса нет, и застирать там нечего.
+    """
+    rects = []
+    for name in PATH_FIELDS:
+        widget = getattr(win, name, None)
+        if widget is None:
+            continue
+        alloc = widget.get_allocation()
+        if alloc.width < 2 or alloc.height < 2 or not widget.get_mapped():
+            continue
+        ox, oy = widget.translate_coordinates(win, 0, 0)
+        rects.append((ox, oy, ox + alloc.width, oy + alloc.height))
+    return rects
+
+
 def _spans(mask, w, h):
     """Строка → непересекающиеся диапазоны колонок: иначе пересечение рамок считается дважды."""
     rows = {}
@@ -174,7 +208,14 @@ def _spans(mask, w, h):
     return out
 
 
-def red_split(png, mask=None):
+def _covers(marks, cursor, x):
+    """(курсор, попадает ли `x` в диапазон): диапазоны строки отсортированы, курсор идёт вперёд."""
+    while cursor < len(marks) and x >= marks[cursor][1]:
+        cursor += 1
+    return cursor, cursor < len(marks) and marks[cursor][0] <= x < marks[cursor][1]
+
+
+def red_split(png, mask=None, fields=None):
     """Красное по слоям: `hatch` и `edge` внутри маски стола, `outside` — вне её.
 
     Просьба рецензента 29.11 (§5) — считать отдельно штриховку, рамку панели и всё
@@ -184,27 +225,32 @@ def red_split(png, mask=None):
     уедет за порог, и деление станет неправдой.
     `text` — то, что брала прежняя метрика (красный канал с отрывом), но что не
     проходит строгий фильтр: субпиксельный контур подписей панелей.
+    `fields` (рецензия 8, §8.1) — прямоугольники полей ввода: `outside` остаётся
+    опубликованной мерой «сколько красного видит человек», а `outside_masked`
+    снимает из неё красное этих полей, где счёт зависел от длины случайного имени
+    temp-каталога. Без `fields` обе колонки равны.
     """
     d = raw(png)
     if d is None:
         return None
     buf, n, rs, w, h = d
     spans = _spans(mask, w, h) if mask else {}
-    out = {"hatch": 0, "edge": 0, "text": 0, "outside": 0}
+    fspans = _spans(fields, w, h) if fields else {}
+    out = {"hatch": 0, "edge": 0, "text": 0, "outside": 0, "outside_masked": 0}
     for y in range(h):
         o = y * rs
         marks = spans.get(y) or ()
-        k = 0
+        fmarks = fspans.get(y) or ()
+        k = fk = 0
         for x in range(w):
             r, g, b = buf[o], buf[o + 1], buf[o + 2]
             if r >= RED_MIN and r - max(g, b) >= RED_GAP:
-                inside = False
-                if marks:
-                    if k < len(marks) and x >= marks[k][1]:
-                        k += 1
-                    inside = k < len(marks) and marks[k][0] <= x < marks[k][1]
+                k, inside = _covers(marks, k, x)
                 if not inside:
                     out["outside"] += 1
+                    fk, in_field = _covers(fmarks, fk, x)
+                    if not in_field:
+                        out["outside_masked"] += 1
                 elif not is_red(r, g, b):
                     out["text"] += 1
                 elif r >= RED_EDGE_MIN:
@@ -213,6 +259,29 @@ def red_split(png, mask=None):
                     out["hatch"] += 1
             o += n
     return out
+
+
+BAND = (0x1a, 0x1d, 0x21)     # цвет корпуса окна: полоса не похожа ни на красное, ни на текст
+
+
+def masked_copy(src, dst, rects):
+    """Целый кадр, из которого стёрты прямоугольники `rects`.
+
+    Нужен, чтобы полный снимок можно было положить в пакет наружу: поля «фото» и
+    «папка» печатают домашний путь (рецензия 8, §8.1 п. 4). Полосы берутся из того
+    же `field_rects()`, что и `outside_masked`, — кадр и число из одной геометрии.
+    """
+    pix = GdkPixbuf.Pixbuf.new_from_file(str(src))
+    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, pix.get_width(), pix.get_height())
+    ctx = cairo.Context(surface)
+    Gdk.cairo_set_source_pixbuf(ctx, pix, 0, 0)
+    ctx.paint()
+    ctx.set_source_rgb(*(part / 255 for part in BAND))
+    for x0, y0, x1, y1 in rects:
+        ctx.rectangle(x0, y0, x1 - x0, y1 - y0)
+        ctx.fill()
+    surface.write_to_png(str(dst))
+    return dst
 
 
 def changed_px(a, b):
@@ -246,15 +315,37 @@ def load(win, tmp, tag, w, h, fields):
     return path
 
 
+def env_tag():
+    """Среда, в которой сняты аллокации: тема окна лежит в `~/.themes`, и без живой
+    `HOME` GTK применяет фолбэк — шапка растёт на 2 px, стадия худеет на 4 (замер 30.11).
+    Без этого тега расхождение между двумя прогонами выглядит как правка кода.
+    """
+    home = os.environ.get("HOME", "")
+    name = ""
+    try:
+        name = str(Gtk.Settings.get_default().get_property("gtk-theme-name"))
+    except Exception:  # noqa: BLE001 — без графической сессии имени нет
+        name = ""
+    found = any((Path(home) / sub / name).is_dir()
+                for sub in (".themes", ".local/share/themes")) if name else False
+    return {"home": home, "gtk_theme_env": os.environ.get("GTK_THEME", ""),
+            "theme_name": name, "theme_under_home": int(found)}
+
+
 def row(win, shots, tag, prev=None):
     ctx = win.verdict_label.get_style_context()
     cls = "good" if ctx.has_class("good") else "bad" if ctx.has_class("bad") else ""
     png = shot(win, shots, tag) if shots else Path("")
     mask = stage_mask(win)
-    red = red_split(png, mask) if shots else None
+    fields = field_rects(win)
+    red = red_split(png, mask, fields) if shots else None
     first = raw(png) if shots else None
+    if shots and first is not None:
+        masked_copy(png, Path(shots) / f"{tag}-full.png", fields)
     dims = None if first is None else [first[3], first[4]]
     stage_alloc = win.stage.get_allocation()
+    rail_alloc = win.rail.get_allocation()
+    rail_xy = win.rail.translate_coordinates(win, 0, 0)
     pixels = ({"changed_vs_prev": changed_px(prev, png) if prev else 0}
               if shots else {})
     rc_want, rc_alloc = widths(win.verdict_label)
@@ -281,6 +372,11 @@ def row(win, shots, tag, prev=None):
         "shot": dims,
         "crop": [*stage_origin(win), stage_alloc.width, stage_alloc.height],
         "mask": mask,
+        "fields": fields,
+        # Геометрия рельса: между днями `outside` плавает именно в нём (x < 404),
+        # без этого числа расходится не метрика, а объяснение метрики.
+        "rail": [rail_xy[0], rail_xy[1], rail_xy[0] + rail_alloc.width,
+                 rail_xy[1] + rail_alloc.height],
         "red": red,
         "live_bg": int(win.preview is None or not Path(win.preview).is_file()),
         **pixels,
@@ -316,6 +412,7 @@ def run(win, shots, sizes=()):
     print(json.dumps({
         "requested": [WIN_W, WIN_H],
         "resizes": sizes,
+        "env": env_tag(),
         "desk": (win.desk.width_mm if win.desk else None),
         "window": win.get_allocation().width,
         "note": ("`resizes` — история configure-event: аллокации строк зависят от неё, "
