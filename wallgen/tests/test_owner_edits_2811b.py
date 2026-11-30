@@ -237,6 +237,18 @@ class WindowTest(unittest.TestCase):
             else:
                 time.sleep(0.002)
 
+    def wait(self, cond, budget: int = 4000):
+        """Ждать условия цикла, а не фиксированной паузы (см. `pump`)."""
+        end = self.GLib.get_monotonic_time() + budget * 1000
+        while self.GLib.get_monotonic_time() < end:
+            if cond():
+                return True
+            self.pump(50)
+        return False
+
+    def fullscreen_state(self, win):
+        return int(win.get_window().get_state() & self.Gdk.WindowState.FULLSCREEN)
+
     def make_window(self):
         WindowTest.seq += 1
         holder = {}
@@ -433,14 +445,20 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(win.shell.get_children()[0], win.header,
                          "шапка в содержимом, но не первым рядом")
         win.fullscreen()
-        self.pump(700)
-        if not (win.get_window().get_state() & self.Gdk.WindowState.FULLSCREEN):
-            self.skipTest("WM не пускает окно в fullscreen")
+        # 30.11 утро: в составе полного гейта этот тест пропускался при фиксированном
+        # бюджете 700 мс, хотя Muffin пускает окно за 15,3 мс без нагрузки и за 25,5 мс
+        # под шестью busy-циклами. Ждём состояние, а не паузу; потолок щедрый.
+        if not self.wait(lambda: self.fullscreen_state(win), budget=12000):
+            geo = win.get_window().get_geometry()
+            self.skipTest(
+                "WM не пустил окно в fullscreen за 12 с: "
+                f"состояние={self.fullscreen_state(win)} "
+                f"окно={geo.width}x{geo.height} mapped={win.get_mapped()}")
         self.assertTrue(win.header.get_mapped(), "в fullscreen шапки не видно")
         self.assertTrue(win.mode_btn.get_mapped(), "в fullscreen нет списка режимов")
         self.assertTrue(win.menu_btn.get_mapped(), "в fullscreen нет меню «⋮»")
         win.unfullscreen()
-        self.pump(700)
+        self.wait(lambda: not self.fullscreen_state(win), budget=12000)
         self.assertTrue(win.header.get_mapped())
 
     def test_the_window_starts_with_the_live_layout(self):
