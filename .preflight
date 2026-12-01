@@ -30,6 +30,12 @@ step() {
 
 step "python: unittest" python3 -m unittest discover -s wallgen/tests -t wallgen
 step "rust: nextest" "$cargo" nextest run
+# Clippy умеет молча пройти по кэшу и ничего не проверить. Перед шагом все
+# отслеживаемые .rs принудительно помечаются свежими, а их список печатается
+# в stdout и в лог: список — доказательство, что линт смотрел эти файлы
+# (рецензия 01.12, просьба 4).
+{ echo "== rust: тронутые файлы перед clippy"; git ls-files '*.rs' | sed 's/^/  /'; } | tee -a "$log"
+git ls-files -z '*.rs' | xargs -0 -r touch
 step "rust: clippy" "$cargo" clippy --all-targets -- -D warnings
 step "python: compileall" python3 -m compileall -q wallgen
 [ "$fail" = 0 ] && echo "PASS (лог: $log)" || echo "FAIL: полный вывод — $log"
