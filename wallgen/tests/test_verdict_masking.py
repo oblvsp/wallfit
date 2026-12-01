@@ -13,6 +13,7 @@
 
 import importlib.util
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -173,13 +174,40 @@ class EnvTag(unittest.TestCase):
         self.assertIsInstance(tag["theme_name"], str)
         self.assertGreaterEqual(tag["theme_under_home"], 0)
 
+    def gsettings_theme(self):
+        """Независимый источник имени темы сеанса (просьба 2 рецензии 30.11, §6):
+        dconf через CLI, а не тот же `Gtk.Settings`, из которого берёт прибор.
+        Без него проверка — тождество: `expected` и `found` одно выражение."""
+        try:
+            got = subprocess.run(
+                ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
+                capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return got.strip("'")
+
     def test_the_theme_dir_is_reported_as_found_or_missing(self):
-        """Тема по имени может не найтись — именно это и сдвигает аллокации."""
+        """Тема по имени может не найтись — именно это и сдвигает аллокации.
+
+        Голой прогон без `DISPLAY` был красным `0 != 1` (замер 30.11): у прибора
+        пустое имя защищено `found=False`, а тест склеивал `""` с путём и
+        разрешал его в саму `~/.themes`. Теперь: пустое имя — явный пропуск,
+        сверка — с независимым именем из gsettings; если GTK упал в фолбэк
+        (`Yaru` под Xvfb без WM, замер 30.11), сравнивать геометрию не с чем —
+        пропуск с причиной, а не красным.
+        """
         tag = self.mv.env_tag()
-        expected = any((Path(tag["home"]) / d / tag["theme_name"]).is_dir()
+        if not tag["theme_name"]:
+            self.skipTest(f"без графической сессии имени темы нет: {tag}")
+        session = self.gsettings_theme()
+        if not session:
+            self.skipTest("gsettings недоступен или отдал пустое имя")
+        if session != tag["theme_name"]:
+            self.skipTest(f"GTK в фолбэке: '{tag['theme_name']}' против сеансовой '{session}'")
+        expected = any((Path(tag["home"]) / d / session).is_dir()
                        for d in (".themes", ".local/share/themes"))
         self.assertEqual(tag["theme_under_home"], int(expected),
-                         f"размещение темы не совпало с проверкой: {tag}")
+                         f"размещение темы не совпало с проверкой: {tag} vs '{session}'")
 
 
 if __name__ == "__main__":
