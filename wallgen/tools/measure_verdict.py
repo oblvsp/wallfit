@@ -21,9 +21,10 @@
 `tmpdir`, запуск только с песочницей `XDG_CONFIG_HOME`. Маска, размеры окна и
 история ресайзов печатаются в артефакт (рецензия 29.11, круг 7, §3.3 и §5): без
 них пара `rc_want` 352 / 724 невоспроизводима, а метрика красного не отделяется
-от строки состояния. Рядом с каждым кадром кладётся `<tag>-full.png` — целый
-снимок, из которого стёрты прямоугольники полей; это та же геометрия, что у
-`outside_masked`, поэтому полный кадр уходит наружу, не печатая путь.
+от строки состояния. Каждый кадр после съёмки стирает прямоугольники полей и
+полосы заметки на месте (`masked_copy(png, png, …)`) и пересчитывается по ним в
+`red_published`: в пакет уходит ровно тот растр, по которому снято число
+(рецензия 30.11, §4 и §10.1). Прежний `<tag>-full.png` не пишется.
 
 `HOME` в прогоне подменять нельзя: тема окна лежит в `~/.themes`, и без неё GTK
 применяет фолбэк — шапка становится на 2 px выше, стадия на 4 px ниже (замер
@@ -167,18 +168,20 @@ def stage_mask(win):
     return [(int(a), int(b), int(c), int(d)) for a, b, c, d in rects]
 
 
-PATH_FIELDS = ("slice_entry", "folder_entry")   # виджеты, печатающие домашний путь
+PATH_FIELDS = ("slice_entry", "folder_entry")   # виджеты, печатающие путь к кадру
+NOTE_FIELDS = ("save_note",)   # строка `#saveNote`: адрес сохранения в `~`-форме
 
 
-def field_rects(win):
-    """Прямоугольники полей «фото»/«папка» в координатах окна — чем застирается кадр.
+def rects_of(win, names):
+    """Прямоугольники виджетов в координатах окна — чем застирается кадр.
 
     Та же механика, что у `stage_mask`: аллокация виджета плюс `translate_coordinates`,
-    а не константа (рецензия 8, §8.1 п. 3). Скрытое поле — вне списка: в WallVault
-    рельса нет, и застирать там нечего.
+    а не константа (рецензия 8, §8.1 п. 3; полоса заметки — рецензия 30.11, §5.2:
+    hardcoded RECT из `mask_note.py` пережил перенос строки и потому таял).
+    Скрытый виджет — вне списка: в WallVault рельса нет, и застирать там нечего.
     """
     rects = []
-    for name in PATH_FIELDS:
+    for name in names:
         widget = getattr(win, name, None)
         if widget is None:
             continue
@@ -188,6 +191,16 @@ def field_rects(win):
         ox, oy = widget.translate_coordinates(win, 0, 0)
         rects.append((ox, oy, ox + alloc.width, oy + alloc.height))
     return rects
+
+
+def field_rects(win):
+    """Прямоугольники полей «фото»/«папка» — см. `rects_of`."""
+    return rects_of(win, PATH_FIELDS)
+
+
+def note_rects(win):
+    """Прямоугольник строки заметки под превью — см. `rects_of`."""
+    return rects_of(win, NOTE_FIELDS)
 
 
 def _spans(mask, w, h):
@@ -265,11 +278,12 @@ BAND = (0x1a, 0x1d, 0x21)     # цвет корпуса окна: полоса �
 
 
 def masked_copy(src, dst, rects):
-    """Целый кадр, из которого стёрты прямоугольники `rects`.
+    """Кадр, из которого стёрты прямоугольники `rects` (src == dst — на месте).
 
-    Нужен, чтобы полный снимок можно было положить в пакет наружу: поля «фото» и
-    «папка» печатают домашний путь (рецензия 8, §8.1 п. 4). Полосы берутся из того
-    же `field_rects()`, что и `outside_masked`, — кадр и число из одной геометрии.
+    Нужен, чтобы кадр можно было положить в пакет наружу: поля «фото»/«папка» и
+    строка заметки печатают путь (рецензия 8, §8.1 п. 4; правка 01.12 — и полоса
+    `#saveNote` тоже, §5.2). Полосы берутся из той же геометрии `rects_of()`,
+    что и число: кадр и метрика — из одних пикселей.
     """
     pix = GdkPixbuf.Pixbuf.new_from_file(str(src))
     surface = cairo.ImageSurface(cairo.FORMAT_RGB24, pix.get_width(), pix.get_height())
@@ -307,7 +321,7 @@ def load(win, tmp, tag, w, h, fields):
         str(path), "png", [], [])
     for key in deskview.FRAME_FIELDS:
         win.slice_fields[key].set_text("")
-    win.slice_entry.set_text(str(path))
+    win.slice_entry.set_text(deskview.display_path(str(path)))
     pump(500)
     for key, value in fields.items():
         win.slice_fields[key].set_text(value)
@@ -338,10 +352,15 @@ def row(win, shots, tag, prev=None):
     png = shot(win, shots, tag) if shots else Path("")
     mask = stage_mask(win)
     fields = field_rects(win)
+    strip = note_rects(win)
     red = red_split(png, mask, fields) if shots else None
     first = raw(png) if shots else None
+    red_published = None
     if shots and first is not None:
-        masked_copy(png, Path(shots) / f"{tag}-full.png", fields)
+        # Опубликованный кадр = измеренный: те же пиксели уходят в пакет (рецензия
+        # 30.11, §4: −54/−46 px между JSON и пакетным PNG из-за закраски после съёмки).
+        masked_copy(png, png, fields + strip)
+        red_published = red_split(png, mask, fields)
     dims = None if first is None else [first[3], first[4]]
     stage_alloc = win.stage.get_allocation()
     rail_alloc = win.rail.get_allocation()
@@ -373,11 +392,13 @@ def row(win, shots, tag, prev=None):
         "crop": [*stage_origin(win), stage_alloc.width, stage_alloc.height],
         "mask": mask,
         "fields": fields,
+        "strip": strip,
         # Геометрия рельса: между днями `outside` плавает именно в нём (x < 404),
         # без этого числа расходится не метрика, а объяснение метрики.
         "rail": [rail_xy[0], rail_xy[1], rail_xy[0] + rail_alloc.width,
                  rail_xy[1] + rail_alloc.height],
         "red": red,
+        "red_published": red_published,
         "live_bg": int(win.preview is None or not Path(win.preview).is_file()),
         **pixels,
     }

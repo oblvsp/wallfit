@@ -10,7 +10,9 @@
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass
+from pathlib import Path
 
 from .wallfit import Desk, PanelDesk
 
@@ -344,6 +346,24 @@ RC8_NOTE = ("при rc 8 кнопка выключена: файл пишет т
 
 def save_tip(canvas: str) -> str:
     return f"сохранить PNG {canvas} в папку, которую вы выберете"
+
+
+def display_path(path: str) -> str:
+    """Домашний префикс сворачивается в `~`: окно публикует кадр для рецензии,
+    и абсолютный путь автора не должен читаться ни в байте отчёта, ни в пикселе
+    (рецензия 30.11, §10.1). За окном home остаётся как есть — он не приватный.
+    """
+    home = os.path.expanduser("~")
+    if path == home:
+        return "~"
+    if path.startswith(home + os.sep):
+        return "~" + path[len(home):]
+    return path
+
+
+def slice_note(canvas: str, name: str, target: str) -> str:
+    """Строка `#saveNote` при rc 0: адрес сохранения в `~`-форме."""
+    return f"PNG {canvas} · {name} → {display_path(target)}"
 MAX_UPSCALE = 2.0     # `const MAX_UPSCALE = 2.0` в макете — потолок `--allow-upscale`
 COVER_TOL_PX = 0.5    # полпикселя допуска, как в `fit::desk_fit`
 THUMB_W, THUMB_H = 160, 90    # `<canvas id="thumb" width="160" height="90">`

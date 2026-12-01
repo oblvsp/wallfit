@@ -150,13 +150,16 @@ class WindowPagingTest(unittest.TestCase):
     def test_stepping_moves_the_frame_field_and_the_counter(self):
         win = self.make_window()
         self.load(win, self.dir)
-        self.assertEqual(win.slice_entry.get_text(), str(self.dir / "a.png"))
+        self.assertEqual(os.path.expanduser(win.slice_entry.get_text()),
+                         str(self.dir / "a.png"))
         win.next_btn.clicked()
-        self.assertEqual(win.slice_entry.get_text(), str(self.dir / "b.png"))
+        self.assertEqual(os.path.expanduser(win.slice_entry.get_text()),
+                         str(self.dir / "b.png"))
         self.assertEqual(win.folder_count.get_text(), "2/3 · " + self.dir.name)
         win.prev_btn.clicked()
         win.prev_btn.clicked()          # по кругу: из первой — в последнюю
-        self.assertEqual(win.slice_entry.get_text(), str(self.dir / "c.png"))
+        self.assertEqual(os.path.expanduser(win.slice_entry.get_text()),
+                         str(self.dir / "c.png"))
         self.assertEqual(win.folder_count.get_text(), "3/3 · " + self.dir.name)
 
     def test_the_photo_being_paged_is_what_the_stage_shows(self):

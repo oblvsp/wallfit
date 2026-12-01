@@ -29,7 +29,7 @@ gi.require_version("GdkPixbuf", "2.0")
 import cairo  # noqa: E402  # правила заливки вуали «это отрежется»
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
-from . import __version__, desktop, deskview, engine, palettes, service, slicer, wallfit  # noqa: E402
+from . import __version__, desktop, deskview, engine, palettes, service, settings, slicer, wallfit  # noqa: E402
 from .engine import apply_palette  # noqa: E402
 from .settings import load_config, load_state, save_config  # noqa: E402
 
@@ -1522,7 +1522,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.slice_run_btn.set_sensitive(not rc)
         self.save_note.set_text(
             deskview.RC8_NOTE if rc else
-            f"PNG {canvas} · {name} → {self.cfg.sliced_path}")
+            deskview.slice_note(canvas, name, str(self.cfg.sliced_path)))
 
     def read_rows(self):
         """Что напечатано в таблице «что видно» — ярлык и значение по порядку макета."""
@@ -1606,7 +1606,8 @@ class MainWindow(Gtk.ApplicationWindow):
             False, False, 0)
 
         self.slice_entry = Gtk.Entry()
-        self.slice_entry.set_placeholder_text(str(Path.home() / "Изображения") + "/")
+        self.slice_entry.set_placeholder_text(
+            deskview.display_path(str(settings.pictures_dir())) + "/")
         self.slice_entry.set_hexpand(True)
         self.slice_entry.connect("changed", self._on_photo_typed)
         # Правка владельца 28.11.2026 (вечер), п. 2: кнопки «фото», «папка», «‹ ›»,
@@ -1615,7 +1616,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._field_row(box, "фото", self.slice_entry)
 
         self.folder_entry = Gtk.Entry()
-        self.folder_entry.set_placeholder_text(str(Path.home() / "Изображения"))
+        self.folder_entry.set_placeholder_text(
+            deskview.display_path(str(settings.pictures_dir())))
         self.folder_entry.set_hexpand(True)
         self.folder_entry.connect("activate", lambda *_: self._load_folder())
         self._field_row(box, "папка", self.folder_entry)
@@ -1736,13 +1738,13 @@ class MainWindow(Gtk.ApplicationWindow):
         dlg.add_button("Сохранить" if save else "Выбрать", Gtk.ResponseType.OK)
         start = Path(entry.get_text() or "").expanduser().parent
         if not start.is_dir():
-            start = Path.home() / "Изображения"
+            start = settings.pictures_dir()
         if start.is_dir():
             dlg.set_current_folder(str(start))
         if save:
             dlg.set_do_overwrite_confirmation(True)
         if dlg.run() == Gtk.ResponseType.OK and dlg.get_filename():
-            entry.set_text(dlg.get_filename())
+            entry.set_text(deskview.display_path(dlg.get_filename()))
         dlg.destroy()
 
     def _pick_folder(self):
@@ -1752,11 +1754,11 @@ class MainWindow(Gtk.ApplicationWindow):
         dlg.add_button("Выбрать", Gtk.ResponseType.OK)
         start = Path(self.folder_entry.get_text() or "").expanduser()
         if not start.is_dir():
-            start = Path.home() / "Изображения"
+            start = settings.pictures_dir()
         if start.is_dir():
             dlg.set_current_folder(str(start))
         if dlg.run() == Gtk.ResponseType.OK and dlg.get_filename():
-            self.folder_entry.set_text(dlg.get_filename())
+            self.folder_entry.set_text(deskview.display_path(dlg.get_filename()))
             self._load_folder()
         dlg.destroy()
 
@@ -1781,7 +1783,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._show_photo(self.folder_files[self.folder_index])
 
     def _show_photo(self, path: Path):
-        self.slice_entry.set_text(str(path))
+        self.slice_entry.set_text(deskview.display_path(str(path)))
         self.preview = path
         self.pixmap = None
         self._seed_frame()

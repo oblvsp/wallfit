@@ -19,7 +19,25 @@ STATE_PATH = STATE_DIR / "state.json"
 LOCK_PATH = STATE_DIR / "lock"
 THUMB_DIR = CACHE_DIR / "thumbs"
 
-DEFAULT_WALL_DIR = Path.home() / "Изображения" / "WallGen"
+
+def pictures_dir() -> Path:
+    """Локализованная XDG-папка изображений, полученная на лету: в исходнике её
+    имени нет — рецензия 30.11, §14.1 (решение владельца: guard дерева ловит голое
+    имя личной папки, поэтому код обязан спрашивать систему, а не печатать литерал).
+    """
+    try:
+        import gi
+        gi.require_version("GLib", "2.0")
+        from gi.repository import GLib
+        got = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
+        if got:
+            return Path(got)
+    except Exception:  # noqa: BLE001 — gi может отсутствовать в headless-подъёме
+        pass
+    return Path.home() / "Pictures"
+
+
+DEFAULT_WALL_DIR = pictures_dir() / "WallGen"
 GENERATED_SUBDIR = "modern"
 LEGACY_HOME = Path.home() / "Документы" / "WallGen"
 LEGACY_BACKUP = LEGACY_HOME / "background-backup.txt"
