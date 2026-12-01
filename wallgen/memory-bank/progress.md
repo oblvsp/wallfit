@@ -125,7 +125,7 @@
   200.7 МБ и ни одного. Пересъёмка верхов и рамок при `v1` стоит +0.23 с и +5.1 МБ (16.63 → 16.86 с,
   195.6 → 200.7 МБ).
 - Фон лежит на живом столе (27.11.2026 20:42–20:43): `generate --style all` записал 14 кадров в
-  `~/Изображения/WallGen/modern/`, `wallgenctl apply lattice-0d1ab158.png` сменил `picture-uri`,
+  `~/<папка>/WallGen/modern/`, `wallgenctl apply lattice-0d1ab158.png` сменил `picture-uri`,
   `picture-options` — `spanned`. `import -window root` даёт ровно 4024×1920, и кропы `DP-5`
   (0,269,1024,1280) и `HDMI-0` (2944,0,1080,1920) совпадают с исходным PNG побайтово — размещение
   1:1, без масштабирования и сдвига. `DP-2` сверить нечем: панель закрыта окном приложения.
@@ -216,7 +216,7 @@
 - Вывеска — WallStudio, идентификаторы — прежние (ночь 29.11.2026): `gui.APP_NAME` в заголовке
   окна, «Настройки WallStudio», About и `Name=` в `.desktop`; `application_id`, `wallgen-app`,
   `wallgen_app`, `wallgenctl`/`wallgen-gui`, `Icon=wallgen`, `StartupWMClass=wallgen-gui` и
-  `~/Изображения/WallGen` не менялись. Суффикс `_WallFit.png` — имя файла на диске, не подпись.
+  `~/<папка>/WallGen` не менялись. Суффикс `_WallFit.png` — имя файла на диске, не подпись.
 - Кнопка режима показывает текущий режим, акцент деки — `WallSlice` (ночь 29.11.2026):
   `WallFit` / `WallGen` / `WallAI` / `WallVault` и `WallSlice` («Поставить» в библиотеке), по
   четырём режимам меряется и на живом окне, и в макете (самопроверка 163/163 PASS).

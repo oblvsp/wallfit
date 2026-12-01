@@ -8,7 +8,7 @@
 Физическая часть цикла закрыта вечером 27.11.2026: конфиг переснят линейкой по нынешним трём
 панелям (`top_mm` 66 / 72 / 0, `bezels` 20 / 5 / 5), `wallfit probe` проходит rc 0 и печатает стол
 1203.0 × 530.0 мм, снимок `~/.local/share/wallgen-app/live-layout.json` создан, `wallgenctl status` на
-живом `HOME` не отказывает. `generate --style all` записал 14 кадров в `~/Изображения/WallGen/modern/`,
+живом `HOME` не отказывает. `generate --style all` записал 14 кадров в `~/<папка>/WallGen/modern/`,
 `wallgenctl apply` положил `lattice-0d1ab158.png` на живой фон (`picture-options` — `spanned`), и
 владелец вынес вердикт по стыкам: «картинки сходятся». Цикл закрыт тем же вечером до конца: в 21:36
 `DP-2` сверена попиксельно, `wallgenctl tick` прогнан на живом `HOME` (фон стал `aurora-62f5a458.png`),
@@ -72,7 +72,7 @@
   стал нулевым, тест читает состояние настоящего окна и не пропускался. Имя менялось уровнем 1:
   `APP_NAME` в заголовке, «Настройки WallStudio», About, `Name=` в `.desktop` и `--help`, а
   `application_id`, `wallgen-app`, `wallgen_app`, `wallgenctl`/`wallgen-gui`, `Icon=wallgen`,
-  `StartupWMClass=wallgen-gui` и `~/Изображения/WallGen` оставлены — это поведение и живые файлы.
+  `StartupWMClass=wallgen-gui` и `~/<папка>/WallGen` оставлены — это поведение и живые файлы.
   Суффикс `_WallFit.png` в имени обоев — артефакт на диске, не подпись, тоже не тронут.
   Гейт: Python `Ran 312 tests in 195.156s` `OK`; nextest 276/276 за 67.397 с; clippy в этом
   прогоне — по кэшу (отдельный запуск после `touch` 19 файлов — rc 0); `py_compile` 46 файлов /
@@ -328,7 +328,7 @@
   `tests/test_wallfit_adapter.py` и `tests/test_layout_plumbing.py` переведены на 4024×1920 /
   1203.0 мм. Палитра осталась `v0` по решению владельца.
 - 27.11.2026 (20:42) — обои на живом столе: `generate --style all` дал 14 кадров в
-  `~/Изображения/WallGen/modern/`, `apply` поставил `lattice-0d1ab158.png`; снимок корня
+  `~/<папка>/WallGen/modern/`, `apply` поставил `lattice-0d1ab158.png`; снимок корня
   (`import -window root`, 4024×1920) совпадает с исходником побайтово на `DP-5` и `HDMI-0`.
   В `state.json` перед этим вручную исправлен `original_uri` на фактический фон (копия —
   `state.json.bak-2026-11-27`). Вердикт владельца по стыкам трёх панелей: «картинки сходятся» —

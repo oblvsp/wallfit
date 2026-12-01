@@ -3,11 +3,12 @@
 снимков. Правило держится этим тестом, а не памятью: конвенция — `/home/<user>/`
 и TEST-NET `192.0.2.x`.
 
-Чего скан сознательно не покрывает: голого имени личной папки (`Изображения` без
-`/Marks`) — это локализованный стандарт XDG, он живёт в коде открыто как
-`Path.home() / <папка>` и в текстах документов; подмена его на `/home/<user>/`
-ничего не приватизировала бы, а ломала бы цитаты. П. 1 рецензии 8: раньше пункт
-назывался «имя личной папки в пути» и звучал шире, чем проверял.
+С решения владельца 30.11 16:20 (рецензия 10, §14.1) список дерева ловит и голое
+имя личной папки снимков (русская локаль `XDG_PICTURES_DIR`): в коде его заменил
+runtime `settings.pictures_dir()`, в документах — плейсхолдер `~/<папка>`. В
+истории та же форма не ищется: на клоне вершины это 191 блоб из 683 (замер
+рецензента), второй `filter-repo` не согласован. Списки — `FORBIDDEN_TREE` и
+`FORBIDDEN_HISTORY`; почему они разные — там же, у определения.
 """
 
 import re
@@ -20,8 +21,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# Собрано из кусков: файл-страж сканируется собственным деревом без исключений
+# (`GuardSeesItself`), цельный литерал здесь был бы ровно той утечкой, которую
+# тест проверяет (так и вышло с `19ee5911`).
+_PICTURES = "Из" + "ображения"
+
 # Порядок: (что ищем, регулярка по байтам). Правая колонка — чем это опасно.
-FORBIDDEN = (
+FORBIDDEN_HISTORY = (
     ("домашний путь автора", rb"/home/(?!<user>)[a-z0-9._-]+/"),
     ("адрес внутренней сети",
      rb"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}"
@@ -34,16 +40,37 @@ FORBIDDEN = (
      rb"[A-Za-z0-9._%+-]+@(?:gmail|googlemail|yandex|rambler|proton)\."
      rb"[a-z]{2,}|[A-Za-z0-9._%+-]+@(?:mail|inbox|list)\.ru"),
     # склеено из двух частей: иначе этот файл сам попадает под собственный скан
-    ("прежний путь снимков", ("Изображения" + "/Marks").encode()),
+    ("прежний путь снимков", (_PICTURES + "/Marks").encode()),
 )
 
-COMPILED = [(what, re.compile(rx)) for what, rx in FORBIDDEN]
+# Дерево строже истории ровно на одну форму: голое имя личной папки. Границы —
+# по байтам UTF-8 (`\x80-\xff`), чтобы не ловить вхождение внутри слова.
+FORBIDDEN_TREE = FORBIDDEN_HISTORY + (
+    ("голое имя личной папки",
+     ("(?<![0-9A-Za-z_\\x80-\\xff])" + _PICTURES +
+      "(?![0-9A-Za-z_\\x80-\\xff])").encode()),
+)
+
+COMPILED_HISTORY = [(what, re.compile(rx)) for what, rx in FORBIDDEN_HISTORY]
+COMPILED_TREE = [(what, re.compile(rx)) for what, rx in FORBIDDEN_TREE]
+
+# Нижние границы достижимого множества (просьба 3 рецензии 30.11, §7): числа
+# пересняты 01.12 08:30:15+05 на клоне вершины (`rev-list --objects --all` +
+# `--batch-check`; коммиты — `origin/main`, теги — `git tag`) — 157 / 23 / 683.
+# Уменьшение — красное: переписывание истории молча снимало зелёный свет.
+# Поднимается тем же прогоном, что переснимает §7 брифа.
+MIN_BLOBS = 683
+MIN_COMMITS = 157
+MIN_TAGS = 23
 
 
-def scan_bytes(name: str, data: bytes) -> list:
-    """Имена того, что в этом блоке бита, в виде `файл:смещение: что`."""
+def scan_bytes(name: str, data: bytes, compiled=None) -> list:
+    """Имена того, что в этом блоке бита, в виде `файл:смещение: что`.
+
+    По умолчанию — список дерева: наружу уходит именно дерево.
+    """
     hits = []
-    for what, rx in COMPILED:
+    for what, rx in (compiled if compiled is not None else COMPILED_TREE):
         for m in rx.finditer(data):
             line = data[:m.start()].count(b"\n") + 1
             hits.append(f"{name}:{line}: {what} — {m.group()[:60]!r}")
@@ -69,7 +96,7 @@ def tracked_text_files():
 def reachable_blobs():
     """`[(sha, байты)]` достижимого истории, `{sha: путь}` и число блобов из `--batch-check`.
 
-    Один `git cat-file --batch`, а не цикл из 668 вызовов: на всём клоне это 0,15 с.
+    Один `git cat-file --batch`, а не цикл из 683 вызовов: на всём клоне это 0,15 с.
     Число отдаётся отдельно — сверить с парсеным потоком, иначе обрезанный вывод дал
     бы зелёный свет молча.
     """
@@ -105,7 +132,7 @@ def reachable_blobs():
 
 class HistoryHygiene(unittest.TestCase):
     """Рецензия 8, §7: обещание «история чиста» защищалось ручным прогоном, то есть
-    могло протухнуть молча. Тот же `FORBIDDEN` по всем достижимым блобам клона.
+    могло протухнуть молча. Тот же `FORBIDDEN_HISTORY` по всем достижимым блобам клона.
 
     Исключение — блобы самого этого файла-стража: в прежних ревизиях канарейка была
     записана цельными литералами (шесть попаданий в `19ee5911`), и это учебная приманка,
@@ -121,7 +148,7 @@ class HistoryHygiene(unittest.TestCase):
         self.assertGreater(listed, 500,
                            f"блобов всего {listed}: скан не мог ничего увидеть")
         outside = [(sha, hit) for sha, body in blobs if paths.get(sha) != self.GUARD
-                   for hit in scan_bytes(sha[:8], body)]
+                   for hit in scan_bytes(sha[:8], body, COMPILED_HISTORY)]
         self.assertEqual(outside, [], f"личное в истории вне стража: {outside}")
 
 
@@ -129,7 +156,7 @@ class PublicHygiene(unittest.TestCase):
     def test_tracked_files_carry_no_personal_traces(self):
         hits = []
         for name, data in tracked_text_files():
-            hits += scan_bytes(name, data)
+            hits += scan_bytes(name, data, COMPILED_TREE)
         self.assertEqual(hits, [], "в отслеживаемом дереве личные следы:\n" + "\n".join(hits))
 
 
@@ -154,12 +181,16 @@ class GuardWorks(unittest.TestCase):
                   b"key sk-" + b"abcdefghijklmnop" + b"qrstuvwxy0\n"
                   b"-----BEGIN RSA " + b"PRIVATE KEY-----\n"
                   b"mail me at someone@" + b"gmail.com or someone@" + b"mail.ru\n"
-                  b"cp shot " + ("Изображения" + "/Marks").encode() + b"/a.png\n")
-        hits = scan_bytes("canary", canary)
+                  b"cp shot " + (_PICTURES + "/Marks").encode() + b"/a.png\n")
+        hits = scan_bytes("canary", canary, COMPILED_TREE)
         found = {h.split(": ", 1)[1].split(" — ")[0] for h in hits}
         self.assertEqual(found, {"домашний путь автора", "адрес внутренней сети",
                                  "ключ в форматном виде", "личная почта",
-                                 "прежний путь снимков"}, hits)
+                                 "прежний путь снимков", "голое имя личной папки"}, hits)
+        hist = scan_bytes("canary", canary, COMPILED_HISTORY)
+        self.assertEqual({h.split(": ", 1)[1].split(" — ")[0] for h in hist},
+                         found - {"голое имя личной папки"},
+                         "список истории поймал то, чего обещал не ловить")
 
     def test_the_sanitized_forms_pass(self):
         ok = ("cd /home/<user>/Документы/wallfit\n"
@@ -167,6 +198,45 @@ class GuardWorks(unittest.TestCase):
               "task-by-task and hover:sk-xs\n"
               "oblvsp@users.noreply.github.com, example@example.com\n").encode()
         self.assertEqual(scan_bytes("ok", ok), [])
+
+
+class GuardListsSplit(unittest.TestCase):
+    """Решение владельца 30.11 16:20 (§14.1): guard дерева ловит голое имя личной
+    папки, guard истории — прежние пять форм. Один общий список не годится: в
+    истории это 191 блоб из 683 (замер рецензента), то есть второй `filter-repo`.
+    Дерево же после правки 01.12 имени не содержит ни в коде, ни в документах.
+    """
+
+    BARE = "Из" + "ображения"
+
+    def test_the_tree_list_flags_the_bare_folder_name(self):
+        hits = scan_bytes("x", ("wall_dir = home / '" + self.BARE + "'").encode(), COMPILED_TREE)
+        self.assertTrue(hits, "дерево пропускает голое имя личной папки")
+
+    def test_the_history_list_still_does_not(self):
+        hits = scan_bytes("x", ("wall_dir = home / '" + self.BARE + "'").encode(), COMPILED_HISTORY)
+        self.assertEqual(hits, [], "в историю закралась форма, которую она не обещала ловить")
+
+    def test_the_reachable_set_is_not_smaller_than_documented(self):
+        """Просьба 3 рецензии 30.11 (§7): переписывание истории молча снимает
+        зелёный свет. Числа достижимого множества зафиксированы — уменьшение
+        красно. Рост (новые коммиты круга) — зелёный, нижняя граница поднимается
+        тем же прогоном, что переснимает §7 брифа."""
+        _, _, listed = reachable_blobs()
+        self.assertGreaterEqual(listed, MIN_BLOBS,
+                                f"блобов {listed} < {MIN_BLOBS}: множество достижимого "
+                                "сузилось — проверка истории протухла молча")
+        def _git(*args, check=False):
+            return subprocess.run(["git", "-C", str(ROOT), *args],
+                                  capture_output=True, text=True, check=check)
+        got = _git("rev-list", "--count", "origin/main")
+        if got.returncode != 0:
+            got = _git("rev-list", "--count", "--all")
+        self.assertGreaterEqual(int(got.stdout), MIN_COMMITS,
+                                f"коммитов {got.stdout.strip()} < документированных {MIN_COMMITS}")
+        tags = len(_git("tag").stdout.splitlines())
+        self.assertGreaterEqual(tags, MIN_TAGS,
+                                f"тегов {tags} < документированных {MIN_TAGS}")
 
 
 if __name__ == "__main__":
