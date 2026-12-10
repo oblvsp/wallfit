@@ -124,7 +124,18 @@ Ran 479 tests in 461.114s
 FAILED (errors=1, skipped=4)
 ```
 
-Единственная ошибка — известное Xvfb-отклонение `test_owner_edits_2811c.WindowDeck.test_the_status_row_survives_a_missing_layout` (`WallfitGeometry rc 4`), оно же в базовой линии 420 тестов.
+Единственная ошибка — известное Xvfb-отклонение `test_owner_edits_2811c.WindowDeck.test_the_status_row_survives_a_missing_layout` (`WallfitGeometry rc 4`). Проверено, что оно предсуществующее, а не из этой ветки, — тот же тест в основной копии на `main` (`fec2c6d`):
+
+```
+$ timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" python3 -m unittest \
+    tests.test_owner_edits_2811c.WindowDeck.test_the_status_row_survives_a_missing_layout
+Ran 1 test in 1.868s
+FAILED (errors=1)
+```
+
+Причина измерена: под `xvfb-run` `xrandr` отдаёт виртуальный экран 1280×800, а файл раскладки содержит DP-5/DP-2/HDMI-0 — отсюда «в файле раскладки есть, живьём не подключён» по трём коннекторам и «screen: живой стол знает этот монитор, файл раскладки — нет». Тест обращается к состоянию стола намеренно (`wallfit.probe(wallfit.monitors_file())`), поэтому красен на Xvfb независимо от кода ветки.
+
+Промер 11.12 00:08:19 → 00:15:34 (+05) уложился в 434.860 с; прежний запуск был снят внешним таймаутом до итоговой строки — зависания теста нет.
 
 ## Шаг 6. Стол — не выполнен
 
