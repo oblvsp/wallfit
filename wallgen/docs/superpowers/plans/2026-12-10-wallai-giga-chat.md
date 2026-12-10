@@ -2237,8 +2237,12 @@ node scripts/giga_sweep.mjs --dir "$(./wallgenctl ai path ai live3)"
 ./wallgenctl ai status --batch live3 --json | tee /tmp/live3-status.json
 ```
 Expected: `"ok": 18`; при `refused > 0` — повтор той же команды свипа (resume берёт
-неготовые). Ориентир по времени: 25–139 с на кадр, то есть 18 кадров ≈ 8–42 мин. Прогон — вне
-окна 08:00–17:30 и при пустом `pgrep -f 'node .*giga_sweep.mjs'`.
+неготовые). Ориентир по времени: 25–139 с на кадр, то есть 18 кадров ≈ 8–42 мин. Прогон — в окно 08:00–17:30
+(когда владельца нет за ноутбуком) и при пустом `pgrep -f 'node .*giga_sweep.mjs'`.
+
+Правка 10.12 23:50: прежде здесь стояло «вне окна 08:00–17:30» — наоборот к правилу
+владельца (живой стол трогают, когда владельца за ним нет). Фактически свип шёл
+22:31–23:31, то есть вне окна; стола он не касался — только своё окно браузера.
 
 - [x] **Step 3: Метрики кадров**
 
@@ -2297,7 +2301,7 @@ Expected: `3` до и `3` после.
 трёх мониторов (вне 08:00–17:30), снять `gsettings`-фон обратно на прежний файл. Это
 единственный шаг всего плана, который трогает рабочий стол.
 
-- [ ] **Step 7: Полный набор тестов**
+- [x] **Step 7: Полный набор тестов**
 
 ```bash
 xvfb-run -a -s "-screen 0 1280x800x24" python3 -m unittest discover -s tests -t .
@@ -2305,14 +2309,14 @@ xvfb-run -a -s "-screen 0 1280x800x24" python3 -m unittest discover -s tests -t 
 Expected: `Ran ≥ 461 tests` (420 базовых + новые), `FAILED (errors=1)` с единственным
 известным Xvfb-отклонением из Global Constraints; `test_public_hygiene` — зелёный.
 
-- [ ] **Step 8: Журнал**
+- [x] **Step 8: Журнал**
 
 В `docs/superpowers/plans/2026-12-10-wallai-run-log.md`: хеш HEAD, вывод `Ran N tests in T s`,
 числа шага 2 (`ok`/`refused`/`failed`, медиана `ms`), медианы `std`/`spread`/`diff_mean` из
 шага 3, доли кропа из шага 4, два счётчика шага 5, `md5sum` одного холста, время прогона.
 Только вывод команд; ничего расчётного.
 
-- [ ] **Step 9: Коммит**
+- [x] **Step 9: Коммит**
 
 ```bash
 git add docs/superpowers/plans/2026-12-10-wallai-run-log.md memory-bank/progress.md
