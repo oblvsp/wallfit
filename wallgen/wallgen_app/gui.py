@@ -17,6 +17,9 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -1964,18 +1967,81 @@ class MainWindow(Gtk.ApplicationWindow):
     def _build_ai_section(self):
         box = self.sections["ai"]
         box.pack_start(
-            self._label("AI-бэкенд не подключён: генерировать нечем, здесь нет ни сети, ни "
-                        "моделей. Поля сохраняются в конфиг и переживут перезапуск окна."),
+            self._label("Кадр приносит внешний чат: AI-бэкенд не подключён внутри окна, "
+                        "сети здесь нет. Поля сохраняются в конфиг, кнопка «свип» запускает "
+                        "браузер и не ждёт его."),
             False, False, 0)
-        self.ai_provider_entry = self._ai_field(box, "провайдер", "например, ollama", "ai_provider")
-        self.ai_model_entry = self._ai_field(box, "модель", "например, sd-turbo", "ai_model")
-        self.ai_prompt_entry = self._ai_field(box, "промпт", "что рисовать", "ai_prompt")
+        self.ai_provider_entry = self._ai_field(box, "провайдер", "giga.chat (web)", "ai_provider")
+        self.ai_model_entry = self._ai_field(box, "модель", "Кандинский 3.1", "ai_model")
+        self.ai_prompts_entry = self._ai_field(box, "промпты", "prompts.jsonl", "ai_prompts")
+        self.ai_batch_entry = self._ai_field(box, "пакет", "имя пакета", "ai_batch")
+        self.ai_prompt_entry = self._ai_field(box, "подпись", "что рисуем", "ai_prompt")
         self.ai_size_entry = self._ai_field(box, "размер", "например, 4024x1920", "ai_size")
-        run = Gtk.Button(label="сгенерировать через AI")
-        run.set_sensitive(False)
-        run.set_tooltip_text("кнопка станет активна, когда появится бэкенд")
-        self.ai_run_btn = run
-        box.pack_start(run, False, False, 0)
+
+        self.ai_plan_btn = Gtk.Button(label="план пакета")
+        self.ai_plan_btn.connect("clicked", self._on_ai_plan)
+        self.ai_sweep_btn = Gtk.Button(label="свип (браузер)")
+        self.ai_sweep_btn.connect("clicked", self._on_ai_sweep)
+        self.ai_pack_btn = Gtk.Button(label="упаковать в обои")
+        self.ai_pack_btn.get_style_context().add_class("suggested-action")
+        self.ai_pack_btn.connect("clicked", self._on_ai_pack)
+        # Три кнопки одной строкой выносят рельс за 340 px (замер: min 391).
+        self._row(box, self.ai_plan_btn, self.ai_sweep_btn)
+        self._row(box, self.ai_pack_btn)
+
+        self.ai_status_label = self._label("", "mono")
+        box.pack_start(self.ai_status_label, False, False, 0)
+        self.ai_sweep_btn.set_sensitive(bool(shutil.which("node")))
+        self.ai_sweep_btn.set_tooltip_text(
+            "нужен node и открытая вкладка giga.chat в Chromium 158: логин и капча — за вами")
+        self._ai_refresh_status()
+
+    def _ai_batch(self) -> str:
+        return self.ai_batch_entry.get_text().strip() or "gui"
+
+    def _on_ai_plan(self, *_):
+        from . import ai
+        try:
+            _, out = ai.make_plan(self.cfg, Path(os.path.expanduser(
+                self.ai_prompts_entry.get_text().strip())), self._ai_batch(),
+                ai.desk_sizes(wallfit.probe()))
+            self.ai_status_label.set_text(f"план записан: {out.name}")
+        except (ai.AiPlanError, ai.AiGeometryError, wallfit.WallfitMissing) as exc:
+            self.ai_status_label.set_text(f"план не собран: {exc}")
+        save_config(self.cfg)
+
+    def _on_ai_sweep(self, *_):
+        from . import ai
+        script = Path(__file__).resolve().parents[1] / "scripts" / "giga_sweep.mjs"
+        if not script.is_file():
+            self.ai_status_label.set_text(f"нет скрипта свипа: {script}")
+            return
+        subprocess.Popen(["node", str(script), "--dir", str(ai.batch_dir(self.cfg, self._ai_batch()))])
+        self.ai_status_label.set_text("свип запущен, статус обновится сам")
+
+    def _ai_refresh_status(self):
+        from . import ai
+        try:
+            got = ai.package_status(self.cfg, self._ai_batch())
+        except ai.AiPlanError as exc:
+            self.ai_status_label.set_text(str(exc))
+            return
+        self.ai_status_label.set_text(
+            f"{got['ok']}/{got['jobs']} кадров · отказов {got['refused']} · аварий {got['failed']}")
+
+    def _on_ai_pack(self, *_):
+        from . import ai
+        try:
+            lines, failed = ai.pack_batch(self.cfg, self._ai_batch(), wallfit.probe())
+        except (ai.AiPlanError, ai.AiGeometryError, wallfit.WallfitMissing) as exc:
+            self.ai_status_label.set_text(f"упаковка не вышла: {exc}")
+            return
+        for line in lines:
+            print(line)
+        self._ai_refresh_status()
+        self.refresh_library()
+        if failed:
+            self.ai_status_label.set_text(f"собрано, отказов {failed}")
 
     def _ai_field(self, box, label_text, placeholder, key):
         """Поле wallai: значение принадлежит конфигу, а не виджету.

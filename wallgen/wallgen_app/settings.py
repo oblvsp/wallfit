@@ -90,6 +90,8 @@ class Config:
     ai_model: str = ""
     ai_prompt: str = ""
     ai_size: str = ""
+    ai_batch: str = ""
+    ai_prompts: str = ""
 
     @property
     def wall_path(self) -> Path:

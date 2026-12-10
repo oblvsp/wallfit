@@ -80,14 +80,14 @@ class ModesTest(unittest.TestCase):
         self.assertIn(win.style_combo, walked)
 
     def test_the_ai_page_says_the_backend_is_missing(self):
-        """Заглушка обязана быть честной: поля есть, обещания генерации нет."""
+        """Честность страницы: кадр приносит внешний чат, внутри окна сети нет."""
         win = self.make_window()
         page = win.pages.get_child_by_name("wallai")
         texts = " ".join(w.get_text() for w in _walk(page, self.Gtk)
                          if isinstance(w, self.Gtk.Label) and w.get_text()).lower()
         self.assertIn("не подключ", texts)
-        self.assertFalse(win.ai_run_btn.get_sensitive(),
-                         "кнопка AI активна, хотя бэкенда нет")
+        self.assertTrue(win.ai_pack_btn.get_sensitive(),
+                        "упаковка готовых кадров не требует сети и обязана быть доступна")
 
     # ------------------------------------------------------- переключатель
 
