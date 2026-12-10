@@ -351,3 +351,90 @@ def compose_scene(
         tmp.replace(out)
     return {"id": sid, "path": str(out), "size": [desk.canvas_w, desk.canvas_h],
             "panels": rows, "dry": dry}
+
+
+_BATCH_RX = re.compile(r"[0-9A-Za-zА-Яа-я][0-9A-Za-zА-Яа-я_.-]{0,63}")
+# первая позиция — без дефиса и точки: ".." и ".hidden" не должны стать именем пакета
+
+
+def batch_dir(cfg: Config, batch: str) -> Path:
+    """Папка пакета внутри каталога обоев; имя — безопасный сегмент пути."""
+    if not _BATCH_RX.fullmatch(str(batch or "")):
+        raise AiPlanError(f"некорректное имя пакета: {batch!r}")
+    return cfg.wall_path / "ai" / batch
+
+
+def read_prompts(path: Path) -> list[dict]:
+    path = Path(path)
+    if not path.is_file():
+        raise AiPlanError(f"нет файла промптов: {path}")
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()]
+
+
+def make_plan(cfg: Config, src: Path, batch: str, sizes: dict[str, tuple[int, int]],
+              panels: tuple[str, ...] = PANEL_ORDER,
+              limit: int | None = None) -> tuple[list[Job], Path]:
+    jobs = plan_jobs(read_prompts(src), sizes, panels=panels, limit=limit)
+    out = batch_dir(cfg, batch) / "jobs.jsonl"
+    write_jobs(out, jobs)
+    return jobs, out
+
+
+def package_status(cfg: Config, batch: str) -> dict:
+    dir_ = batch_dir(cfg, batch)
+    plan = dir_ / "jobs.jsonl"
+    jobs = read_jobs(plan) if plan.is_file() else []
+    return {"batch": batch, "dir": str(dir_), **counts(jobs, read_manifest(dir_ / "manifest.jsonl"), dir_ / "raw")}
+
+
+def scene_slugs(jobs: list[Job]) -> dict[int, str]:
+    return {j.id: j.slug for j in jobs}
+
+
+def prompt_shas(jobs: list[Job]) -> dict[int, str]:
+    """Отпечаток промптов сюжета — чтобы пакет можно было опознать по холсту."""
+    blobs: dict[int, list[str]] = {}
+    for job in jobs:
+        blobs.setdefault(job.id, []).append(job.job + "\0" + job.prompt)
+    return {sid: hashlib.sha256("\n".join(v).encode("utf-8")).hexdigest()[:16]
+            for sid, v in blobs.items()}
+
+
+def scene_sources(batch: Path, jobs: list[Job], frames: dict[str, Frame]) -> dict[int, dict[str, Path]]:
+    """Готовые кадры по сюжетам: ref, если скачан, иначе base. Неполный сюжет выпадает."""
+    raw = Path(batch) / "raw"
+    out: dict[int, dict[str, Path]] = {}
+    for job in jobs:
+        frame = frames.get(job.job)
+        if not is_done(frame, raw):
+            continue
+        scene = out.setdefault(job.id, {})
+        if job.stage == "ref" or job.panel not in scene:
+            scene[job.panel] = raw / frame.name
+    return {sid: panels for sid, panels in out.items() if set(panels) == set(PANEL_ORDER)}
+
+
+def pack_batch(cfg: Config, batch: str, desk: wallfit.Desk, only: set[int] | None = None,
+               dry: bool = False, max_crop: float = MAX_CROP) -> tuple[list[str], int]:
+    """Собрать все полные сюжеты пакета. Возвращает строки отчёта и число отказов."""
+    dir_ = batch_dir(cfg, batch)
+    jobs = read_jobs(dir_ / "jobs.jsonl")
+    scenes = scene_sources(dir_, jobs, read_manifest(dir_ / "manifest.jsonl"))
+    slugs, shas = scene_slugs(jobs), prompt_shas(jobs)
+    lines, failed = [], 0
+    for sid in sorted(scenes):
+        if only and sid not in only:
+            continue
+        try:
+            res = compose_scene(cfg, batch, desk, scenes[sid], slugs.get(sid, ""),
+                                prompt_sha=shas.get(sid, ""), dry=dry, max_crop=max_crop)
+        except AiGeometryError as exc:
+            failed += 1
+            lines.append(f"ошибка: f{sid:02d}: {exc}")
+            continue
+        crops = " ".join(f"{p['panel']} {p['crop_pct']:.1f}%" for p in res["panels"])
+        lines.append(f"f{sid:02d} {slugs.get(sid, ''):22s} кроп: {crops} → {res['path']}")
+    if not scenes:
+        raise AiPlanError(f"в пакете {batch} нет ни одного готового кадра")
+    return lines, failed
