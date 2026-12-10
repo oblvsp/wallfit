@@ -137,14 +137,56 @@ FAILED (errors=1)
 
 Промер 11.12 00:08:19 → 00:15:34 (+05) уложился в 434.860 с; прежний запуск был снят внешним таймаутом до итоговой строки — зависания теста нет.
 
-## Шаг 6. Стол — перенесён владельцем в окно 11.12
+## Шаг 6. Стол — выполнен 11.12 00:5x (окно снято словом владельца)
 
-`apply` отложен решением владельца (11.12 00:3x) до окна 08:00–17:30 YEKT, когда владельца нет за ноутбуком; в 00:2x владелец был за машиной, поэтому шаг не исполнен. Приёмка подготовлена: `Gdk.pixbuf_get_from_window(root, 0, 0, 4024, 1920)` отдаёт всё полотно (замер 23:18, три выборки), прежний фон зафиксирован:
+Отложено решением владельца на 10.12 00:3x до окна 08:00–17:30; исполнено в 00:5x после слов владельца
+«Я ухожу от компьютера. Делай, что нужно, не дожидаясь окна». Снимки — `Gdk.pixbuf_get_from_window(root,
+0, 0, 4024, 1920)` (полотно = геометрия `xdpyinfo`: 4024×1920, `picture-options: 'spanned'`).
+
+До: `current_path()` и `gsettings picture-uri` указывают на прежний фон, живой `config.json` не тронут
+(mtime 18:34 — раньше начала работы):
 
 ```
 $ python3 -c "from wallgen_app import desktop; print(desktop.current_path())"
 ~/<папка>/WallGen/sliced/f27-koi-ripples-desk.png
+$ python3 /tmp/desk_metrics.py step6-before.png
+{"file": "step6-before.png", "size": [4024, 1920], "grain": 26.97, "std": 23.1, "spread": 33.0}
 ```
+
+Применение холста `f01` из основной копии (уже со слитым `main`):
+
+```
+$ ./wallgenctl apply "$(./wallgenctl ai path sliced)/ai-live3-f01-sun-disc-dawn-7df20140.png"
+применено: file://…/WallGen/sliced/ai-live3-f01-sun-disc-dawn-7df20140.png   # rc 0
+$ python3 /tmp/desk_metrics.py step6-after.png
+{"file": "step6-after.png", "size": [4024, 1920], "grain": 3.13, "std": 89.0, "spread": 230.0}
+$ python3 /tmp/desk_metrics.py step6-after.png "$(./wallgenctl ai path sliced)/ai-live3-f01-sun-disc-dawn-7df20140.png"
+{"size": [4024, 1920], "shape": [1920, 4024], "diff_mean": 1.58, "diff_frac_gt8_pct": 1.1}
+$ python3 /tmp/desk_metrics.py step6-after.png step6-before.png
+{"shape": [1920, 4024], "diff_mean": 107.98, "diff_frac_gt8_pct": 68.8}
+```
+
+То есть на столе лежит собранный холст 1:1: `diff_mean` против файла холста 1,58 при 1,1 % пикселей
+выше 8 (остаток — панель и курсор поверх обоев), против снимка «до» — 107,98 и 68,8 %. Холст 4024×1920
+совпадает с полотном, поэтому сравнение идёт без ресемплинга.
+
+Возврат прежнего фона:
+
+```
+$ ./wallgenctl apply ~/<папка>/WallGen/sliced/f27-koi-ripples-desk.png
+$ python3 -c "from wallgen_app import desktop; print(desktop.current_path())"
+~/<папка>/WallGen/sliced/f27-koi-ripples-desk.png
+$ python3 /tmp/desk_metrics.py step6-restored2.png ~/<папка>/WallGen/sliced/f27-koi-ripples-desk.png
+{"shape": [1920, 4024], "diff_mean": 0.3, "diff_frac_gt8_pct": 1.1}
+```
+
+Стол вернулся к `f27` с точностью 0,30 средней разницы. Отдельная запись про дефект процедуры: первая
+попытка возврата передала путь, собранный как `…/sliced/../sliced/f27-…`, и `current_path()` вернул его
+дословно — путь разрешается в тот же файл, но вид неуточнённый; повторил `apply` каноническим путём.
+Сравнение «after vs before» (68,8 %) не равно нулю не из-за обоев: на снимке «до» поверх обоев было окно
+(`grain` 26,97 против 5,92 на чистом фоне), поэтому оно меряет и изменения интерфейса.
+
+Доказательства (4 снимка полотна, 10 МБ) — `~/.cache/wallgen-evidence/2026-12-11-step6/`, вне репозитория.
 
 ## Финализация ветки
 
@@ -156,4 +198,41 @@ $ timeout 180 git push -u origin feat/wallai-giga-chat
 ```
 
 В PR вместе с 23 коммитами ветки ушли 3 файла из коммита `4ad2468` (`.preflight`, `migrate-legacy`, `schedule`), которого не было в `origin/main` — отсюда 26 файлов против 23 в локальном диффе относительно `main`. `origin/main` остаётся на `b32d1dc`: коммит `fec2c6d` локального `main` не пушился, при его слиянии единственный конфликт — файл спеки.
+
+### PR слит и локальный `main` синхронизирован (11.12)
+
+```
+$ gh api repos/oblvsp/wallfit/pulls/1 -q '.state, .merged, .merge_commit_sha'
+closed  true  196f1af…                      # merged_at 2026-12-10T19:37:41Z (+05 = 00:37)
+$ git diff --stat bce8c52 196f1af           # что добавил merge на GitHub
+                                             # (пусто: дерево = дерево ветки)
+$ git merge --no-ff origin/main            # в основной копии репозитория, ветка main
+КОНФЛИКТ (содержимое): …/specs/2026-12-10-wallai-giga-chat-design.md
+$ git checkout origin/main -- <спека> && git commit --no-edit
+$ git diff --stat 196f1af HEAD             # (пусто)
+$ git push origin main
+   196f1af..0f8ad77  main -> main
+```
+
+Единственный конфликт — файл спеки, разрешён версией слитой ветки; потерянных строк нет:
+`git diff fec2c6d 196f1af -- <спека>` = +21/−6, и все 6 «−» — это ровно переписанные формулировки
+(абсолютный гейт зерна, «вне окна», две фразы отказа), а `--only`, `ai path` и плейсхолдеры
+`~/<папка>/` в слитой версии присутствуют. Итог: `origin/main` = локальный `main` = `0f8ad77`,
+расхождение `0 / 0`, `git ls-remote origin refs/heads/main` = `0f8ad77`.
+
+Проверка из основной копии (`Python 3.12.3`), откуда работает `~/.local/bin/wallgenctl`:
+
+```
+$ ls -l wallgen_app/ai.py                     # 19249 байт — кода раньше в main-копии не было
+$ python3 -m unittest tests.test_public_hygiene tests.test_ai_manifest tests.test_ai_plan \
+    tests.test_ai_pack tests.test_ai_batch tests.test_ai_cli
+Ran 64 tests in 9.462s
+OK
+$ ./wallgenctl ai status --batch live3
+пакет live3: 18 job'ов — готово 17, отказ содержимого 0, аварии 1, не запускалось 0
+```
+
+Полный набор на `0f8ad77` не перезапускался: `git diff --stat 196f1af 0f8ad77` пуст, то есть дерево
+совпадает с `bce8c52`, где мерялось `Ran 479 tests in 434.860s`, `FAILED (errors=1, skipped=4)`.
+
 
