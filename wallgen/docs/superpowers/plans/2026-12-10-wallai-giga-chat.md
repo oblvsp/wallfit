@@ -1620,6 +1620,7 @@ export async function attach(filter = 'giga.chat') {
     pending.set(id, (msg) => (msg.error
       ? rej(new Error(`${method}: ${JSON.stringify(msg.error).slice(0, 200)}`))
       : ok(msg.result)));
+    ws.send(JSON.stringify({ id, method, params }));
     setTimeout(() => { if (pending.has(id)) { pending.delete(id); rej(new Error(`${method} без ответа 60 с`)); } }, 60000);
   });
   await send('Runtime.enable');
@@ -1873,7 +1874,7 @@ Expected: `rc=2` с подсказкой про `--dir`.
 обход `/proc` с требованием `argv[0]=node` и исключением себя со всеми предками.
 Проверено в обе стороны: без `--dir` → `rc=2`, при живом втором свипе → `rc=3` с pid.
 
-- [ ] **Step 4: Живой один кадр**
+- [x] **Step 4: Живой один кадр**
 
 Владелец держит открытую вкладку `giga.chat` в Chromium 158 (логин и капча — только его руки).
 
@@ -1886,6 +1887,11 @@ Expected: одна строка `{"job":"f01C-base","status":"ok","ms":…,"w":�
 `"ok": 1, "jobs": 6`. Если `refused` — повторить ту же команду свипа (resume пропустит
 готовые job'ы и возьмётся за этот же). Если `not-sent`/`timeout` — посмотреть снимок окна
 (`DISPLAY=:0 import -window $(DISPLAY=:0 wmctrl -l | grep -i chrom | awk '{print $1}') /tmp/sweep.png`) и прочитать, что на самом деле на экране.
+
+Пройдено 10.12.2026 в 22:26 (пакет `live1`, `--limit 1`): кадр `f01L-base` вышел за 95.2 с,
+`1824×2272` (0.803 ≈ 4:5 у левой панели 1024×1280), 280 832 байт. Первая же живая попытка
+вскрыла дефект плана: в `send()` не было `ws.send(...)` — клиент ждал ответа на сообщение,
+которое не отправил (`Runtime.enable без ответа 60 с`). Правка в блоке шага 1.
 
 - [ ] **Step 5: Коммит**
 
