@@ -267,3 +267,21 @@
   зависят от того, как сложились `y` и высоты панелей.
 - Классический движок рамки и верха не учитывает: каждый монитор — отдельная сцена, сверенная с
   апстримом попиксельно.
+
+## WallAI через giga.chat: базовая линия перед правками (10.12 21:44)
+
+Стенд: worktree `.worktrees/wallai` (ветка `feat/wallai-giga-chat`, база `519bc2f`),
+`xvfb-run -a -s "-screen 0 1280x800x24" python3 -m unittest discover -s tests -t .`.
+
+- `Ran 420 tests in 468.653s`, `FAILED (errors=1, skipped=4)`.
+- Единственная ошибка — `test_owner_edits_2811c.WindowDeck.test_the_status_row_survives_a_missing_layout`:
+  тест зовёт живой `wallfit.probe()`, а под Xvfb живой стол — это `screen` вместо DP-5/DP-2/HDMI-0,
+  отсюда `WallfitGeometry rc 4` («файл раскладки отстаёт от живого стола»). Это известное
+  отклонение стенда, а не регрессия: на ноутбуке без Xvfb тест зелёный.
+- `skipped=4` — GUI-тесты без дисплея и прочее; счётчик держится.
+- Прогон 10.12 21:13 в рабочем дереве давал ещё и `failures=1`: страж приватности
+  `test_public_hygiene` ловил голое имя личной папки снимков в спеке WallAI. Правка спеки
+  (плейсхолдер `~/<папка>`) снимает его; в этом прогоне страж зелёный.
+- Счётчик тестов после задач WallAI не должен падать ниже `420 + N_новых`; план —
+  `docs/superpowers/plans/2026-12-10-wallai-giga-chat.md`, спека —
+  `docs/superpowers/specs/2026-12-10-wallai-giga-chat-design.md`.
