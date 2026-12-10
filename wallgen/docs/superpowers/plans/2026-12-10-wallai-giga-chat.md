@@ -2115,18 +2115,20 @@ git commit -m "feat(wallai): страница wallai собирает план, 
 ### Task 11: Документация и честный контракт «без сети»
 
 **Files:**
-- Modify: `README.md` (раздел про сеть + новый раздел), `memory-bank/techContext.md`, `memory-bank/activeContext.md`
+- Modify: `README.md` (шапка, таблица стека, описание страницы, «Требования», таблица конфига,
+  новый раздел «WallAI»), `memory-bank/techContext.md`, `memory-bank/activeContext.md`,
+  `memory-bank/projectbrief.md` (там же абзац «без сети» — иначе документы расходятся)
 
 **Interfaces:**
 - Consumes: готовые команды `wallgenctl ai …`.
 - Produces: формулировка, которая не врёт после появления свипа, и описание пакетов WallAI.
 
-- [ ] **Step 1: Найти, что именно обещает README**
+- [x] **Step 1: Найти, что именно обещает README**
 
 Run: `grep -n "сеть, GPU\|без сети\|ML не используются" README.md`
 Expected: строки вида «сеть, GPU и ML не используются вообще».
 
-- [ ] **Step 2: Переформулировать на два утверждения**
+- [x] **Step 2: Переформулировать на два утверждения**
 
 Абсолютное обещание заменить на (точные строки подогнать по месту, смысл — дословно):
 
@@ -2136,7 +2138,7 @@ Expected: строки вида «сеть, GPU и ML не используют�
 веб-чата — его запускает человек; в `tick` и в systemd-таймере сети нет.
 ```
 
-- [ ] **Step 3: Раздел «WallAI» в README**
+- [x] **Step 3: Раздел «WallAI» в README**
 
 Коротко: что нужно (открытая вкладка `giga.chat`, `node`), пять команд
 (`ai plan`, свип через `scripts/giga_sweep.mjs --dir "$(wallgenctl ai path ai <batch>)"`,
@@ -2146,7 +2148,7 @@ Expected: строки вида «сеть, GPU и ML не используют�
 1920×1080 → 16:9, 1080×1920 → 9:16) и честная доля отказов содержимого (~14 % на попытку
 по зонду 10.12, лечится повтором).
 
-- [ ] **Step 4: memory-bank**
+- [x] **Step 4: memory-bank**
 
 `activeContext.md` — состояние: спека `519bc2f`, этот план, ссылки на коммиты задач;
 `techContext.md` — замеренные свойства чата (пропорция только текстом, прямой неподписанный
@@ -2156,7 +2158,8 @@ JPG 184–286 КБ без EXIF) со ссылкой на спеку §2.
 - [ ] **Step 5: Коммит**
 
 ```bash
-git add README.md memory-bank/techContext.md memory-bank/activeContext.md
+git add README.md memory-bank/techContext.md memory-bank/activeContext.md \
+    memory-bank/projectbrief.md
 git commit -m "docs(wallai): контракт без сети переформулирован, команды и замеры чата"
 ```
 
