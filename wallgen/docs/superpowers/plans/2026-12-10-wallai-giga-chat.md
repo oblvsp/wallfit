@@ -1589,7 +1589,7 @@ git commit -m "tools(wallai): метрики кадров по методике 
 - Consumes: `<dir>/jobs.jsonl` (задача 2), CDP `http://127.0.0.1:9333`, вкладка `giga.chat`, скрытый `input[type=file]` (accept содержит `image/jpeg`), кнопка «Остановить» как признак генерации, строка отказа «Не удалось сгенерировать изображение».
 - Produces: `<dir>/manifest.jsonl` со строками под `ai.Frame` (поля — задача 3) и файлы `<dir>/raw/<job>.jpg`.
 
-- [ ] **Step 1: Написать библиотеку CDP**
+- [x] **Step 1: Написать библиотеку CDP**
 
 `scripts/giga-lib.mjs`:
 
@@ -1635,7 +1635,7 @@ export async function attach(filter = 'giga.chat') {
 }
 ```
 
-- [ ] **Step 2: Написать свип**
+- [x] **Step 2: Написать свип**
 
 `scripts/giga_sweep.mjs`:
 
@@ -1643,7 +1643,6 @@ export async function attach(filter = 'giga.chat') {
 #!/usr/bin/env node
 // Прогон jobs.jsonl через открытый чат giga.chat: один job = один вызов, один кадр = одна строка манифеста.
 // Сеть и браузер живут здесь; Python-ядро WallGen их не видит вовсе.
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { attach, sleep } from './giga-lib.mjs';
@@ -1655,12 +1654,40 @@ const flag = (name, def = null) => {
   return i >= 0 ? argv[i + 1] : def;
 };
 
+function selfAndAncestors() {
+  const chain = new Set();
+  let pid = process.pid;
+  for (let i = 0; i < 16 && pid > 1; i += 1) {
+    chain.add(pid);
+    let st = '';
+    try { st = fs.readFileSync(`/proc/${pid}/status`, 'utf8'); } catch { break; }
+    const m = st.match(/^PPid:\s+(\d+)/m);
+    pid = m ? Number(m[1]) : 0;
+  }
+  return chain;
+}
+
+function otherSweeps() {
+  // pgrep -f по имени скрипта ловит и шелл, который эту команду запустил: сопоставляем
+  // argv[0]=node с путём к свипу и исключаем себя со всеми предками.
+  const mine = selfAndAncestors();
+  const out = [];
+  for (const name of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue;
+    const pid = Number(name);
+    if (mine.has(pid)) continue;
+    let argv;
+    try { argv = fs.readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0').filter(Boolean); }
+    catch { continue; }
+    if (!argv.length || !path.basename(argv[0]).startsWith('node')) continue;
+    if (argv.some((a) => a.endsWith('scripts/giga_sweep.mjs'))) out.push(pid);
+  }
+  return out;
+}
+
 function guardSingleRun() {
   // Два прогона на одной вкладке рассинхронивают счётчик кадров: проверка, а не привычка.
-  let out = '';
-  try { out = execFileSync('pgrep', ['-f', 'giga_sweep.mjs'], { encoding: 'utf8' }); }
-  catch { return; }                       // pgrep без попаданий = rc 1, это норма
-  const others = out.trim().split('\n').filter((p) => p && p !== String(process.pid));
+  const others = otherSweeps();
   if (others.length) {
     console.error(`уже идёт другой свип (pid ${others.join(', ')}) — одна вкладка, один процесс`);
     process.exit(3);
@@ -1686,12 +1713,12 @@ const dims = (buf) => {                      // SOF0/SOF2 из JPEG: PIL при�
 };
 
 async function main() {
-  guardSingleRun();
   const dir = path.resolve(flag('dir') || '');
   if (!dir || !fs.existsSync(path.join(dir, 'jobs.jsonl'))) {
     console.error('нужен --dir <папка пакета> с jobs.jsonl (см. wallgenctl ai path ai <batch>)');
     return 2;
   }
+  guardSingleRun();
   const rawDir = path.join(dir, 'raw');
   const manifest = path.join(dir, 'manifest.jsonl');
   fs.mkdirSync(rawDir, { recursive: true });
@@ -1719,7 +1746,6 @@ async function main() {
   };
 
   const browser = await attach(flag('tab', 'giga.chat'));
-  const sha = (buf) => sha256(buf);
   let failures = 0, ran = 0;
   for (const job of jobs) {
     const had = frames();
@@ -1814,7 +1840,7 @@ async function main() {
       const [w, h] = dims(buf);
       const file = path.join(rawDir, `${job.job}.jpg`);
       fs.writeFileSync(file, buf);
-      append({ job: job.job, status: 'ok', src: frame, sha256: await sha(buf), w, h,
+      append({ job: job.job, status: 'ok', src: frame, sha256: await sha256(buf), w, h,
                bytes: buf.length, ts: Math.floor(Date.now() / 1000), ms, reason: '', attempt });
       console.log(JSON.stringify({ job: job.job, status: 'ok', ms, w, h, bytes: buf.length }));
       failures = 0;
@@ -1833,7 +1859,7 @@ async function main() {
 main().then((rc) => process.exit(rc)).catch((err) => { console.error(`свип встал: ${err.message}`); process.exit(1); });
 ```
 
-- [ ] **Step 3: Синтаксис и отказ без плана**
+- [x] **Step 3: Синтаксис и отказ без плана**
 
 ```bash
 cd ~/Документы/wallfit/wallgen
@@ -1841,6 +1867,11 @@ node --check scripts/giga-lib.mjs && node --check scripts/giga_sweep.mjs
 node scripts/giga_sweep.mjs; echo "rc=$?"
 ```
 Expected: `rc=2` с подсказкой про `--dir`.
+
+Измерено на стенде: первая реализация guard'а через `pgrep -f giga_sweep.mjs` давала
+ложный `rc=3` — pgrep матчит и шелл-обвязку, в argv которой есть имя скрипта. Итог:
+обход `/proc` с требованием `argv[0]=node` и исключением себя со всеми предками.
+Проверено в обе стороны: без `--dir` → `rc=2`, при живом втором свипе → `rc=3` с pid.
 
 - [ ] **Step 4: Живой один кадр**
 
