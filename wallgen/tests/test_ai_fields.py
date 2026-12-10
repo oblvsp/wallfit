@@ -18,12 +18,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.test_window_sizing import _walk  # noqa: E402
 
-FIELDS = ("ai_provider", "ai_model", "ai_prompt", "ai_size")
+FIELDS = ("ai_provider", "ai_model", "ai_prompt", "ai_size", "ai_batch", "ai_prompts")
 TYPED = {
-    "ai_provider": "ollama",
-    "ai_model": "sd-turbo",
+    "ai_provider": "giga.chat (web)",
+    "ai_model": "Кандинский 3.1",
     "ai_prompt": "горизонт в тумане",
     "ai_size": "4024x1920",
+    "ai_batch": "осенний",
+    "ai_prompts": "/tmp/prompts.jsonl",
 }
 
 
@@ -137,13 +139,37 @@ class AiFieldsTest(unittest.TestCase):
 
     # ------------------------------------------------------------- честность
 
-    def test_the_stub_says_the_fields_are_saved_and_the_backend_is_absent(self):
+    # ------------------------------------------------------------ кнопка/свип
+
+    def test_sweep_button_needs_node_on_the_machine(self):
+        import shutil
+
+        self.assertEqual(self.make_window().ai_sweep_btn.get_sensitive(),
+                         shutil.which("node") is not None)
+
+    def test_status_line_reports_the_package(self):
+        """Статус читается без сети: это манифест на диске, а не запрос в чат."""
+        win = self.make_window()
+        win.ai_batch_entry.set_text("стенд")
+        win._ai_refresh_status()
+        self.assertIn("0/0", win.ai_status_label.get_text())
+
+    def test_the_page_still_admits_the_backend_is_external(self):
         win = self.make_window()
         page = win.pages.get_child_by_name("wallai")
         texts = " ".join(w.get_text() for w in _walk(page, self.Gtk)
                          if isinstance(w, self.Gtk.Label) and w.get_text()).lower()
-        self.assertIn("сохраня", texts, "заглушка не говорит, что поля сохраняются")
-        self.assertIn("не подключ", texts, "заглушка обещает генерацию, которой нет")
+        for word in ("сохраня", "не подключ", "браузер"):
+            with self.subTest(word=word):
+                self.assertIn(word, texts)
+
+    def test_the_page_makes_no_network_requests_itself(self):
+        root = Path(__file__).resolve().parents[1]
+        for name in ("gui.py", "ai.py"):
+            src = (root / "wallgen_app" / name).read_text(encoding="utf-8")
+            for banned in ("urllib.request", "http.client", "socket.socket", "requests."):
+                with self.subTest(module=name, banned=banned):
+                    self.assertNotIn(banned, src)
 
 
 if __name__ == "__main__":
