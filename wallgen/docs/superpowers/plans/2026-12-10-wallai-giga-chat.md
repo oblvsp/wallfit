@@ -1899,7 +1899,9 @@ git commit -m "feat(wallai): Node-свип jobs.jsonl через CDP с разл
 ### Task 10: Страница WallAI в GUI
 
 **Files:**
-- Modify: `wallgen_app/settings.py:89-93`, `wallgen_app/gui.py:1964-1980` (`_build_ai_section`), `wallgen_app/gui.py:21-23` (импорты)
+- Modify: `wallgen_app/settings.py` (поля), `wallgen_app/gui.py` (`_build_ai_section`, импорты stdlib),
+  `tests/test_config_fields.py` (таблица WIDGET + число полей), `tests/test_modes.py`
+  (проверка заглушки → проверка живой кнопки)
 - Test: `tests/test_ai_fields.py`
 
 **Interfaces:**
@@ -1908,7 +1910,7 @@ git commit -m "feat(wallai): Node-свип jobs.jsonl через CDP с разл
   `ai_batch_entry`, `ai_prompts_entry`, кнопки `ai_plan_btn`, `ai_sweep_btn`, `ai_pack_btn`,
   метка `ai_status_label`, методы `_on_ai_plan`, `_on_ai_sweep`, `_on_ai_pack`, `_ai_refresh_status`.
 
-- [ ] **Step 1: Написать падающий тест**
+- [x] **Step 1: Написать падающий тест**
 
 В `tests/test_ai_fields.py` расширить константы и добавить класс (каркас `AiFieldsTest`,
 `make_window`, `entries`, `write_config` переиспользуется как есть):
@@ -1963,13 +1965,13 @@ TYPED = {
 `setUp` уже есть `skipTest` без дисплея — в таком случае они считаются skipped, и это
 известное поведение набора).
 
-- [ ] **Step 2: Убедиться, что тест падает**
+- [x] **Step 2: Убедиться, что тест падает**
 
 Run: `xvfb-run -a python3 -m unittest tests.test_ai_fields -v`
 Expected: `AttributeError: 'MainWindow' object has no attribute 'ai_batch_entry'` и
 `AssertionError` на полях, которых нет в конфиге.
 
-- [ ] **Step 3: Реализовать**
+- [x] **Step 3: Реализовать**
 
 `wallgen_app/settings.py` — сразу после `ai_size: str = ""`:
 
@@ -1981,7 +1983,8 @@ Expected: `AttributeError: 'MainWindow' object has no attribute 'ai_batch_entry'
 (`load_config` копирует только ключи из `cfg.as_dict()`, поэтому новые поля dataclass
 подхватываются без правок сериализации — проверить шагом 4.)
 
-`wallgen_app/gui.py` — в импорт stdlib добавить `import shutil, subprocess`; вместо
+`wallgen_app/gui.py` — в импорт stdlib добавить `import os`, `import shutil`,
+`import subprocess` (`os` нужен для `os.path.expanduser` в `_on_ai_plan`); вместо
 `_build_ai_section` целиком:
 
 ```python
@@ -2006,7 +2009,9 @@ Expected: `AttributeError: 'MainWindow' object has no attribute 'ai_batch_entry'
         self.ai_pack_btn = Gtk.Button(label="упаковать в обои")
         self.ai_pack_btn.get_style_context().add_class("suggested-action")
         self.ai_pack_btn.connect("clicked", self._on_ai_pack)
-        self._row(box, self.ai_plan_btn, self.ai_sweep_btn, self.ai_pack_btn)
+        # Три кнопки одной строкой выносят рельс за 340 px (замер: min 391).
+        self._row(box, self.ai_plan_btn, self.ai_sweep_btn)
+        self._row(box, self.ai_pack_btn)
 
         self.ai_status_label = self._label("", "mono")
         box.pack_start(self.ai_status_label, False, False, 0)
@@ -2063,25 +2068,45 @@ Expected: `AttributeError: 'MainWindow' object has no attribute 'ai_batch_entry'
             self.ai_status_label.set_text(f"собрано, отказов {failed}")
 ```
 
+Четыре правки вне списка плана всплыли на стенде:
+
+1. `tests/test_config_fields.py:37` сверяет `len(Config)` с таблицей `WIDGET` — новые поля
+   ломают её, поэтому туда добавляются `ai_batch`/`ai_prompts`, а проверка
+   `test_field_split_is_seven_plus_one_plus_three_plus_four` становится `..._plus_six` на 17
+   полях. Это тот же гейт, который ловил потерю `top_mm` (R183): поле конфига без виджета —
+   дефект, а не деталь.
+2. `tests/test_modes.py:89` утверждал, что `ai_run_btn` неактивна (заглушка). Кнопки-заглушки
+   на странице больше нет, поэтому проверка становится честной: `ai_pack_btn` активна, потому
+   что упаковка готовых кадров не требует сети.
+3. `tests/test_ai_fields.py` уже содержал `test_the_stub_says_the_fields_are_saved_and_the_backend_is_absent`
+   с теми же двумя словами, что и новая проверка `test_the_page_still_admits_the_backend_is_external`;
+   оставлена только новая — она строже (плюс «браузер»), дубль coverage не добавляет.
+
+4. Три кнопки одной строкой (`self._row(box, план, свип, упаковка)`) выносят рельс за 340 px:
+   `tests/test_window_sizing.py` падает на `min 391` — гейт измеряет минимум содержимого, а не
+   текст. Итог: две строки (`план` + `свип`, затем `упаковать`), рельс снова 299 px.
+
 `refresh_library()` — существующий метод окна (`wallgen_app/gui.py:2652`), он перечитывает
 `service.library()` и перерисовывает дека: полотно появляется в списке без перезапуска.
 Локальные импорты `from . import ai` держатся внутри методов намеренно: `ai` тянет
 `wallfit`, а `wallfit` — `subprocess`; на времени сборки окна это не сказывается, но
 циклического импорта в модуле gui так нет.
 
-- [ ] **Step 4: Прогнать тест**
+- [x] **Step 4: Прогнать тест**
 
 ```bash
 cd ~/Документы/wallfit/wallgen
-xvfb-run -a python3 -m unittest tests.test_ai_fields tests.test_config_fields tests.test_config_tops -v
+xvfb-run -a python3 -m unittest tests.test_ai_fields tests.test_config_fields \
+    tests.test_config_tops tests.test_modes -v
 ```
-Expected: `OK`. Поля `ai_batch`/`ai_prompts` переживают перезапись файла конфига — это и есть
+Expected: `OK` (на стенде — 36 тестов). Поля `ai_batch`/`ai_prompts` переживают перезапись файла конфига — это и есть
 существующие проверки `FIELDS`; новые строки конфига не должны ломать прежний набор.
 
 - [ ] **Step 5: Коммит**
 
 ```bash
-git add wallgen_app/settings.py wallgen_app/gui.py tests/test_ai_fields.py
+git add wallgen_app/settings.py wallgen_app/gui.py tests/test_ai_fields.py \
+    tests/test_config_fields.py tests/test_modes.py
 git commit -m "feat(wallai): страница wallai собирает план, зовёт свип и упаковывает кадры"
 ```
 
