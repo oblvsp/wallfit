@@ -75,6 +75,24 @@ const dims = (buf) => {                      // SOF0/SOF2 из JPEG: PIL при�
   return [0, 0];
 };
 
+async function waitIdle(browser, pollMs, limitMs) {
+  // Тишина = нет «Остановить» и текст перестал расти (замер 10.12: len 8891 → 9107 → плоско).
+  let last = -1, same = 0;
+  const stop = Date.now() + limitMs;
+  while (Date.now() < stop) {
+    const st = await browser.evaluate(`(() => ({
+      busy: [...document.querySelectorAll('button,[role="button"]')]
+        .some((b) => /Остановить/i.test((b.getAttribute('aria-label') || '') + (b.textContent || ''))),
+      len: (document.body.innerText || '').length,
+    }))()`);
+    same = (!st.busy && st.len === last) ? same + 1 : 0;
+    last = st.len;
+    if (!st.busy && same >= 2) return true;
+    await sleep(pollMs);
+  }
+  return false;
+}
+
 async function main() {
   const dir = path.resolve(flag('dir') || '');
   if (!dir || !fs.existsSync(path.join(dir, 'jobs.jsonl'))) {
@@ -142,6 +160,11 @@ async function main() {
         await browser.send('DOM.setFileInputFiles', { files: [file], nodeId: found.nodeId });
         await sleep(2500);
       }
+      const base = { src: '', sha256: '', w: 0, h: 0, bytes: 0, ms: 0, reason: '', attempt };
+      // Композер глушит Enter, пока предыдущий ход ещё пишется (замер 10.12: текст остался в
+      // textarea, кнопки «Отправить» нет), а React чистит value асинхронно после отправки.
+      // Значит: сначала тишина, потом отправка, потом ожидание, пока поле опустеет.
+      await waitIdle(browser, pollMs, 90000);
       const sent = await browser.evaluate(`(() => {
         const ta = document.querySelector('textarea');
         if (!ta) return 'no-textarea';
@@ -152,15 +175,18 @@ async function main() {
           { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
         return 'typed';
       })()`);
-      const cleared = await browser.evaluate(
-        `(() => (document.querySelector('textarea') || {}).value === '' ? 'sent' : 'not-sent')()`);
-      const base = { src: '', sha256: '', w: 0, h: 0, bytes: 0, ms: 0, reason: '', attempt };
+      let cleared = 'not-sent';
+      for (let w = 0; w < 10 && cleared !== 'sent'; w += 1) {
+        await sleep(1000);
+        cleared = await browser.evaluate(
+          `(() => (document.querySelector('textarea') || {}).value === '' ? 'sent' : 'not-sent')()`);
+      }
       if (sent !== 'typed' || cleared !== 'sent') {
         append({ ...base, job: job.job, status: 'failed', reason: 'not-sent',
                  ts: Math.floor(Date.now() / 1000), ms: Date.now() - t0 });
-        console.log(JSON.stringify({ job: job.job, status: 'failed', reason: 'not-sent' }));
-        failures += 1;
-        break;
+        console.log(JSON.stringify({ job: job.job, status: 'failed', reason: 'not-sent', attempt }));
+        if (attempt === maxAttempts) failures += 1;
+        continue;
       }
       let frame = null, refused = false;
       const tally = async () => Number(await browser.evaluate(`(() => {
