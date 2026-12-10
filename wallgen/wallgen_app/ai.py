@@ -15,6 +15,8 @@ from dataclasses import asdict, dataclass
 from fractions import Fraction
 from pathlib import Path
 
+from . import wallfit
+
 PANEL_ORDER = ("L", "C", "R")
 PROMPT_STAGES = ("base", "ref")
 # i2i-шаг из архивного метода: та же сцена, но без зерна и с жёсткими краями
@@ -205,3 +207,51 @@ def counts(jobs: list[Job], frames: dict[str, Frame], raw_dir: Path) -> dict:
         else:
             tallied["refused" if frame.status == "refused" else "failed"] += 1
     return {"jobs": len(jobs), **tallied}
+
+
+MAX_CROP = 25.0
+
+
+@dataclass(frozen=True)
+class PanelFit:
+    """Куда сажать кадр и сколько от него отрезается."""
+
+    name: str
+    pos: tuple[int, int]
+    target: tuple[int, int]
+    src: tuple[int, int]
+    crop_pct: float
+
+
+def panel_fit(panel: wallfit.PanelDesk, src_w: int, src_h: int,
+              max_crop: float = MAX_CROP) -> PanelFit:
+    """Cover-crop под панель: масштаб по узкой оси, лишнее отсекается по центру.
+
+    Доля кропа — единственный дешёвый признак того, что чат перестал слушать текст про
+    соотношение: на своих пропорциях она меньше процента (зонд 10.12), на чужих — десятки.
+    """
+    x, y, w, h = panel.canvas
+    if min(src_w, src_h, w, h) <= 0:
+        raise AiGeometryError(f"{panel.name}: нулевой размер источника или панели")
+    scale = max(w / src_w, h / src_h)
+    crop = 100.0 * (1.0 - (w * h) / (src_w * scale * src_h * scale))
+    if crop > max_crop:
+        raise AiGeometryError(
+            f"{panel.name}: просили {ratio_of(w, h)}, пришло {src_w}×{src_h} "
+            f"({ratio_of(src_w, src_h)}), кроп {crop:.1f} % выше порога {max_crop:.0f} %")
+    return PanelFit(name=panel.name, pos=(x, y), target=(w, h), src=(src_w, src_h),
+                    crop_pct=round(crop, 2))
+
+
+def ordered_panels(desk: wallfit.Desk) -> dict[str, wallfit.PanelDesk]:
+    """Панели стола слева направо → L, C, R. Ровно три — иначе триптиха нет."""
+    panels = sorted(desk.panels, key=lambda p: p.canvas[0])
+    if len(panels) != len(PANEL_ORDER):
+        raise AiGeometryError(
+            f"нужно ровно {len(PANEL_ORDER)} монитора, а видно {len(panels)}: "
+            + ", ".join(p.name for p in panels))
+    return dict(zip(PANEL_ORDER, panels))
+
+
+def desk_sizes(desk: wallfit.Desk) -> dict[str, tuple[int, int]]:
+    return {key: (p.canvas[2], p.canvas[3]) for key, p in ordered_panels(desk).items()}
