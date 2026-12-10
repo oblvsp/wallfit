@@ -14,8 +14,13 @@ import re
 from dataclasses import asdict, dataclass
 from fractions import Fraction
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from . import wallfit
+from . import slicer, wallfit
+from .settings import Config
+
+if TYPE_CHECKING:                      # Pillow нужен при сборке холста, не при импорте плана
+    from PIL import Image
 
 PANEL_ORDER = ("L", "C", "R")
 PROMPT_STAGES = ("base", "ref")
@@ -255,3 +260,94 @@ def ordered_panels(desk: wallfit.Desk) -> dict[str, wallfit.PanelDesk]:
 
 def desk_sizes(desk: wallfit.Desk) -> dict[str, tuple[int, int]]:
     return {key: (p.canvas[2], p.canvas[3]) for key, p in ordered_panels(desk).items()}
+
+
+BG = (12, 12, 14)
+SHARPEN = (2, 50, 2)
+TAGS = ("wallgen.source", "wallgen.batch", "wallgen.id", "wallgen.slug", "wallgen.panel",
+        "wallgen.canvas", "wallgen.prompt-sha", "wallgen.metrics")
+
+
+def canvas_name(cfg: Config, batch: str, sid: int, scene_slug: str, opts: dict) -> Path:
+    """Имя по образцу нарезки: стабильный стем + 8 hex от настроек посадки."""
+    stem = slicer.slug(Path(f"ai-{batch}-f{sid:02d}-{scene_slug}"))
+    return cfg.sliced_path / f"{stem}-{slicer.digest(opts)}.png"
+
+
+def scene_tag_values(batch: str, sid: int, slug: str, rows: list[dict],
+                     canvas: tuple[int, int], prompt_sha: str = "") -> dict[str, str]:
+    """Provenance пакета: чем, откуда, для чего и с какими отклонениями."""
+    return {
+        "wallgen.source": "ai",
+        "wallgen.batch": batch,
+        "wallgen.id": str(sid),
+        "wallgen.slug": slug,
+        "wallgen.panel": ",".join(r["panel"] for r in rows),
+        "wallgen.canvas": f"{canvas[0]}x{canvas[1]}",
+        "wallgen.prompt-sha": prompt_sha,
+        "wallgen.metrics": json.dumps({"crops": [r["crop_pct"] for r in rows],
+                                       "src": {r["panel"]: r["src"] for r in rows}},
+                                      ensure_ascii=False),
+    }
+
+
+def _place(im: Image.Image, fit: PanelFit) -> Image.Image:
+    """Cover-crop по центру + LANCZOS + тот же аншарп, что в архивном методе."""
+    from PIL import Image, ImageFilter
+
+    sw, sh = fit.src
+    tw, th = fit.target
+    scale = max(tw / sw, th / sh)
+    grown = im.resize((round(sw * scale), round(sh * scale)), Image.Resampling.LANCZOS)
+    left = (grown.width - tw) // 2
+    top = (grown.height - th) // 2
+    return grown.crop((left, top, left + tw, top + th)).filter(
+        ImageFilter.UnsharpMask(radius=SHARPEN[0], percent=SHARPEN[1], threshold=SHARPEN[2]))
+
+
+def compose_scene(
+    cfg: Config,
+    batch: str,
+    desk: wallfit.Desk,
+    scenes: dict[str, Path],
+    slug: str,
+    prompt_sha: str = "",
+    dry: bool = False,
+    max_crop: float = MAX_CROP,
+) -> dict:
+    """Один сюжет (три панели) на полотно стола. Никакой сети и никакого рендера.
+
+    Геометрия берётся из переданного `desk`, а не из констант архива: раскладка стола
+    менялась (верх панелей 269/469 в снимке 25.11 против 214/329 живьём), и прошлая
+    позиция на холсте была бы незаметной ложью.
+    """
+    from PIL import Image, PngImagePlugin
+
+    order = ordered_panels(desk)
+    if set(scenes) != set(PANEL_ORDER):
+        raise AiGeometryError(f"нужны панели {PANEL_ORDER}, а есть {sorted(scenes)}")
+    canvas = Image.new("RGB", (desk.canvas_w, desk.canvas_h), BG)
+    rows: list[dict] = []
+    for key in PANEL_ORDER:
+        target = order[key]
+        with Image.open(scenes[key]) as raw:
+            src_w, src_h = raw.size
+            fit = panel_fit(target, src_w, src_h, max_crop=max_crop)
+            canvas.paste(_place(raw.convert("RGB"), fit), fit.pos)
+        rows.append({"panel": key, "monitor": target.name, "src": [src_w, src_h],
+                     "target": list(fit.target), "pos": list(fit.pos),
+                     "crop_pct": fit.crop_pct})
+    sid = int(re.search(r"f0*(\d+)", Path(scenes["L"]).stem).group(1))
+    opts = {"panels": rows}
+    out = canvas_name(cfg, batch, sid, slug or f"scene{sid:02d}", opts)
+    if not dry:
+        info = PngImagePlugin.PngInfo()
+        for tag, value in scene_tag_values(batch, sid, slug, rows,
+                                           (desk.canvas_w, desk.canvas_h), prompt_sha).items():
+            info.add_text(tag, value)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(out.name + ".tmp")
+        canvas.save(tmp, "PNG", compress_level=6, pnginfo=info)
+        tmp.replace(out)
+    return {"id": sid, "path": str(out), "size": [desk.canvas_w, desk.canvas_h],
+            "panels": rows, "dry": dry}

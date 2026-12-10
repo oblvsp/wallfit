@@ -2,11 +2,15 @@
 
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
+
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from wallgen_app import ai, wallfit
+from tests.test_slicer import EnvCase  # noqa: E402
+from wallgen_app import ai, service, wallfit
 
 FIXTURE = Path(__file__).with_name("fixtures") / "probe-three.json"
 
@@ -71,6 +75,89 @@ class DeskOrder(unittest.TestCase):
                                              panel("DP-2", 1024, 469, 1920, 1080)])),
                          {"L": (1024, 1280), "C": (1920, 1080), "R": (1080, 1920)})
 
+
+
+BG = (12, 12, 14)
+PANELS = [panel("DP-5", 0, 269, 1024, 1280), panel("DP-2", 1024, 469, 1920, 1080),
+          panel("HDMI-0", 2944, 0, 1080, 1920)]
+COLORS = {"L": (200, 30, 30), "C": (30, 200, 30), "R": (30, 30, 200)}
+SIZES = {"L": (1824, 2272), "C": (2720, 1536), "R": (1152, 2048)}
+
+
+def jpg(tmp, name, w, h, color):
+    path = tmp / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with Image.new("RGB", (w, h), color) as im:
+        im.save(path, "JPEG", quality=95)
+    return path
+
+
+class Compose(EnvCase):
+    def setUp(self):
+        super().setUp()
+        self.desk = desk(PANELS)
+        self.scenes = {p: jpg(self.tmp, f"f01{p}.jpg", *SIZES[p], COLORS[p])
+                       for p in ("L", "C", "R")}
+
+    def compose(self, **kw):
+        return ai.compose_scene(self.cfg, "t1", self.desk, self.scenes, "sun-disc-dawn", **kw)
+
+    def test_canvas_is_exactly_the_desk(self):
+        res = self.compose()
+        with Image.open(res["path"]) as im:
+            self.assertEqual(im.size, (4024, 1920))
+
+    def test_every_panel_lands_where_the_desk_says(self):
+        """Пиксели в центрах панелей ловят и перестановку, и неверную позицию, и масштаб."""
+        res = self.compose()
+        with Image.open(res["path"]) as im:
+            spots = {"L": (512, 909), "C": (1984, 1009), "R": (3484, 960)}
+            for key, (x, y) in spots.items():
+                got = im.getpixel((x, y))
+                self.assertTrue(all(abs(g - w) <= 3 for g, w in zip(got, COLORS[key])),
+                                f"{key}: {got} вместо {COLORS[key]}")
+            self.assertEqual(im.getpixel((5, 5)), BG)           # щель над левой панелью
+            self.assertEqual(im.getpixel((1500, 100)), BG)      # щель над центральной
+
+    def test_tags_say_ai_and_carry_no_style(self):
+        res = self.compose()
+        with Image.open(res["path"]) as im:
+            self.assertEqual(im.info["wallgen.source"], "ai")
+            self.assertEqual(im.info["wallgen.batch"], "t1")
+            self.assertEqual(im.info["wallgen.slug"], "sun-disc-dawn")
+            self.assertEqual(im.info["wallgen.panel"], "L,C,R")
+            self.assertEqual(im.info["wallgen.canvas"], "4024x1920")
+            self.assertNotIn("wallgen.style", im.info)
+
+    def test_name_is_stable_and_lands_in_the_sliced_folder(self):
+        first, second = self.compose()["path"], self.compose()["path"]
+        self.assertEqual(first, second)
+        self.assertEqual(Path(first).parent, self.cfg.sliced_path)
+        self.assertRegex(Path(first).name, r"^ai-t1-f01-sun-disc-dawn-[0-9a-f]{8}\.png$")
+
+    def test_library_shows_it_and_prune_leaves_it_alone(self):
+        """Полотно в `sliced/` переживает чистку: этот каталог не входит в `mode_paths`."""
+        self.compose()
+        self.assertEqual([i.kind for i in service.library(self.cfg)
+                          if i.title == "ai-t1-f01-sun-disc-dawn"], ["sliced"])
+        self.assertEqual(service.prune(self.cfg, keep=0), [])
+
+    def test_dry_run_writes_nothing(self):
+        res = self.compose(dry=True)
+        self.assertTrue(res["dry"])
+        self.assertFalse(Path(res["path"]).exists())
+        self.assertFalse(self.cfg.sliced_path.is_dir() and
+                         list(self.cfg.sliced_path.glob("*.png")))
+
+    def test_a_missing_panel_refuses_the_scene(self):
+        with self.assertRaises(ai.AiGeometryError):
+            ai.compose_scene(self.cfg, "t1", self.desk,
+                             {k: v for k, v in self.scenes.items() if k != "C"}, "s")
+
+    def test_wrong_ratio_panel_refuses_the_scene(self):
+        scenes = dict(self.scenes, C=jpg(self.tmp, "kwadrat.jpg", 1000, 1000, (0, 0, 0)))
+        with self.assertRaises(ai.AiGeometryError):
+            ai.compose_scene(self.cfg, "t1", self.desk, scenes, "s", max_crop=5.0)
 
 if __name__ == "__main__":
     unittest.main()
