@@ -2102,7 +2102,7 @@ xvfb-run -a python3 -m unittest tests.test_ai_fields tests.test_config_fields \
 Expected: `OK` (на стенде — 36 тестов). Поля `ai_batch`/`ai_prompts` переживают перезапись файла конфига — это и есть
 существующие проверки `FIELDS`; новые строки конфига не должны ломать прежний набор.
 
-- [ ] **Step 5: Коммит**
+- [x] **Step 5: Коммит**
 
 ```bash
 git add wallgen_app/settings.py wallgen_app/gui.py tests/test_ai_fields.py \
@@ -2155,7 +2155,7 @@ Expected: строки вида «сеть, GPU и ML не используют�
 CDN, отказ содержимого стохастический и исчезает из DOM через ~5 мин, латентность 25–139 с,
 JPG 184–286 КБ без EXIF) со ссылкой на спеку §2.
 
-- [ ] **Step 5: Коммит**
+- [x] **Step 5: Коммит**
 
 ```bash
 git add README.md memory-bank/techContext.md memory-bank/activeContext.md \
