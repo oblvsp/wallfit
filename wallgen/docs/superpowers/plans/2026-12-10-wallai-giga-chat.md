@@ -1586,7 +1586,7 @@ git commit -m "tools(wallai): метрики кадров по методике 
 - Test: живой `--limit 1` (шаг 4) + запись в `memory-bank/progress.md`. Автотеста нет: без открытой вкладки скрипт не проверяет ничего, а плодить фальшивый CDP-сервер смысла нет.
 
 **Interfaces:**
-- Consumes: `<dir>/jobs.jsonl` (задача 2), CDP `http://127.0.0.1:9333`, вкладка `giga.chat`, скрытый `input[type=file]` (accept содержит `image/jpeg`), кнопка «Остановить» как признак генерации, строка отказа «Не удалось сгенерировать изображение».
+- Consumes: `<dir>/jobs.jsonl` (задача 2), CDP `http://127.0.0.1:9333`, вкладка `giga.chat`, скрытый `input[type=file]` (accept содержит `image/jpeg`), кнопка «Остановить» как признак генерации, три строки отказа (`REFUSALS`) как прирост счётчика.
 - Produces: `<dir>/manifest.jsonl` со строками под `ai.Frame` (поля — задача 3) и файлы `<dir>/raw/<job>.jpg`.
 
 - [x] **Step 1: Написать библиотеку CDP**
