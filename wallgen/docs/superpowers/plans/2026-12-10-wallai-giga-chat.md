@@ -355,7 +355,7 @@ def read_jobs(path: Path) -> list[Job]:
 - [ ] **Step 4: Прогнать тест**
 
 Run: `python3 -m unittest tests.test_ai_plan -v`
-Expected: `Ran 15 tests … OK`.
+Expected: `Ran 14 tests … OK`.
 
 - [ ] **Step 5: Коммит**
 
