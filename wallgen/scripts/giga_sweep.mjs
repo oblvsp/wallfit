@@ -5,7 +5,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { attach, sleep } from './giga-lib.mjs';
 
-const REFUSAL = 'Не удалось сгенерировать изображение';
+// Отказ содержимого приходит не одной строкой (замер 10.12, живой прогон live3): чат пишет
+// «Запрос отклонён фильтром» и «Генерация изображения отменена», а «Не удалось сгенерировать
+// изображение» — формулировка зонда 10.12 утром. Счёт вхождений, а не факт наличия: текст
+// прежнего отказа остаётся в DOM и на следующем job'е дал бы ложный отказ сразу.
+const REFUSALS = ['Не удалось сгенерировать изображение', 'Генерация изображения отменена',
+  'Запрос отклонён фильтром'];
 const argv = process.argv.slice(2);
 const flag = (name, def = null) => {
   const i = argv.indexOf(`--${name}`);
@@ -158,6 +163,11 @@ async function main() {
         break;
       }
       let frame = null, refused = false;
+      const tally = async () => Number(await browser.evaluate(`(() => {
+        const t = document.body.innerText || '';
+        return ${JSON.stringify(REFUSALS)}.reduce((n, r) => n + t.split(r).length - 1, 0);
+      })()`));
+      const refBefore = await tally();
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
         await sleep(pollMs);
@@ -165,16 +175,19 @@ async function main() {
           busy: [...document.querySelectorAll('button,[role="button"]')]
             .some((b) => /Остановить/i.test((b.getAttribute('aria-label') || '') + (b.textContent || ''))),
           src: [...document.querySelectorAll('img')].map((i) => i.src).filter((s) => s.includes('gc.cdn')),
-          refused: document.body.innerText.includes(${JSON.stringify(REFUSAL)}),
         }))()`);
-        if (state.refused) { refused = true; break; }
+        if ((await tally()) > refBefore) { refused = true; break; }
         if (state.src.length > before && !state.busy) { frame = state.src[state.src.length - 1]; break; }
       }
       const ms = Date.now() - t0;
       if (refused) {
         // Отказ содержимого — не авария: та же строка может пройти со второй попытки (зонд 10.12),
         // поэтому с attempt >= 3 уходят prompt_alt, а манифест помнит обе правды.
-        append({ ...base, job: job.job, status: 'refused', reason: 'moderation',
+        const why = await browser.evaluate(`(() => {
+          const t = document.body.innerText || '';
+          return ${JSON.stringify(REFUSALS)}.find((r) => t.includes(r)) || '';
+        })()`);
+        append({ ...base, job: job.job, status: 'refused', reason: `moderation: ${why}`,
                  ts: Math.floor(Date.now() / 1000), ms });
         console.log(JSON.stringify({ job: job.job, status: 'refused', attempt, ms }));
         if (attempt === maxAttempts) failures += 1;
