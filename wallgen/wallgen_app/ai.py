@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass
@@ -133,3 +134,74 @@ def read_jobs(path: Path) -> list[Job]:
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
             if line.strip()]
     return [Job(**row) for row in rows]
+
+
+CDN_HOST = "gc.cdn.giga.chat"
+
+
+@dataclass
+class Frame:
+    """Строка `manifest.jsonl`: факт одного вызова чата, каким бы он ни был."""
+
+    job: str
+    status: str = "failed"
+    src: str = ""
+    sha256: str = ""
+    w: int = 0
+    h: int = 0
+    bytes: int = 0
+    ts: float = 0.0
+    ms: int = 0
+    reason: str = ""
+    attempt: int = 1
+
+    @property
+    def cdn(self) -> bool:
+        return f"//{CDN_HOST}/" in self.src
+
+    @property
+    def name(self) -> str:
+        return f"{self.job}.jpg"
+
+
+def read_manifest(path: Path) -> dict[str, Frame]:
+    """Последняя строка на job: манифест — журнал прогона, повторы в нём легальны."""
+    path = Path(path)
+    out: dict[str, Frame] = {}
+    if not path.is_file():
+        return out
+    known = set(Frame.__dataclass_fields__)
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        data = {k: v for k, v in json.loads(line).items() if k in known}
+        out[str(data["job"])] = Frame(**data)
+    return out
+
+
+def is_done(frame: Frame | None, raw_dir: Path) -> bool:
+    """Кадр считается готовым только если он скачан, с CDN и совпадает по sha256."""
+    if frame is None or frame.status != "ok" or not frame.cdn or not frame.sha256:
+        return False
+    path = Path(raw_dir) / frame.name
+    if not path.is_file():
+        return False
+    return frame.sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def pending(jobs: list[Job], frames: dict[str, Frame], raw_dir: Path) -> list[Job]:
+    return [j for j in jobs if not is_done(frames.get(j.job), raw_dir)]
+
+
+def counts(jobs: list[Job], frames: dict[str, Frame], raw_dir: Path) -> dict:
+    """Раздельно: готово, отказ содержимого, авария канала, ещё не запускалось."""
+    tallied = {"ok": 0, "refused": 0, "failed": 0, "missing": 0}
+    for job in jobs:
+        frame = frames.get(job.job)
+        if frame is None:
+            tallied["missing"] += 1
+        elif is_done(frame, raw_dir):
+            tallied["ok"] += 1
+        else:
+            tallied["refused" if frame.status == "refused" else "failed"] += 1
+    return {"jobs": len(jobs), **tallied}
