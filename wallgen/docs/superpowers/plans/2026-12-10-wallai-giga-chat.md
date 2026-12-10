@@ -1285,7 +1285,6 @@ git commit -m "feat(wallai): оркестрация пакета — план, �
 """CLI wallai: план пишет jobs.jsonl, статус печатает числа, pack отдаёт rc за отказы."""
 
 import json
-import os
 import sys
 import unittest
 import unittest.mock

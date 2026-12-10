@@ -58,7 +58,7 @@ class Manifest(unittest.TestCase):
         self.assertFalse(ai.is_done(frames["f01L-base"], self.raw))
 
     def test_sha_mismatch_means_not_done(self):
-        frames = self.frame(row(sha=hashlib.sha256("другое".encode("utf-8")).hexdigest()))
+        frames = self.frame(row(sha=hashlib.sha256("другое".encode()).hexdigest()))
         self.assertFalse(ai.is_done(frames["f01L-base"], self.raw))
 
     def test_foreign_host_is_not_a_frame(self):

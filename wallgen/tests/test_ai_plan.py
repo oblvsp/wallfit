@@ -46,22 +46,22 @@ class Plan(unittest.TestCase):
         self.assertEqual({j.ratio for j in self.jobs() if j.panel == "C"}, {"16:9"})
 
     def test_ref_stage_attaches_its_own_base(self):
-        ref = [j for j in self.jobs() if j.job == "f01L-ref"][0]
+        ref = next(j for j in self.jobs() if j.job == "f01L-ref")
         self.assertEqual(ref.attach, "raw/f01L-base.jpg")
         self.assertEqual(ref.out, "raw/f01L-ref.jpg")
 
     def test_base_prompt_ends_with_the_ratio_sentence(self):
-        base = [j for j in self.jobs() if j.job == "f01C-base"][0]
+        base = next(j for j in self.jobs() if j.job == "f01C-base")
         self.assertTrue(base.prompt.endswith(ai.ratio_tail("16:9")))
         self.assertIn("Minimalist flat wallpaper", base.prompt)
 
     def test_ref_prompt_is_the_archive_edit_instruction(self):
-        ref = [j for j in self.jobs() if j.job == "f01C-ref"][0]
+        ref = next(j for j in self.jobs() if j.job == "f01C-ref")
         self.assertIn("Keep the exact same composition", ref.prompt)
         self.assertIn("Remove any grain", ref.prompt)
 
     def test_alt_prompt_drops_the_words_the_filter_complained_about(self):
-        base = [j for j in self.jobs() if j.job == "f01C-base"][0]
+        base = next(j for j in self.jobs() if j.job == "f01C-base")
         self.assertNotIn("triptych", base.prompt_alt.lower())
         self.assertNotIn("center panel", base.prompt_alt.lower())
         self.assertIn("Minimalist flat wallpaper", base.prompt_alt)
