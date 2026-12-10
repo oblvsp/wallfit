@@ -36,7 +36,7 @@
 - Produces: зелёный `tests.test_public_hygiene` и записанная базовая линия. Без этого каждая
   последующая задача коммитится в красную базу и «FAIL» перестаёт что-либо значить.
 
-- [ ] **Step 1: Убедиться, что страж приватности зелёный**
+- [x] **Step 1: Убедиться, что страж приватности зелёный**
 
 Run: `cd ~/Документы/wallfit/wallgen && python3 -m unittest tests.test_public_hygiene -v`
 Expected: `Ran 4 tests … OK`. До правок спеки (коммит `519bc2f`) он краснел на двух строках с
@@ -44,7 +44,7 @@ Expected: `Ran 4 tests … OK`. До правок спеки (коммит `519b
 `settings.pictures_dir()`. Если тест снова красный, найти попадания его же выводом и заменить
 на плейсхолдер; в этот план правило попадает так же — его текст проверяется тем же прогоном.
 
-- [ ] **Step 2: Проверить, что правки спеки на месте**
+- [x] **Step 2: Проверить, что правки спеки на месте**
 
 ```bash
 git diff --stat docs/superpowers/specs/
@@ -55,7 +55,7 @@ Expected: изменённый файл; не меньше четырёх вхо
 `ai path` в §5, метрики в `tools/ai_stats.py` (§6, §11 шаг 2, §12), тестовый стенд через
 `EnvCase` вместо `XDG_*` (§10).
 
-- [ ] **Step 3: Записать базовую линию в журнал**
+- [x] **Step 3: Записать базовую линию в журнал**
 
 В конец `memory-bank/progress.md`:
 
@@ -68,7 +68,7 @@ failure — страж приватности на спеке (снимаетс�
 Без дисплея набор не запускается вовсе (`Gtk-WARNING: cannot open display`, rc 1).
 ```
 
-- [ ] **Step 4: Коммит**
+- [x] **Step 4: Коммит**
 
 ```bash
 git add docs/superpowers/specs/2026-12-10-wallai-giga-chat-design.md \
@@ -96,7 +96,7 @@ git commit -m "docs(wallai): план реализации и правки сп�
   - `ai.write_jobs(path: Path, jobs: list[Job]) -> None`, `ai.read_jobs(path: Path) -> list[Job]`
   - `ai.AiPlanError(RuntimeError)`, `ai.AiGeometryError(RuntimeError)`
 
-- [ ] **Step 1: Написать падающий тест**
+- [x] **Step 1: Написать падающий тест**
 
 `tests/test_ai_plan.py`:
 
@@ -204,12 +204,12 @@ if __name__ == "__main__":
     unittest.main()
 ```
 
-- [ ] **Step 2: Убедиться, что тест падает**
+- [x] **Step 2: Убедиться, что тест падает**
 
 Run: `python3 -m unittest tests.test_ai_plan -v`
 Expected: `ModuleNotFoundError: No module named 'wallgen_app.ai'`.
 
-- [ ] **Step 3: Написать `wallgen_app/ai.py`**
+- [x] **Step 3: Написать `wallgen_app/ai.py`**
 
 ```python
 """WallAI: план пакета, манифест свипа и посадка кадров на измеренном столе.
@@ -352,12 +352,12 @@ def read_jobs(path: Path) -> list[Job]:
 
 `hashlib` в этом шаге ещё не нужен — импорт убрать (ruff его и так заметит).
 
-- [ ] **Step 4: Прогнать тест**
+- [x] **Step 4: Прогнать тест**
 
 Run: `python3 -m unittest tests.test_ai_plan -v`
 Expected: `Ran 14 tests … OK`.
 
-- [ ] **Step 5: Коммит**
+- [x] **Step 5: Коммит**
 
 ```bash
 git add wallgen_app/ai.py tests/test_ai_plan.py
@@ -382,7 +382,7 @@ git commit -m "feat(wallai): план пакета из prompts.jsonl с про�
   - `ai.pending(jobs: list[ai.Job], frames: dict[str, ai.Frame], raw_dir: Path) -> list[ai.Job]`
   - `ai.counts(jobs: list[ai.Job], frames: dict[str, ai.Frame], raw_dir: Path) -> dict`
 
-- [ ] **Step 1: Написать падающий тест**
+- [x] **Step 1: Написать падающий тест**
 
 `tests/test_ai_manifest.py`:
 
@@ -487,12 +487,12 @@ if __name__ == "__main__":
     unittest.main()
 ```
 
-- [ ] **Step 2: Убедиться, что тест падает**
+- [x] **Step 2: Убедиться, что тест падает**
 
 Run: `python3 -m unittest tests.test_ai_manifest -v`
 Expected: `AttributeError: module 'wallgen_app.ai' has no attribute 'read_manifest'`.
 
-- [ ] **Step 3: Реализовать**
+- [x] **Step 3: Реализовать**
 
 Дописать в `wallgen_app/ai.py`:
 
@@ -568,12 +568,12 @@ def counts(jobs: list[Job], frames: dict[str, Frame], raw_dir: Path) -> dict:
     return {"jobs": len(jobs), **tallied}
 ```
 
-- [ ] **Step 4: Прогнать тест**
+- [x] **Step 4: Прогнать тест**
 
 Run: `python3 -m unittest tests.test_ai_manifest tests.test_ai_plan -v`
 Expected: `OK`.
 
-- [ ] **Step 5: Коммит**
+- [x] **Step 5: Коммит**
 
 ```bash
 git add wallgen_app/ai.py tests/test_ai_manifest.py
@@ -597,7 +597,7 @@ git commit -m "feat(wallai): чтение манифеста свипа и ид�
   - `ai.ordered_panels(desk: wallfit.Desk) -> dict[str, wallfit.PanelDesk]` — ключи `L,C,R`
   - `ai.desk_sizes(desk: wallfit.Desk) -> dict[str, tuple[int, int]]`
 
-- [ ] **Step 1: Написать падающий тест**
+- [x] **Step 1: Написать падающий тест**
 
 `tests/test_ai_pack.py`:
 
@@ -680,12 +680,12 @@ if __name__ == "__main__":
     unittest.main()
 ```
 
-- [ ] **Step 2: Убедиться, что тест падает**
+- [x] **Step 2: Убедиться, что тест падает**
 
 Run: `python3 -m unittest tests.test_ai_pack -v`
 Expected: `AttributeError: … has no attribute 'panel_fit'`.
 
-- [ ] **Step 3: Реализовать**
+- [x] **Step 3: Реализовать**
 
 Дописать в `wallgen_app/ai.py` (импорт `from . import wallfit` — в начало модуля):
 
@@ -738,12 +738,12 @@ def desk_sizes(desk: wallfit.Desk) -> dict[str, tuple[int, int]]:
     return {key: (p.canvas[2], p.canvas[3]) for key, p in ordered_panels(desk).items()}
 ```
 
-- [ ] **Step 4: Прогнать тест**
+- [x] **Step 4: Прогнать тест**
 
 Run: `python3 -m unittest tests.test_ai_pack -v`
 Expected: `Ran 8 tests … OK`.
 
-- [ ] **Step 5: Коммит**
+- [x] **Step 5: Коммит**
 
 ```bash
 git add wallgen_app/ai.py tests/test_ai_pack.py
@@ -771,7 +771,7 @@ git commit -m "feat(wallai): геометрия посадки и порог д�
     `{"id", "path", "size": [w, h], "panels": [{"panel", "monitor", "src", "target", "pos", "crop_pct"}], "dry": bool}`
   - `ai.scene_tag_values(batch, sid, slug, rows, canvas, prompt_sha) -> dict[str, str]`
 
-- [ ] **Step 1: Написать падающий тест**
+- [x] **Step 1: Написать падающий тест**
 
 Добавить в `tests/test_ai_pack.py`. Сначала расширить шапку импортов файла (после `from wallgen_app import ai, wallfit`):
 
@@ -873,12 +873,12 @@ class Compose(EnvCase):
 Блок вставляется в `tests/test_ai_pack.py` перед уже существующей строкой
 `if __name__ == "__main__":` — второго хвоста `unittest.main()` в файле быть не должно.
 
-- [ ] **Step 2: Убедиться, что тест падает**
+- [x] **Step 2: Убедиться, что тест падает**
 
 Run: `python3 -m unittest tests.test_ai_pack -v`
 Expected: `AttributeError: … has no attribute 'compose_scene'` (предыдущие классы — зелёные).
 
-- [ ] **Step 3: Реализовать**
+- [x] **Step 3: Реализовать**
 
 Дописать в `wallgen_app/ai.py` (импорты `from . import slicer` и `from .settings import Config` — в начало):
 
@@ -983,12 +983,12 @@ if TYPE_CHECKING:                      # Pillow нужен при сборке �
 
 и `from typing import TYPE_CHECKING` в импорт stdlib.
 
-- [ ] **Step 4: Прогнать тест**
+- [x] **Step 4: Прогнать тест**
 
 Run: `python3 -m unittest tests.test_ai_pack -v`
 Expected: `OK` (все классы файла).
 
-- [ ] **Step 5: Коммит**
+- [x] **Step 5: Коммит**
 
 ```bash
 git add wallgen_app/ai.py tests/test_ai_pack.py
@@ -1015,7 +1015,7 @@ git commit -m "feat(wallai): сборка холста по измеренном
   - `ai.prompt_shas(jobs: list[ai.Job]) -> dict[int, str]`
   - `ai.pack_batch(cfg: Config, batch: str, desk: wallfit.Desk, only: set[int] | None = None, dry=False, max_crop=MAX_CROP) -> tuple[list[str], int]` — `(строки отчёта, число отказов)`
 
-- [ ] **Step 1: Написать падающий тест**
+- [x] **Step 1: Написать падающий тест**
 
 `tests/test_ai_batch.py`:
 
@@ -1156,12 +1156,12 @@ if __name__ == "__main__":
 (1024×1280, 1920×1080, 1080×1920) и есть `SIZES`/`FRAME` выше, поэтому кадр с `ref`-размера
 сажается без отказа.
 
-- [ ] **Step 2: Убедиться, что тест падает**
+- [x] **Step 2: Убедиться, что тест падает**
 
 Run: `python3 -m unittest tests.test_ai_batch -v`
 Expected: `AttributeError: … has no attribute 'batch_dir'`.
 
-- [ ] **Step 3: Реализовать**
+- [x] **Step 3: Реализовать**
 
 Дописать в `wallgen_app/ai.py`:
 
@@ -1253,12 +1253,12 @@ def pack_batch(cfg: Config, batch: str, desk: wallfit.Desk, only: set[int] | Non
     return lines, failed
 ```
 
-- [ ] **Step 4: Прогнать тест**
+- [x] **Step 4: Прогнать тест**
 
 Run: `python3 -m unittest tests.test_ai_batch tests.test_ai_pack tests.test_ai_manifest tests.test_ai_plan -v`
 Expected: `OK`.
 
-- [ ] **Step 5: Коммит**
+- [x] **Step 5: Коммит**
 
 ```bash
 git add wallgen_app/ai.py tests/test_ai_batch.py
@@ -1277,7 +1277,7 @@ git commit -m "feat(wallai): оркестрация пакета — план, �
 - Consumes: `ai.make_plan`, `ai.package_status`, `ai.pack_batch`, `ai.batch_dir`, `ai.desk_sizes`, `wallfit.probe`, `load_config`.
 - Produces: `cli.cmd_ai_plan`, `cli.cmd_ai_status`, `cli.cmd_ai_pack`, `cli.cmd_ai_path`.
 
-- [ ] **Step 1: Написать падающий тест**
+- [x] **Step 1: Написать падающий тест**
 
 `tests/test_ai_cli.py`:
 
@@ -1365,12 +1365,12 @@ if __name__ == "__main__":
     unittest.main()
 ```
 
-- [ ] **Step 2: Убедиться, что тест падает**
+- [x] **Step 2: Убедиться, что тест падает**
 
 Run: `python3 -m unittest tests.test_ai_cli -v`
 Expected: `argparse` ошибка `invalid choice: 'ai'` (rc 2 → тест падает на первом же сравнении).
 
-- [ ] **Step 3: Реализовать**
+- [x] **Step 3: Реализовать**
 
 В `wallgen_app/cli.py`: импорт — `from . import ai, desktop, service, wallfit`.
 
@@ -1450,12 +1450,12 @@ def cmd_ai_path(args):
     d.set_defaults(func=cmd_ai_path)
 ```
 
-- [ ] **Step 4: Прогнать тест**
+- [x] **Step 4: Прогнать тест**
 
 Run: `python3 -m unittest tests.test_ai_cli -v`
 Expected: `Ran 7 tests … OK`.
 
-- [ ] **Step 5: Проверка живьём, без стола**
+- [x] **Step 5: Проверка живьём, без стола**
 
 ```bash
 cd ~/Документы/wallfit/wallgen && ./wallgenctl ai path ai drycheck
@@ -1464,7 +1464,7 @@ cd ~/Документы/wallfit/wallgen && ./wallgenctl ai path ai drycheck
 Expected: путь каталога пакета; строка статуса про 0 job'ов, `rc=0`. Личное имя папки в
 выводе — это живой `HOME`, в репозиторий оно не попадает.
 
-- [ ] **Step 6: Коммит**
+- [x] **Step 6: Коммит**
 
 ```bash
 git add wallgen_app/cli.py tests/test_ai_cli.py
@@ -1483,7 +1483,7 @@ git commit -m "feat(wallai): CLI ai plan/status/pack/path"
 - Consumes: `raw/*.jpg` пакета.
 - Produces: stdout — по строке JSON на кадр: `{"file","size","grain","std","spread"}`, опция `--diff` добавляет `diff_mean`, `diff_frac_gt8_pct` для пар `*-base`/`*-ref`.
 
-- [ ] **Step 1: Написать инструмент**
+- [x] **Step 1: Написать инструмент**
 
 `tools/ai_stats.py`:
 
@@ -1563,14 +1563,14 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
-- [ ] **Step 2: Сверить методику с архивными числами**
+- [x] **Step 2: Сверить методику с архивными числами**
 
 В `/tmp` лежат кадры зонда `g1.jpg`…`g6.jpg` (спека §2). Run: `python3 tools/ai_stats.py /tmp`
 Expected: строка `g1.jpg` даёт `grain 1.28`, `std 17.8`, `spread 42.0`; `g6.jpg` — `grain 1.85`,
 `std 31.2`, `spread 102.0`. Расхождение больше 0.2 значит, что методика уехала (другой кроп или
 порядок свёртки) — чинить инструмент, а не ожидаемые числа.
 
-- [ ] **Step 3: Коммит**
+- [x] **Step 3: Коммит**
 
 ```bash
 git add tools/ai_stats.py
@@ -1932,7 +1932,7 @@ Expected: одна строка `{"job":"f01C-base","status":"ok","ms":…,"w":�
 вскрыла дефект плана: в `send()` не было `ws.send(...)` — клиент ждал ответа на сообщение,
 которое не отправил (`Runtime.enable без ответа 60 с`). Правка в блоке шага 1.
 
-- [ ] **Step 5: Коммит**
+- [x] **Step 5: Коммит**
 
 ```bash
 git add scripts/giga_sweep.mjs scripts/giga-lib.mjs
@@ -2219,7 +2219,7 @@ git commit -m "docs(wallai): контракт без сети переформу
 - Consumes: всё из задач 1–11.
 - Produces: три холста в `sliced/` и журнал чисел.
 
-- [ ] **Step 1: План на 3 сюжета**
+- [x] **Step 1: План на 3 сюжета**
 
 ```bash
 cd ~/Документы/wallfit/wallgen
@@ -2230,7 +2230,7 @@ cd ~/Документы/wallfit/wallgen
 ```
 Expected: `"jobs": 18`.
 
-- [ ] **Step 2: Свип**
+- [x] **Step 2: Свип**
 
 ```bash
 node scripts/giga_sweep.mjs --dir "$(./wallgenctl ai path ai live3)"
@@ -2240,15 +2240,26 @@ Expected: `"ok": 18`; при `refused > 0` — повтор той же кома
 неготовые). Ориентир по времени: 25–139 с на кадр, то есть 18 кадров ≈ 8–42 мин. Прогон — вне
 окна 08:00–17:30 и при пустом `pgrep -f 'node .*giga_sweep.mjs'`.
 
-- [ ] **Step 3: Метрики кадров**
+- [x] **Step 3: Метрики кадров**
 
 ```bash
 python3 tools/ai_stats.py "$(./wallgenctl ai path ai live3)/raw" --diff | tee /tmp/live3-stats.txt
 ```
-Expected: у каждой `-ref` строки `std ≥ 25` и `spread ≥ 60`; `diff_mean ≤ 16.79` и
-`diff_frac_gt8_pct ≤ 83.3` (архивный p90, спека §11 шаг 3).
+Expected (по слову владельца 10.12): относительный гейт — у каждой `-ref` строки
+`std ≥ 0.9·std(base)` и `spread ≥ 0.9·spread(base)` той же панели; плюс прежний diff —
+`diff_mean ≤ 16.79` и `diff_frac_gt8_pct ≤ 83.3` (архивный p90, спека §11 шаг 3).
+Абсолютный `std ≥ 25`/`spread ≥ 60` из гейта снят.
 
-- [ ] **Step 4: Упаковка**
+Факт 10.12 23:10 (`/tmp/live3-stats.txt`, 18 кадров): гейт по `diff` пройден целиком — у всех
+9 `-ref` `diff_mean` 4.76–9.83 и `diff_frac_gt8_pct` 4.5–58.6. Из исходного абсолютного порога
+`std ≥ 25`/`spread ≥ 60` выполнялось 3 из 9: у плоских сюжетов зерно низкое и у base, и у ref
+(f01R 3.5→3.5, f02L 3.3→3.9, f02R 2.1→3.3, f03L 6.6→8.4). Относительные пары base→ref по
+первому замеру: std ×1.25 / ×1.49 / ×1.00 / ×2.67 / ×1.18 / ×1.57 / ×0.94 / ×1.27 / ×1.37,
+spread ×1.27 / ×1.43 / ×1.00 / ×1.29 / **×0.80** / ×1.14 / ×0.90 / ×1.04 / ×1.76 — то есть
+std проходит 9/9 с допуском, spread 8/9: у `f02L` 5.0→4.0. Кадр доснят отдельно (см. ниже),
+лазейка «base почти без зерна» не вводилась.
+
+- [x] **Step 4: Упаковка**
 
 ```bash
 ./wallgenctl ai pack --batch live3
@@ -2256,7 +2267,12 @@ Expected: у каждой `-ref` строки `std ≥ 25` и `spread ≥ 60`; `
 Expected: 3 строки вида `f01 sun-disc-dawn кроп: L 0.4% C 0.4% R 0.0% → …/ai-t1-….png`,
 rc 0. Любой кроп > 1 % = чат перестал слушать пропорцию: прекратить, не упаковывать.
 
-- [ ] **Step 5: Библиотека и чистка**
+Замер 10.12 23:40: `f01/f02/f03 … кроп: L 0.4% C 0.0% R 0.0%`, `собрано 3, отказов 0`. После
+решения по `f02L` (панель из base) упаковка переснята: f01 побайтно совпал с прежним холстом
+(`68d61d045f2f266f416eae31d416fd03`), значит сборка детерминирована; f02 стал
+`3ce3dc6404e1fe577559475bf189618d`, f03 — `ee35e6fa675a2a338665f0e910f7311b`.
+
+- [x] **Step 5: Библиотека и чистка**
 
 ```bash
 ./wallgenctl list | grep -c 'ai-live3'
@@ -2265,7 +2281,17 @@ rc 0. Любой кроп > 1 % = чат перестал слушать про�
 ```
 Expected: `3` до и `3` после.
 
+Замер 10.12 23:20: `3` → `3`, `prune --keep 1` ответил `удалено: ничего`, файлов в `sliced/`
+65 → 65. Причина неслучайная: `service._generated_files()` обходит только `cfg.mode_paths`
+(`modern/`, `classic/` — оба пусты) и берёт файлы, у которых `_png_meta` возвращает стиль;
+у холстов `ai-live3-*` он `(None, None)`, так что под удаление они не попадают вообще.
+
 - [ ] **Step 6: Стол**
+
+Замер 10.12 23:18: `Gdk.pixbuf_get_from_window(root, 0, 0, 4024, 1920)` отдаёт всё полотно
+(плюс выборки 1080×1920+2944+0 и 1280×800+0+0), то есть приёмку можно доказать числом без
+визуального осмотра: снимок полотна после `apply` сравнивается с собранным холстом. Окно
+08:00–17:30 — когда владельца нет за ноутбуком; в 23:18 он вне окна, поэтому `apply` отложен.
 
 `./wallgenctl apply "$(./wallgenctl ai path sliced)/ai-live3-f01-…png"`, осмотреть живое окно
 трёх мониторов (вне 08:00–17:30), снять `gsettings`-фон обратно на прежний файл. Это
