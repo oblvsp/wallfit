@@ -10,7 +10,13 @@ import { attach, sleep } from './giga-lib.mjs';
 // изображение» — формулировка зонда 10.12 утром. Счёт вхождений, а не факт наличия: текст
 // прежнего отказа остаётся в DOM и на следующем job'е дал бы ложный отказ сразу.
 const REFUSALS = ['Не удалось сгенерировать изображение', 'Генерация изображения отменена',
-  'Запрос отклонён фильтром'];
+  'Запрос отклонён фильтром',
+  // замер 11.12 07:36, ретрай f01L-ref: третья формулировка модерации, прежний список её не ловил
+  // и попытка ждала кадр все 254 с вместо отказа за 5 с
+  'ограничения системы проверки содержимого',
+  // замер 11.12 09:22, f10C-ref: модерация отвечает ПРОЗОЙ, а не плашкой — 14 job'ов за три раунда
+  // ждали кадра по 250 с каждый вместо быстрого отказа
+  'автоматическая проверка отклоняет запрос'];
 const argv = process.argv.slice(2);
 const flag = (name, def = null) => {
   const i = argv.indexOf(`--${name}`);
@@ -140,10 +146,12 @@ async function main() {
       if (job.attach) {
         const file = path.resolve(dir, job.attach);
         if (!fs.existsSync(file)) {
-          append({ job: job.job, status: 'failed', reason: 'no-attach', attempt,
+          // Замер 11.12: ref без base-кадра — не авария, а очередь. Шесть таких строк подряд
+          // давали две «аварии» и обрыв раунда раньше времени.
+          append({ job: job.job, status: 'skipped', reason: 'no-attach', attempt,
                    src: '', sha256: '', w: 0, h: 0, bytes: 0, ts: Math.floor(Date.now() / 1000),
                    ms: Date.now() - t0 });
-          console.log(JSON.stringify({ job: job.job, status: 'failed', reason: 'no-attach' }));
+          console.log(JSON.stringify({ job: job.job, status: 'skipped', reason: 'no-attach' }));
           break;
         }
         await browser.evaluate(`(() => {
@@ -188,22 +196,34 @@ async function main() {
         if (attempt === maxAttempts) failures += 1;
         continue;
       }
-      let frame = null, refused = false;
+      let frame = null, refused = false, textOnly = false;
       const tally = async () => Number(await browser.evaluate(`(() => {
         const t = document.body.innerText || '';
         return ${JSON.stringify(REFUSALS)}.reduce((n, r) => n + t.split(r).length - 1, 0);
       })()`));
       const refBefore = await tally();
       const deadline = Date.now() + timeoutMs;
+      // Замер 11.12 09:47: сайт иногда отвечает ТЕКСТОМ вместо картинки («Готово: вертикальный
+      // минималистичный фон 9:16…» без вложения) — 18 job'ов ждали кадр все 250 с. Ход закрывается
+      // тишиной: после грейса (сайт не заводит генерацию мгновенно) poll разов нет роста текста
+      // и нет «Остановить» — ответа не будет, лучше признать провал и уйти на следующую попытку.
+      const grace = Date.now() + 40000;
+      let lastLen = -1, quiet = 0;
       while (Date.now() < deadline) {
         await sleep(pollMs);
         const state = await browser.evaluate(`(() => ({
           busy: [...document.querySelectorAll('button,[role="button"]')]
             .some((b) => /Остановить/i.test((b.getAttribute('aria-label') || '') + (b.textContent || ''))),
           src: [...document.querySelectorAll('img')].map((i) => i.src).filter((s) => s.includes('gc.cdn')),
+          len: (document.body.innerText || '').length,
         }))()`);
         if ((await tally()) > refBefore) { refused = true; break; }
         if (state.src.length > before && !state.busy) { frame = state.src[state.src.length - 1]; break; }
+        if (Date.now() > grace) {
+          quiet = (!state.busy && state.len === lastLen) ? quiet + 1 : 0;
+          if (quiet >= 7) { textOnly = true; break; }
+        }
+        lastLen = state.len;
       }
       const ms = Date.now() - t0;
       if (refused) {
@@ -216,6 +236,19 @@ async function main() {
         append({ ...base, job: job.job, status: 'refused', reason: `moderation: ${why}`,
                  ts: Math.floor(Date.now() / 1000), ms });
         console.log(JSON.stringify({ job: job.job, status: 'refused', attempt, ms }));
+        if (attempt === maxAttempts) failures += 1;
+        continue;
+      }
+      if (textOnly) {
+        // Ход закрылся текстом без вложения: пишем хвост ответа в манифест, чтобы формулировку
+        // можно было разобрать позже, и уходим на следующую попытку (с attempt 3 уйдёт prompt_alt).
+        const tail = await browser.evaluate(
+          `(() => (document.body.innerText || '').slice(-500))()`);
+        append({ ...base, job: job.job, status: 'failed',
+                 reason: `no-image: ${String(tail).slice(-170)}`,
+                 ts: Math.floor(Date.now() / 1000), ms });
+        console.log(JSON.stringify({ job: job.job, status: 'failed', reason: 'no-image',
+                                     attempt, ms }));
         if (attempt === maxAttempts) failures += 1;
         continue;
       }
