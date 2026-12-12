@@ -35,6 +35,7 @@ from .settings import load_config, load_state, save_config  # noqa: E402
 MODES = [
     ("modern", "Modern — спокойные градиенты"),
     ("classic", "Classic — демосцена"),
+    ("vector", "Vector — векторные обои 4024×1920"),
 ]
 
 # страницы рельса: (имя режима, ((ключ секции, заголовок), ...)). Порядок = порядок на экране.

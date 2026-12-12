@@ -1541,7 +1541,8 @@ function applyMode() {
 function deckAction() { if (S.mode === "library") applyLib(); else saveWallpaper(); }
 function libBadge(f, i) {
   const rel = relOf(f) || "";
-  const kind = /^sliced\//.test(rel) ? "нарезка" : /ai/i.test(rel) ? "AI" : "фото";
+  const kind = /^sliced\//.test(rel) ? "нарезка" : /^vector\//.test(rel) ? "вектор"
+      : /ai/i.test(rel) ? "AI" : "фото";
   return `${kind} · ${(rel.split("/").pop() || "кадр")}` + (i === S.fi ? " · выбран" : "");
 }
 /* Позиции рамок считаются от стола, а не переписываются руками: тот же стол,

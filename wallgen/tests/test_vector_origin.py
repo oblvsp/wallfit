@@ -52,6 +52,12 @@ class Origin(unittest.TestCase):
         cfg.mode = "vector"
         self.assertEqual(cfg.generated_path, cfg.vector_path)
 
+    def test_gui_modes_offers_the_vector_axis(self):
+        slugs = [slug for slug, _ in gui.MODES]
+        self.assertEqual(slugs, ["modern", "classic", "vector"])
+        for _, label in gui.MODES:
+            self.assertTrue(label.strip(), f"пустая подпись режима {slugs}")
+
 
 # Геометрия стенда без бинаря: `render_desk` нужен `wallfit.Desk`, а `generate`
 # получает `Layout`, у которого стол лежит в поле `desk` (engine.py:194).
