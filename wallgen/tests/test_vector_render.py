@@ -1,4 +1,4 @@
-"""Рендер и кроп: размер выхода, детерминизм md5, имя *desk.png, чанки provenance."""
+"""Рендер и кроп: размер выхода, md5, имя *desk.png, provenance, уборка при отказе."""
 
 import hashlib
 import shutil
@@ -79,6 +79,33 @@ class Render(unittest.TestCase):
             vector_render.crop_panels(bad, Desk3(), self.tmp / "out")
         self.assertIn("кроп по панелям", str(cm.exception))
         self.assertEqual(list((self.tmp / "out").glob("*.png")), [])
+
+    def test_a_stale_canvas_does_not_pass_as_a_fresh_render(self):
+        # Холст предыдущего провала снимается до запуска inkscape: иначе связка
+        # «rc 0» + «файл есть» засчитывает устаревший кадр как свежий рендер.
+        out = self.tmp / "out"
+        out.mkdir()
+        stale = out / "f07_canvas.png"
+        Image.new("RGB", vector_render.CANVAS, "#FFFFFF").save(stale)
+        proc = mock.Mock(returncode=0, stderr="")
+        with mock.patch.object(vector_render.shutil, "which",
+                               return_value=Path("/usr/bin/inkscape")), \
+                mock.patch.object(vector_render.subprocess, "run", return_value=proc):
+            with self.assertRaises(vector_render.RenderRefused) as cm:
+                vector_render.render_desk("f07", Desk3(), out, svg_dir=self.svg)
+        self.assertIn("файл не создан", str(cm.exception))
+        self.assertFalse(stale.exists())
+
+    def test_a_failed_crop_leaves_no_frames_in_the_output_dir(self):
+        # Прибор приёмки берёт glob("*desk.png") и не отличает валидный кадр от обронка,
+        # поэтому отказ посреди кропа обязан убрать и уже записанные кадры, и холст.
+        out = self.tmp / "out"
+        out.mkdir()
+        (out / "f07-DP-2_desk.png").mkdir()      # запись на второй панели срывается
+        with self.assertRaises(IsADirectoryError):
+            vector_render.render_desk("f07", Desk3(), out, svg_dir=self.svg)
+        self.assertEqual([p for p in out.glob("*desk.png") if p.is_file()], [])
+        self.assertEqual([p for p in out.glob("*_canvas.png") if p.is_file()], [])
 
 
 if __name__ == "__main__":

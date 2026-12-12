@@ -40,7 +40,10 @@ def find_inkscape() -> Path:
 
 
 def render_canvas(svg: Path, out: Path) -> float:
-    t0 = time.time()
+    # Холст предыдущего провала обязан исчезнуть до запуска: иначе проверка
+    # «файл создан» ниже засчитывает устаревший кадр как свежий рендер.
+    out.unlink(missing_ok=True)
+    t0 = time.monotonic()
     proc = subprocess.run(
         [str(find_inkscape()),
          f"--actions=select-all;export-type:png;export-filename:{out};export-do",
@@ -51,7 +54,7 @@ def render_canvas(svg: Path, out: Path) -> float:
                             f"источник: {svg}")
     if not out.is_file():
         raise RenderRefused(f"inkscape отработал (rc 0), но файл не создан: {out}")
-    return time.time() - t0
+    return time.monotonic() - t0
 
 
 def crop_panels(canvas: Path, desk, out_dir: Path, pnginfo=None,
@@ -64,17 +67,24 @@ def crop_panels(canvas: Path, desk, out_dir: Path, pnginfo=None,
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     base = stem or canvas.stem
-    with Image.open(canvas) as im:
-        if im.size != CANVAS:
-            raise RenderRefused(f"холст {im.size} != {CANVAS}: кроп по панелям "
-                                "не имеет смысла, геометрия изменилась между рендером и кропом")
-        out = []
-        for panel in desk.panels:
-            x, y, w, h = panel.canvas
-            path = out_dir / f"{base}-{panel.name}_desk.png"
-            im.crop((x, y, x + w, y + h)).save(path, "PNG", pnginfo=pnginfo)
-            out.append(path)
-        return tuple(out)
+    written: list[Path] = []
+    try:
+        with Image.open(canvas) as im:
+            if im.size != CANVAS:
+                raise RenderRefused(f"холст {im.size} != {CANVAS}: кроп по панелям "
+                                    "не имеет смысла, геометрия изменилась между рендером и кропом")
+            for panel in desk.panels:
+                x, y, w, h = panel.canvas
+                path = out_dir / f"{base}-{panel.name}_desk.png"
+                im.crop((x, y, x + w, y + h)).save(path, "PNG", pnginfo=pnginfo)
+                written.append(path)
+    except BaseException:
+        # Частичные кадры провалившегося рендера убираются: прибор приёмки берёт
+        # glob("*desk.png") и не отличает валидный кадр от обронка предыдущего прогона.
+        for p in written:
+            p.unlink(missing_ok=True)
+        raise
+    return tuple(written)
 
 
 def render_desk(slug: str, desk, out_dir: Path, seed: int = 0, style: str | None = None,
@@ -88,14 +98,16 @@ def render_desk(slug: str, desk, out_dir: Path, seed: int = 0, style: str | None
     svg = src_dir / f"{slug}.svg"
     svg.write_text(vector_engine.build_svg(slug, desk), encoding="utf-8")
     canvas = out_dir / f"{slug}_canvas.png"
-    export_s = render_canvas(svg, canvas)
-    meta = PngImagePlugin.PngInfo()
-    meta.add_text("wallgen.style", style or slug)
-    meta.add_text("wallgen.seed", str(seed))
-    panels = crop_panels(canvas, desk, out_dir, pnginfo=meta, stem=slug)
-    canvas.unlink(missing_ok=True)
-    # Промежуточный холст удалён, поэтому в контракте его пути нет: возвращаются
-    # только источник истины и кадры панелей.
+    try:
+        export_s = render_canvas(svg, canvas)
+        meta = PngImagePlugin.PngInfo()
+        meta.add_text("wallgen.style", style or slug)
+        meta.add_text("wallgen.seed", str(seed))
+        panels = crop_panels(canvas, desk, out_dir, pnginfo=meta, stem=slug)
+    finally:
+        # Промежуточный холст не переживает ни успех, ни отказ: устаревший кадр в out_dir
+        # — это обманка для проверки «файл создан» в render_canvas и мусор для приёмки.
+        canvas.unlink(missing_ok=True)
     return {"svg": svg, "panels": panels,
             "metrics": {"export_s": round(export_s, 3),
                         "svg_bytes": svg.stat().st_size,
