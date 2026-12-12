@@ -98,8 +98,9 @@ class Generate(unittest.TestCase):
         with mock.patch.object(vector_render, "SVG_DIR", tmp / "svg"):
             res = service.generate(cfg, "f07", seed=7, layout=LAYOUT3)
         self.assertEqual(sorted(Path(p).name for p in res["panels"]),
-                         ["f07-DP-2_desk.png", "f07-DP-5_desk.png", "f07-HDMI-0_desk.png"])
-        self.assertTrue((tmp / "svg" / "f07.svg").is_file())
+                         ["f07-00000007-DP-2_desk.png", "f07-00000007-DP-5_desk.png",
+                          "f07-00000007-HDMI-0_desk.png"])
+        self.assertTrue((tmp / "svg" / "f07-00000007.svg").is_file())
         style, seed = service._png_meta(Path(res["panels"][0]))
         self.assertEqual((style, seed), ("f07", "7"))
         self.assertEqual(res["seed"], 7)

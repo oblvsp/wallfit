@@ -95,15 +95,17 @@ def render_desk(slug: str, desk, out_dir: Path, seed: int = 0, style: str | None
     out_dir.mkdir(parents=True, exist_ok=True)
     src_dir = svg_dir or SVG_DIR
     src_dir.mkdir(parents=True, exist_ok=True)
-    svg = src_dir / f"{slug}.svg"
-    svg.write_text(vector_engine.build_svg(slug, desk), encoding="utf-8")
-    canvas = out_dir / f"{slug}_canvas.png"
+    # seed=0 сохраняет принятые имена библиотеки; варианты получают суффикс, чтобы не перезатирать кадр.
+    name = slug if seed == 0 else f"{slug}-{seed & 0xFFFFFFFF:08x}"
+    svg = src_dir / f"{name}.svg"
+    svg.write_text(vector_engine.build_svg(slug, desk, seed=seed), encoding="utf-8")
+    canvas = out_dir / f"{name}_canvas.png"
     try:
         export_s = render_canvas(svg, canvas)
         meta = PngImagePlugin.PngInfo()
         meta.add_text("wallgen.style", style or slug)
         meta.add_text("wallgen.seed", str(seed))
-        panels = crop_panels(canvas, desk, out_dir, pnginfo=meta, stem=slug)
+        panels = crop_panels(canvas, desk, out_dir, pnginfo=meta, stem=name)
     finally:
         # Промежуточный холст не переживает ни успех, ни отказ: устаревший кадр в out_dir
         # — это обманка для проверки «файл создан» в render_canvas и мусор для приёмки.

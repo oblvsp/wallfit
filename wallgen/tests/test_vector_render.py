@@ -68,8 +68,12 @@ class Render(unittest.TestCase):
 
     def test_svg_lands_in_the_source_of_truth_dir(self):
         res = self.render()
-        self.assertEqual(res["svg"], self.svg / "f07.svg")
+        # seed=1 — вариант кадра: имя с суффиксом, реестровый `f07.svg` не перезаписан
+        self.assertEqual(res["svg"], self.svg / "f07-00000001.svg")
         self.assertTrue(res["svg"].is_file())
+        res0 = vector_render.render_desk("f07", Desk3(), self.tmp, seed=0, svg_dir=self.svg)
+        self.assertEqual(res0["svg"], self.svg / "f07.svg")
+        self.assertTrue(res0["svg"].is_file())
 
     def test_crop_refuses_a_canvas_of_the_wrong_size(self):
         # Холст не 4024x1920 — значит Rect'ы панелей относятся к другой геометрии

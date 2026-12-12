@@ -1144,16 +1144,55 @@ def _emit(op, pal):
     raise SceneError(f"примитив {op!r} не предусмотрен реестром")
 
 
-def build_svg(slug: str, desk) -> str:
+def _vjit(seed: int, idx: int, slot: int, amp: float) -> float:
+    """Джиттер поля примитива idx от seed: [-amp, +amp), слот различает поля."""
+    return (_jit(idx * 7919 + slot, seed) - 0.5) * 2.0 * amp
+
+
+def _variant_ops(ops, seed: int):
+    """Seed-вариант кадра: малый джиттер координат и радиусов; сюжет, палитра и число примитивов сохраняются."""
+    out = []
+    for idx, op in enumerate(ops):
+        kind = op[0]
+        if kind == "bg":
+            out.append(op)
+        elif kind in ("disc", "ring"):
+            cx = op[1] + _vjit(seed, idx, 1, 0.012)
+            cy = op[2] + _vjit(seed, idx, 2, 0.012)
+            r = op[3] * (1.0 + _vjit(seed, idx, 3, 0.12))
+            out.append((kind, cx, cy, r) + op[4:])
+        elif kind == "band":
+            dy = _vjit(seed, idx, 1, 0.010)
+            out.append((kind, op[1] + dy, op[2] + dy, op[3]))
+        elif kind == "hline":
+            out.append((kind, op[1] + _vjit(seed, idx, 1, 0.008), op[2], op[3]))
+        elif kind in ("poly", "line"):
+            pts = tuple(
+                (px + _vjit(seed, idx, 10 + j * 2, 0.008),
+                 py + _vjit(seed, idx, 11 + j * 2, 0.008))
+                for j, (px, py) in enumerate(op[1])
+            )
+            out.append((kind, pts) + op[2:])
+        elif kind == "dots":
+            r = op[2] * (1.0 + _vjit(seed, idx, 1, 0.12))
+            out.append((kind, op[1], r, op[3], op[4], op[5]))
+        else:
+            raise SceneError(f"примитив {kind!r} не имеет seed-варианта: реестр нужно расширить")
+    return out
+
+
+def build_svg(slug: str, desk, seed: int = 0) -> str:
     """SVG-источник истины: один холст 4024×1920, палитра сюжета, примитивы пресета.
 
+    seed=0 — реестровый кадр байт-в-байт; seed≠0 — вариант с джиттером координат.
     Фолбэка нет: неизвестный слаг и стол не из трёх панелей — отказ вслух (спека §5).
     """
     scene = SCENES.get(slug)
     if scene is None:
         raise SceneError(f"сюжет {slug!r} не найден в реестре из 30 (доступны f01…f30)")
     _check(desk)
-    body = "".join(_emit(op, scene.palette) for op in scene.ops)
+    ops = scene.ops if seed == 0 else _variant_ops(scene.ops, seed)
+    body = "".join(_emit(op, scene.palette) for op in ops)
     count = body.count("<")
     if count < 4:
         raise SceneError(f"сюжет {slug!r} не содержит примитивов — пустой кадр не рисуем")
