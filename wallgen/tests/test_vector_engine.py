@@ -1,5 +1,6 @@
 """SVG из пресета и геометрии: 30 сюжетов, валидный viewBox, координаты в холсте,
-отказы на неизвестный слаг, стол не из трёх панелей, Rect вне холста и долю вне холста."""
+отказы на неизвестный слаг, стол не из трёх панелей, Rect вне холста, доля вне холста,
+форма примитива и стол иного размера."""
 
 import sys
 import unittest
@@ -95,6 +96,43 @@ class Svg(unittest.TestCase):
             with self.assertRaises(vector_engine.SceneError) as cm:
                 vector_engine.build_svg("f99", Desk3())
         self.assertIn("вне долей холста", str(cm.exception))
+
+    def test_primitive_count_survives_the_round_trip(self):
+        # критерий брифа «primitive_count() >= 4 для каждого сюжета» запечатлён тестом,
+        # а не разовым скриптом: пустой кадр не проходит ни через build_svg, ни через счётчик
+        for slug in sorted(vector_engine.SCENES):
+            text = vector_engine.build_svg(slug, Desk3())
+            self.assertGreaterEqual(vector_engine.primitive_count(text), 4, slug)
+
+    def test_ops_of_the_wrong_shape_are_refused_at_validation(self):
+        # реестр правится руками: дефект записи обязан падать на импорте, а не в рендере.
+        # Проверяется текст отказа: любой SceneError подошёл бы и «не по той причине»
+        cases = (
+            ((("bg",), ("sparkle", 1)), "не предусмотрен реестром"),
+            ((("bg",), ("ring", 0.5, 0.5, 0.1, 1)), "ждёт 6 полей"),
+            ((("bg",), ("disc", 0.5, 0.5, 0.1, 7)), "ссылается на цвет 7"),
+            ((("bg",), ("dots", 8, 0.006, 1, 3, 1)), "шагом 8"),
+            (((),), "пустой примитив"),
+            ((), "нет ни одного примитива"),
+        )
+        for ops, why in cases:
+            with self.subTest(why):
+                bad = vector_engine.Scene("f99", f"f99 {why}", "щуп",
+                                          ("#FFFFFF", "#000000"), ops)
+                with mock.patch.dict(vector_engine.SCENES, {"f99": bad}):
+                    with self.assertRaises(vector_engine.SceneError) as cm:
+                        vector_engine._validate()
+                self.assertIn(why, str(cm.exception))
+
+    def test_desk_of_another_size_is_refused(self):
+        # SVG декларирует жёсткие 4024×1920: стол иного размера дал бы кроп чужой области
+        class DeskSmall:
+            canvas_w, canvas_h = 3840, 1080
+            panels = Desk3.panels
+
+        with self.assertRaises(vector_engine.VectorGeometryError) as cm:
+            vector_engine.build_svg("f01", DeskSmall())
+        self.assertIn("кроп", str(cm.exception))
 
 
 class LiveDesk(unittest.TestCase):

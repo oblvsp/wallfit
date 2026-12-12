@@ -427,12 +427,20 @@ PANEL_GUIDES: dict[str, tuple[str, ...]] = {
     "f23": ("перо — левый верхний угол", "перо — уходит к правому нижнему углу"),
     "f24": ("конус света — правый край",),
     "f25": ("отражение льда — правый край",),
-    "f26": ("дюны — левый край", "скальная форма — левый край"),
+    "f26": ("дюны — левый край",),
     "f27": ("кольца волн — правый край",),
     "f28": ("полоса леса — левый край",),
     "f29": (),
     "f30": ("дуги колец — правый край",),
 }
+
+
+# Форма примитива: сколько полей ждёт каждый примитив и какие из них — индексы палитры.
+# Реестр правится руками, поэтому дефект записи ловится на импорте, а не в момент рендера.
+_ARITY = {"bg": 1, "disc": 5, "ring": 6, "band": 4, "hline": 4, "poly": 3, "line": 4, "dots": 6}
+_COLOR_SLOT = {"bg": (), "disc": (4,), "ring": (5,), "band": (3,),
+               "hline": (3,), "poly": (2,), "line": (3,), "dots": (3, 5)}
+_MIN_DOT_STEP = 64          # мелкий шаг раздувает кадр до сотен тысяч кругов
 
 
 def _validate() -> None:
@@ -451,6 +459,25 @@ def _validate() -> None:
         for hx in sc.palette:
             if not _HEX.fullmatch(hx):
                 raise SceneError(f"{slug}: {hx} не валидный hex")
+        if not sc.ops:
+            raise SceneError(f"{slug}: нет ни одного примитива — пустой кадр не рисуем")
+        for op in sc.ops:
+            if not op:
+                raise SceneError(f"{slug}: пустой примитив — запись реестра неполна")
+            kind = op[0]
+            if kind not in _ARITY:
+                raise SceneError(f"{slug}: примитив {op!r} не предусмотрен реестром")
+            if len(op) != _ARITY[kind]:
+                raise SceneError(f"{slug}: примитив {kind} ждёт {_ARITY[kind]} полей, "
+                                 f"получено {len(op)}")
+            for slot in _COLOR_SLOT[kind]:
+                k = op[slot]
+                if not isinstance(k, int) or not 0 <= k < len(sc.palette):
+                    raise SceneError(f"{slug}: примитив {kind} ссылается на цвет {k}, "
+                                     f"а в палитре {len(sc.palette)} цветов")
+            if kind == "dots" and op[1] < _MIN_DOT_STEP:
+                raise SceneError(f"{slug}: dots с шагом {op[1]} < {_MIN_DOT_STEP}: "
+                                 "сетка раздувает кадр до сотен тысяч кругов")
 
 
 _validate()
@@ -465,6 +492,11 @@ def _check(desk) -> None:
     if len(desk.panels) != 3:
         raise VectorGeometryError(
             f"векторный холст рассчитан на три панели, получено {len(desk.panels)}")
+    if (desk.canvas_w, desk.canvas_h) != (CANVAS_W, CANVAS_H):
+        raise VectorGeometryError(
+            f"векторный холст {CANVAS_W}×{CANVAS_H}, стол пришёл "
+            f"{desk.canvas_w}×{desk.canvas_h}: Rect'ы панелей не совпали бы "
+            "с габаритами SVG, кроп срезал бы чужую область")
     for p in desk.panels:
         x, y, w, h = p.canvas
         if x < 0 or y < 0 or x + w > desk.canvas_w or y + h > desk.canvas_h:
