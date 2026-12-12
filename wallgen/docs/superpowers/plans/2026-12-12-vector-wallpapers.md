@@ -196,13 +196,20 @@ if __name__ == "__main__":
 ```
 
 - [ ] **Шаг 2: показать падение.** `LC_ALL=C python3 -m unittest tests.test_vector_modes -v`
-  Ожидаем `FAILED (failures=3, errors=1)` — и это не «4 падения», а именно так:
-  `test_modes_has_a_third_axis`, `test_vector_passes_config_validation` и
-  `test_mode_paths_are_three_folders` падают как `failures` (на `len(...) == 3` против `2`
-  и на `'vector' not in ('modern', 'classic')`); `test_vector_folder_is_not_sliced` даёт
-  `error` с `AttributeError: 'Config' object has no attribute 'vector_path'` — свойства
-  в `settings.py` ещё нет; `test_generated_files_iterates_three_paths` уже зелёный, потому
-  что `mode_paths` существует (:114-117) и итерируется, просто отдаёт два пути.
+  Ожидаем `FAILED (failures=3)` — и это не «4 падения», а именно так:
+  `test_modes_has_a_third_axis` и `test_vector_passes_config_validation` падают на
+  `'vector' not in ('modern', 'classic')`, а `test_mode_paths_are_three_folders` — на
+  `assertEqual(len(paths), 3)` против `2`. Ещё два теста зелёные уже до правки:
+  `test_vector_folder_is_not_sliced` обращается только к `cfg.sliced_path` и `cfg.mode_paths`,
+  а `test_generated_files_iterates_three_paths` — к существующему `mode_paths` (:114-117),
+  который итерируется, просто отдаёт два пути.
+  **Категории `errors` здесь быть не должно.** Первая редакция этого шага обещала
+  `FAILED (failures=3, errors=1)` и приписывала `AttributeError: 'Config' object has no
+  attribute 'vector_path'` тесту `test_vector_folder_is_not_sliced` — неверно дважды:
+  этот тест к `vector_path` не обращается вовсе, а единственный тест, который к нему
+  обращается (`test_mode_paths_are_three_folders`), раньше падает на проверке длины
+  `assertEqual(len(paths), 3)` и до обращения за атрибутом не доходит. Предсказание
+  исправлено 12.12 по фактическому прогону задачи 2 (коммит `c99d2ac`).
 - [ ] **Шаг 3: правка.**
   `settings.py:61` → `MODES = ("modern", "classic", "vector")`
   После `sliced_path` (:112):
