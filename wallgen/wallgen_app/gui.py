@@ -74,7 +74,7 @@ DEFAULT_MODE = "wallfit"
 
 # Метка происхождения ковра = `libBadge` из макета: откуда обои, а не только имя.
 ORIGINS = {"sliced": "нарезка", "modern": "wallgen", "classic": "wallgen",
-           "legacy": "wallgen"}
+           "legacy": "wallgen", "vector": "вектор"}
 
 # Вуаль «это отрежется» (п. 3) и затемнение вне окна стола на превью (п. 5) —
 # те же два слоя, что `mask("#0d0f12", …)` при `globalAlpha = .55` и `#0000008c`.

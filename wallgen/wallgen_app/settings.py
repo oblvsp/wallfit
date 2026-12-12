@@ -91,7 +91,10 @@ class Config:
 
     @property
     def generated_path(self) -> Path:
-        sub = "classic" if self.mode == "classic" else self.generated_subdir
+        """Куда пишет `generate()`. Для vector это ровно `vector_path`: иначе кадры
+        легли бы в папку modern-движка, а библиотека и уборка смотрят в `vector_path`.
+        """
+        sub = {"classic": "classic", "vector": "vector"}.get(self.mode, self.generated_subdir)
         return self.wall_path / sub
 
     @property
