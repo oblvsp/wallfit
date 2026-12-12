@@ -58,7 +58,7 @@ ALL_STYLES = (
     "mesh",
     "strata",
 )
-MODES = ("modern", "classic")
+MODES = ("modern", "classic", "vector")
 
 
 def known_styles() -> set[str]:
@@ -112,9 +112,16 @@ class Config:
         return self.wall_path / "sliced"
 
     @property
-    def mode_paths(self) -> tuple[Path, Path]:
-        """Папки обоев обоих движков — библиотека показывает их вместе."""
-        return (self.modern_path, self.classic_path)
+    def vector_path(self) -> Path:
+        """Кадры векторного рендера. В `mode_paths` намеренно: их создаёт приложение,
+        а не человек, — как `modern_path` и `classic_path` (спека §6).
+        """
+        return self.wall_path / "vector"
+
+    @property
+    def mode_paths(self) -> tuple[Path, Path, Path]:
+        """Папки обоев всех трёх движков — библиотека показывает их вместе."""
+        return (self.modern_path, self.classic_path, self.vector_path)
 
     def as_dict(self):
         return asdict(self)
