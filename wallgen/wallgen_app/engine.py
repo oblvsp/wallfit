@@ -671,6 +671,163 @@ def style_strata(w: int, h: int, seed: int, layout: Layout, k: float = 1.0) -> b
     return bytes(out)
 
 
+def style_topo(w: int, h: int, seed: int, layout: Layout, k: float = 1.0) -> bytes:
+    """Топо: изогимы — линии рельефа по fBm-шуму."""
+    levels = 8.0 + _jc(seed, 1, 2.0)
+    warp = _jc(seed, 4, 0.35)
+    n = fbm_grid(w, h, seed + 41, 4, 3.2 + _jc(seed, 2, 0.8), 2.0 + _jc(seed, 3, 0.6))
+    base_lut = _BG["marble"]
+    out = bytearray()
+    for y in range(h):
+        v = y / max(1, h - 1)
+        base = base_lut[int(v * 255)]
+        row = bytearray()
+        off = y * w
+        for x in range(w):
+            t = n[off + x] * levels + warp * math.sin(x / max(1, w - 1) * TAU * 1.5 + v * 3.0)
+            floor = math.floor(t)
+            edge = min(t - floor, 1.0 - (t - floor))
+            line = 1.0 - smoothstep(0.0, 0.09, edge)
+            tone = 0.5 + 0.5 * math.sin(floor * 1.7)
+            col = mix(base, mix(BG, ACCENT, 0.22), tone * 0.30)
+            col = mix(col, mix(ACCENT, TEXT, 0.25), line * 0.24 * k)
+            row += bytes(col)
+        out += row
+    return bytes(out)
+
+
+def prism_pipeline(seed: int, layout: Layout, k: float) -> Image.Image:
+    """Грань: low-poly — плоские треугольники гранёной сетки над градиентом."""
+    W, H = layout.width, layout.height
+    base = _gradient_image(
+        [(0.0, scale(BG, 0.55)), (0.5 + _jc(seed, 1, 0.15), mix(BG, ACCENT, 0.07)),
+         (1.0, scale(BG, 0.42))], W, H)
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    rng = random.Random(seed ^ 0x3C1)
+    cols = rng.randint(9, 14)
+    rows = rng.randint(5, 8)
+    cw, ch = W / cols, H / rows
+    jit = min(cw, ch) * 0.35
+
+    def px(i: int, j: int):
+        # края холста не дрожат: иначе по границе видны щели фона градиента
+        xi = 0.0 if i == 0 else cw if i == cols else i * cw + rng.uniform(-jit, jit)
+        yj = 0.0 if j == 0 else H if j == rows else j * ch + rng.uniform(-jit, jit)
+        return (xi, yj)
+
+    pts = [[px(i, j) for i in range(cols + 1)] for j in range(rows + 1)]
+    for j in range(rows):
+        for i in range(cols):
+            a, b = pts[j][i], pts[j][i + 1]
+            c, e = pts[j + 1][i + 1], pts[j + 1][i]
+            for tri in ((a, b, c), (a, c, e)):
+                t = rng.random()
+                col = mix(scale(BG, 0.52), mix(BG, ACCENT, 0.16), t * t)
+                d.polygon(tri, fill=col + (rng.randint(90, 170),))
+                if rng.random() < 0.30:
+                    d.line(list(tri) + [tri[0]],
+                           fill=mix(LINE, ACCENT, 0.25) + (rng.randint(20, 50),), width=1)
+    return Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
+
+
+def arcs_pipeline(seed: int, layout: Layout, k: float) -> Image.Image:
+    """Арки: тонкие концентрические дуги вокруг смещённого центра."""
+    W, H = layout.width, layout.height
+    base = _gradient_image(
+        [(0.0, scale(BG, 0.60)), (0.55, mix(BG, ACCENT2, 0.06)), (1.0, scale(BG, 0.44))], W, H)
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    rng = random.Random(seed ^ 0x5A2)
+    cx = W * (0.5 + _jc(seed, 1, 0.18))
+    cy = H * (0.55 + _jc(seed, 2, 0.20))
+    spacing = H * rng.uniform(0.050, 0.095)
+    phase0 = rng.uniform(0.0, TAU)
+    for i in range(rng.randint(16, 24)):
+        r = spacing * (i + 1) * rng.uniform(0.92, 1.08)
+        if r < 4:
+            continue
+        start = math.degrees(phase0 + i * 0.35 + rng.uniform(-0.4, 0.4))
+        span = rng.uniform(0.9, 4.6)
+        col = mix(MUTED, ACCENT, i / 24.0)
+        d.arc([cx - r, cy - r, cx + r, cy + r], start, start + math.degrees(span),
+              fill=col + (rng.randint(38, 95),), width=rng.choice((2, 2, 3)))
+    return Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
+
+
+def monolith_pipeline(seed: int, layout: Layout, k: float) -> Image.Image:
+    """Столб: вертикальные полосы разной ширины со швами между ними."""
+    W, H = layout.width, layout.height
+    base = _gradient_image(
+        [(0.0, scale(BG, 0.62)), (1.0, scale(BG, 0.44))], W, H)
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    rng = random.Random(seed ^ 0x77E)
+    unit = W / rng.uniform(18, 30)
+    x = 0.0
+    while x < W:
+        bw = unit * rng.uniform(0.6, 2.4)
+        t = rng.random()
+        col = mix(scale(BG, 0.66), mix(BG, ACCENT, 0.13), t * t)
+        d.rectangle([x, 0, min(W, x + bw), H], fill=col + (rng.randint(70, 160),))
+        seam = mix(LINE, ACCENT, rng.uniform(0.0, 0.4))
+        d.line([(x, 0), (x, H)], fill=seam + (rng.randint(30, 80),),
+               width=rng.choice((1, 1, 2)))
+        x += bw
+    return Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
+
+
+def waves_pipeline(seed: int, layout: Layout, k: float) -> Image.Image:
+    """Зыбь: тонкие горизонтальные синусоиды ветровых волн."""
+    W, H = layout.width, layout.height
+    base = _gradient_image(
+        [(0.0, scale(BG, 0.58)), (0.5, mix(BG, ACCENT, 0.08)), (1.0, scale(BG, 0.42))], W, H)
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    rng = random.Random(seed ^ 0x9B3)
+    n_lines = rng.randint(12, 18)
+    amp = H * rng.uniform(0.020, 0.050)
+    freq = rng.uniform(2.0, 4.5) + _jc(seed, 2, 0.8)
+    phase = _jc(seed, 3, 3.0)
+    xs = list(range(0, W + 1, 4))
+    for i in range(n_lines):
+        yc = H * (i + 0.5) / n_lines + rng.uniform(-H * 0.025, H * 0.025)
+        a = amp * rng.uniform(0.6, 1.5)
+        ph = phase + i * rng.uniform(0.4, 0.9)
+        pts = [(x, yc + a * math.sin(x / max(1, W) * TAU * freq + ph)) for x in xs]
+        col = mix(scale(MUTED, 0.85), ACCENT, i / max(1, n_lines - 1))
+        d.line(pts, fill=col + (rng.randint(26, 62),), width=rng.choice((1, 2, 2)))
+    return Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
+
+
+def zen_pipeline(seed: int, layout: Layout, k: float) -> Image.Image:
+    """Энсо: один тонкий круг с просветом на спокойном градиенте."""
+    W, H = layout.width, layout.height
+    base = _gradient_image(
+        [(0.0, scale(BG, 0.55)), (0.6 + _jc(seed, 1, 0.12), mix(BG, ACCENT2, 0.07)),
+         (1.0, scale(BG, 0.42))], W, H)
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    rng = random.Random(seed ^ 0xC4E)
+    cx = W * (0.5 + _jc(seed, 2, 0.15))
+    cy = H * (0.5 + _jc(seed, 3, 0.16))
+    r = min(W, H) * rng.uniform(0.20, 0.36)
+    width = max(2, int(min(W, H) * rng.uniform(0.004, 0.008)))
+    gap = rng.uniform(0.2, 1.2)
+    start = rng.uniform(0.0, TAU)
+    g = r * 1.5
+    d.ellipse([cx - g, cy - g, cx + g, cy + g],
+              fill=ACCENT + (rng.randint(10, 24),))
+    col = mix(ACCENT, TEXT, 0.35)
+    d.arc([cx - r, cy - r, cx + r, cy + r],
+          math.degrees(start + gap / 2), math.degrees(start + TAU - gap / 2),
+          fill=col + (rng.randint(90, 150),), width=width)
+    d.arc([cx - r * 1.35, cy - r * 1.35, cx + r * 1.35, cy + r * 1.35],
+          math.degrees(start + 1.0), math.degrees(start + 2.2),
+          fill=mix(MUTED, ACCENT, 0.5) + (rng.randint(25, 55),), width=1)
+    return Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
+
+
 def _gradient_image(stops, w: int, h: int, horizontal: bool = False) -> Image.Image:
     """Растянутый градиент: полоска в 256 пикселей и ресайз."""
     lut = gradient(stops, 256)
@@ -837,6 +994,13 @@ STYLES: dict[str, Style] = {
     "ripple": Style("ripple", "ВОЛНА-11", "круги по воде", style_ripple),
     "mesh": Style("mesh", "МЕШ-13", "плавные пятна цвета", style_mesh),
     "strata": Style("strata", "ПОРОДА-14", "осадочные слои", style_strata),
+    "topo": Style("topo", "ТОПО-15", "изогимы рельефа", style_topo),
+    "prism": Style("prism", "ГРАНЬ-16", "low-poly грани", pipeline=prism_pipeline),
+    "arcs": Style("arcs", "АРКИ-17", "тонкие концентрические дуги", pipeline=arcs_pipeline),
+    "monolith": Style("monolith", "СТОЛБ-18", "вертикальные полосы",
+                      pipeline=monolith_pipeline),
+    "waves": Style("waves", "ЗЫБЬ-19", "ветровые волны", pipeline=waves_pipeline),
+    "zen": Style("zen", "ЭНСО-20", "один тонкий круг", pipeline=zen_pipeline),
 }
 
 

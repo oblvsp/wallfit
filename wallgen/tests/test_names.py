@@ -14,7 +14,9 @@ MODERN = {
     "gridhorizon": "СЕТКА-04", "dune": "ГРЯДА-09", "rain": "ОСАДКИ-02",
     "marble": "ПРОЖИЛКИ-06", "mist": "СЛОЙ-03", "lattice": "РОМБ-08",
     "bokeh": "ПЯТНО-05", "ridge": "ХРЕБЕТ-10", "ripple": "ВОЛНА-11",
-    "mesh": "МЕШ-13", "strata": "ПОРОДА-14",
+    "mesh": "МЕШ-13", "strata": "ПОРОДА-14", "topo": "ТОПО-15",
+    "prism": "ГРАНЬ-16", "arcs": "АРКИ-17", "monolith": "СТОЛБ-18",
+    "waves": "ЗЫБЬ-19", "zen": "ЭНСО-20",
 }
 CLASSIC = {
     "01-copper": "Медь", "02-raster": "Растровые полосы", "03-plasma": "Плазма",
@@ -32,17 +34,17 @@ PALETTE = {"v0": "V0 · Натив", "v1": "V1 · Мятный", "v2": "V2 · С
 
 
 class Modern(unittest.TestCase):
-    def test_fourteen_titles(self):
+    def test_twenty_titles(self):
         self.assertEqual({s: st.title for s, st in engine.STYLES.items()}, MODERN)
 
     def test_counts(self):
         """`styles_for()` в дереве нет: modern = `settings.ALL_STYLES` (`:27-41`),
         classic = `classic.CLASSIC_TITLES`, объединение = `settings.known_styles()` (`:46-50`).
         """
-        self.assertEqual(len(settings.ALL_STYLES), 14)
+        self.assertEqual(len(settings.ALL_STYLES), 20)
         self.assertEqual(len(classic.CLASSIC_TITLES), 20)
-        self.assertEqual(len(settings.known_styles()), 34)
-        self.assertEqual(len(MODERN) + len(CLASSIC), 34)
+        self.assertEqual(len(settings.known_styles()), 40)
+        self.assertEqual(len(MODERN) + len(CLASSIC), 40)
 
 
 class Classic(unittest.TestCase):

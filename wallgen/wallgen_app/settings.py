@@ -57,6 +57,12 @@ ALL_STYLES = (
     "ripple",
     "mesh",
     "strata",
+    "topo",
+    "prism",
+    "arcs",
+    "monolith",
+    "waves",
+    "zen",
 )
 MODES = ("modern", "classic", "vector")
 
