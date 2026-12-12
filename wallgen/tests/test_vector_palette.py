@@ -3,7 +3,7 @@
 Контрастного гейта здесь нет намеренно (спека §4, решение владельца 12.12 «Давай А»):
 на измеренных кадрах >= 3:1 выполняется для 14 из 30 сюжетов, поэтому читательскость
 первого планового цвета становится отчётом в приёмке рендера (задача 9), а не тестом
-таблицы hex. `luminance`/`contrast` остаются в файле — ими пользуется отчёт задачи 9.
+таблицы hex. Скрипт приёмки задачи 9 считает яркости сам, своей функцией.
 """
 
 import re
@@ -17,21 +17,6 @@ from wallgen_app import vector_engine
 
 HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
 SLUGS = [f"f{i:02d}" for i in range(1, 31)]
-
-
-def luminance(hx: str) -> float:
-    r, g, b = (int(hx[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
-
-    def f(c):
-        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
-
-    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
-
-
-def contrast(a: str, b: str) -> float:
-    la, lb = luminance(a), luminance(b)
-    hi, lo = max(la, lb), min(la, lb)
-    return (hi + 0.05) / (lo + 0.05)
 
 
 class Registry(unittest.TestCase):
