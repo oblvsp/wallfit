@@ -232,15 +232,15 @@
   <button id="studioBtn" aria-expanded="false" onclick="togStudio()">WallFit</button>
   <div id="studioPop" hidden>
     <div class="pop-h">режим</div>
-    <!-- Правка владельца 29.11 (ночь, вторая партия): подписи радио = те же четыре
-         имени, что показывает кнопка, — `MODE_BTN`. Русские пояснения в скобках
-         убраны: режимы различаются по имени, а не по описанию. -->
+    <!-- Правка владельца 29.11 (ночь, вторая партия): подписи радио = те же
+         имена, что показывает кнопка, — `MODE_BTN`. Русские пояснения в скобках
+         убраны: режимы различаются по имени, а не по описанию.
+         Правка 12.12: режим `wallai` снят по слову владельца — генерация через
+         AI из приложения убрана, страница и радио ушли вместе с ним. -->
     <label class="pop-i"><input type="radio" name="mode" value="wallfit" checked
            onchange="setMode(this.value)">WallFit</label>
     <label class="pop-i"><input type="radio" name="mode" value="wallgen"
            onchange="setMode(this.value)">WallGen</label>
-    <label class="pop-i"><input type="radio" name="mode" value="wallai"
-           onchange="setMode(this.value)">WallAI</label>
     <label class="pop-i"><input type="radio" name="mode" value="library"
            onchange="setMode(this.value)">WallVault</label>
     <div class="pop-h">библиотека</div>
@@ -445,7 +445,7 @@ const S = {
   files: [],                 // картинки выбранной папки, в порядке srcLabel()
   fi: 0,                     // текущая из них
   libPage: 0,                // страница сетки WallVault, по 4 ковра (правка 29.11)
-  mode: "wallfit",           // активный режим шапки (п. 1): нарезка/генерация/AI
+  mode: "wallfit",           // активный режим шапки (п. 1): нарезка/генерация
   json: "{}",                // текст config.json: считается, но не показывается (п. 7)
   thumbRect: null,           // окно стола в пикселях превью, [x, y, w, h]
   outDir: null,              // handle папки сохранения: память текущей сессии
@@ -1509,8 +1509,8 @@ function stepFile(d) {
    пишет фон через `gsettings` — страница этого делать не может и только
    выбирает кадр. */
 /* Правка владельца 29.11: кнопка показывает текущий режим, а не имя программы —
-   вывеска и так стоит в заголовке окна, а четыре режима в одной кнопке теряются. */
-const MODE_BTN = {wallfit: "WallFit", wallgen: "WallGen", wallai: "WallAI",
+   вывеска и так стоит в заголовке окна, а режимы в одной кнопке теряются. */
+const MODE_BTN = {wallfit: "WallFit", wallgen: "WallGen",
                   library: "WallVault"};
 function togStudio(force) {
   const pop = document.getElementById("studioPop"), btn = document.getElementById("studioBtn");
@@ -1531,8 +1531,8 @@ function applyMode() {
   document.getElementById("stage").style.display = lib ? "none" : "";
   document.getElementById("libGrid").hidden = !lib;
   const deck = document.getElementById("deck");
-  /* Транспорт относится к кадру: в «генерации» и «AI» выбираются палитра и
-     промпт, а в WallVault листается сетка — во всех трёх деки нарезки нет. */
+  /* Транспорт относится к кадру: в «генерации» выбирается палитра и стиль,
+     а в WallVault листается сетка — во всех трёх деки нарезки нет. */
   deck.style.display = S.mode === "wallfit" ? "" : "none";
   document.getElementById("vaultDeck").hidden = !lib;
   document.getElementById("studioBtn").textContent = MODE_BTN[S.mode] || "WallFit";
@@ -2169,10 +2169,10 @@ function runSelftest() {
      [...document.querySelectorAll("#railL button")].map(b => b.textContent.trim())
        .filter(x => /поставить|удалить/i.test(x)).length],
     [["режим", "библиотека"], false, 0]);
-  t("п. 1+3: список закрыт, четыре режима с библиотекой, выбор — wallfit",
+  t("п. 1+3: список закрыт, три режима с библиотекой, выбор — wallfit",
     [document.getElementById("studioPop").hidden,
      [...document.querySelectorAll("#studioPop input[name=mode]")].map(r => r.value),
-     S.mode], [true, ["wallfit", "wallgen", "wallai", "library"], "wallfit"]);
+     S.mode], [true, ["wallfit", "wallgen", "library"], "wallfit"]);
   /* П. 3: библиотека — режим, а не список в шапке. Разметка `#libGrid` —
      зафиксированный вид четырёх ковров (по три рамки стола и метке
      происхождения), а `setMode("library")` обязан спрятать предпросмотр и
@@ -2258,8 +2258,8 @@ function runSelftest() {
     (() => { const r = [...document.querySelectorAll("#studioPop input[name=mode]")];
       return [r.map(x => x.closest(".pop-i").textContent.trim()),
               r.map(x => MODE_BTN[x.value])]; })(),
-    [["WallFit", "WallGen", "WallAI", "WallVault"],
-     ["WallFit", "WallGen", "WallAI", "WallVault"]]);
+    [["WallFit", "WallGen", "WallVault"],
+     ["WallFit", "WallGen", "WallVault"]]);
   t("п. 1: клик по кнопке открывает и закрывает список",
     (() => { togStudio(); const open = !document.getElementById("studioPop").hidden,
       expanded = document.getElementById("studioBtn").getAttribute("aria-expanded");

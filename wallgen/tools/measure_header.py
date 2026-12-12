@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Живая приёмка 29.11.2026: шапка без дублей и подписи режимов.
 
-Скрипт поднимает настоящее окно `wallgen-gui` и печатает по четырем режимам те
+Скрипт поднимает настоящее окно `wallgen-gui` и печатает по трём режимам те
 самые числа, которые правка обещает:
 
 * `wm_title` / `wm_buttons` — что печатает наша `Gtk.HeaderBar`. В оконном режиме
   оба пусты/выключены: имя и `– ▢ ✕` несёт титлбар Muffin (`_NET_FRAME_EXTENTS`),
   и именно их дубли были видны на скриншоте;
-* `mode_btn` / `deck_btn` — подпись кнопки режима (`WallFit`/`WallGen`/`WallAI`/
-  `WallVault`) и акцента деки (`WallSlice`, в библиотеке — «Поставить»);
+* `mode_btn` / `deck_btn` — подпись кнопки режима (`WallFit`/`WallGen`/`WallVault`) и акцента деки (`WallSlice`, в библиотеке — «Поставить»);
 * `header_height` — сколько строк съедает шапка: её высота не должна меняться при
   переключении режимов;
 * `fullscreen` — тот же замер после `fullscreen()`, где GTK титулбар не рисует, а
@@ -41,7 +40,7 @@ from gi.repository import Gio, Gdk, GLib, Gtk  # noqa: E402
 
 from wallgen_app import gui, service  # noqa: E402
 
-MODES = ("wallfit", "wallgen", "wallai", "library")
+MODES = ("wallfit", "wallgen", "library")
 
 
 def geom(win, widget, name):

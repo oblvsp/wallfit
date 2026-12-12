@@ -84,14 +84,6 @@ class Config:
     # измеренный линейкой верх панели по имени монитора, мм вниз от самой
     # высокой кромки стола; задавать либо у всех мониторов, либо ни у кого
     top_mm: dict[str, float] = field(default_factory=dict)
-    # страница «wallai»: бэкенда ещё нет, но набранное не должно теряться при
-    # перезапуске — поля живут здесь, а не в виджете
-    ai_provider: str = ""
-    ai_model: str = ""
-    ai_prompt: str = ""
-    ai_size: str = ""
-    ai_batch: str = ""
-    ai_prompts: str = ""
 
     @property
     def wall_path(self) -> Path:

@@ -139,7 +139,7 @@ class ModeButtonList(Base):
         self.assertIsInstance(pop, self.Gtk.Popover)
         walked = list(self.walk(pop))
         labels = [w.get_label() for w in walked if isinstance(w, self.Gtk.RadioButton)]
-        for name in ("wallfit", "wallgen", "wallai"):
+        for name in ("wallfit", "wallgen"):
             # правка 29.11 (ночь): подпись = имя режима (`WallFit`), поэтому ключ
             # сверяется без регистра
             self.assertIn(True, [name in text.lower() for text in labels],
@@ -160,7 +160,7 @@ class ModeButtonList(Base):
 
     def test_picking_a_mode_in_the_list_switches_the_page(self):
         win = self.make_window()
-        for name in ("wallgen", "wallai", "wallfit"):
+        for name in ("wallgen", "wallfit"):
             win.mode_radios[name].set_active(True)
             self.assertEqual(win.pages.get_visible_child_name(), name)
 

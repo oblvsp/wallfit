@@ -4,8 +4,8 @@
 `55/113 · WallPapers` больше не widening-элемент панели, он второй ряд. По замеру
 21:26 ряд кнопок занял 221..605 (центр 413), а панель целиком — 221..738 (центр
 479.5), то есть кнопки ушли от оси на 66 px.
-П. 2 — деки нет в режимах «генерация» (`wallgen`) и «AI» (`wallai`): транспорт
-относится к кадру, а не к палитре и не к промпту.
+П. 2 — деки нет в режиме «генерация» (`wallgen`): транспорт относится к кадру,
+а не к палитре (режим `wallai` снят 12.12).
 П. 3 — библиотека берёт готовые обои не только из четырёх известных подпапок:
 обход `wall_dir` рекурсивно плюс папки из истории показов (`state.json`), дедуп по
 `realpath`, отбор по размеру холста для всего, что пишет не движок.
@@ -35,7 +35,7 @@ from tests.test_owner_edits_2811b import Desk, css_rule, html  # noqa: E402
 from tests.test_slicer import EnvCase  # noqa: E402
 
 DECK_PAD = 22  # padding 8px 10px + border 1px: панель шире ряда ровно на поля
-MODES = ("wallfit", "wallgen", "wallai", "library")
+MODES = ("wallfit", "wallgen", "library")
 CANVAS = (4024, 1920)
 
 
@@ -159,9 +159,9 @@ class WindowDeck(unittest.TestCase):
         self.assertLessEqual(abs((r.x + r.width / 2) - (d.x + d.width / 2)), 1,
                              "центр ряда не совпадает с центром панели")
 
-    def test_the_deck_is_gone_in_generation_and_ai(self):
+    def test_the_deck_is_gone_in_generation(self):
         # правка 29.11 (ночь): в WallVault своя дека листания, кадровая гаснет и там
-        expected = {"wallfit": True, "wallgen": False, "wallai": False, "library": False}
+        expected = {"wallfit": True, "wallgen": False, "library": False}
         for mode in MODES:
             with self.subTest(mode=mode):
                 self.win.set_mode(mode)

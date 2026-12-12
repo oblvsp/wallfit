@@ -4,10 +4,9 @@
 стадия (стол в миллиметрах) и под ней полоса статуса, а под стадией — дека с
 транспортом (фото/папка/‹ ›/WallSlice), центрированная по оси центрального монитора.
 Между блоками и от края окна — один физический сантиметр стола (`deskview.cm_px`), не
-аппаратные 96 dpi. В рельсе — страница одного из трёх режимов с полями («wallfit» —
-нарезка, «wallgen» — генерация, «wallai» — заготовка под генерацию AI); четвёртый
-режим «библиотека» рельс не меняет, он занимает место предпросмотра сеткой четырёх
-готовых ковров.
+аппаратные 96 dpi. В рельсе — страница одного из двух режимов с полями («wallfit» —
+нарезка, «wallgen» — генерация); третий режим «библиотека» рельс не меняет, он
+занимает место предпросмотра сеткой четырёх готовых ковров.
 Режим и библиотека обоев лежат в списке кнопки режима в шапке, раскладка стола —
 в меню «⋮» рядом с «о программе», полоса прокрутки не видна нигде (правки владельца
 28.11.2026, утро и вечер, п. 1–6; подпись кнопки — текущий режим, правка 29.11).
@@ -17,9 +16,6 @@
 
 from __future__ import annotations
 
-import os
-import shutil
-import subprocess
 import threading
 import time
 from pathlib import Path
@@ -46,7 +42,6 @@ PAGES = (
     ("wallfit", (("frame", "кадр"), ("desk", "стол"), ("layers", "слои"),
                  ("read", ""))),
     ("wallgen", (("generate", "генерация"),)),
-    ("wallai", (("ai", "генерация через AI"),)),
 )
 # Правка владельца 28.11.2026 (вечер), п. 3: библиотека — четвёртый режим, но своей
 # страницы в рельсе у неё нет: в макете `library` меняет не панель инструментов, а
@@ -55,13 +50,13 @@ LIBRARY_MODE = "library"
 MODE_NAMES = tuple(name for name, _ in PAGES) + (LIBRARY_MODE,)
 
 # Подписи режимов — одной таблицей (правка владельца 29.11, ночь, вторая партия):
-# список кнопки и сама кнопка показывают те же четыре имени, что `MODE_BTN` в макете.
+# список кнопки и сама кнопка показывают те же имена, что `MODE_BTN` в макете;
+# режим `wallai` снят 12.12 и из макета, и из приложения.
 # Русские пояснения в скобках убраны — режимы различаются по имени, а не по описанию;
 # две таблицы (`MODE_TITLES` + `MODE_BTN_LABELS`) расходились при каждой правке.
 MODE_LABELS = {
     "wallfit": "WallFit",
     "wallgen": "WallGen",
-    "wallai": "WallAI",
     LIBRARY_MODE: "WallVault",
 }
 
@@ -79,7 +74,7 @@ DEFAULT_MODE = "wallfit"
 
 # Метка происхождения ковра = `libBadge` из макета: откуда обои, а не только имя.
 ORIGINS = {"sliced": "нарезка", "modern": "wallgen", "classic": "wallgen",
-           "legacy": "wallgen", "ai": "AI"}
+           "legacy": "wallgen"}
 
 # Вуаль «это отрежется» (п. 3) и затемнение вне окна стола на превью (п. 5) —
 # те же два слоя, что `mask("#0d0f12", …)` при `globalAlpha = .55` и `#0000008c`.
@@ -390,7 +385,6 @@ class MainWindow(Gtk.ApplicationWindow):
         self._build_layers_section()
         self._build_read_section()
         self._build_generate_section()
-        self._build_ai_section()
         self._build_library_section()
 
         self._fullscreen = False
@@ -1960,103 +1954,6 @@ class MainWindow(Gtk.ApplicationWindow):
 
         self.gen_status = self._label("", "mono")
         box.pack_start(self.gen_status, False, False, 0)
-
-    # ------------------------------------------------------------------
-    # Секция «wallai» — заготовка под генерацию обоев через AI
-
-    def _build_ai_section(self):
-        box = self.sections["ai"]
-        box.pack_start(
-            self._label("Кадр приносит внешний чат: AI-бэкенд не подключён внутри окна, "
-                        "сети здесь нет. Поля сохраняются в конфиг, кнопка «свип» запускает "
-                        "браузер и не ждёт его."),
-            False, False, 0)
-        self.ai_provider_entry = self._ai_field(box, "провайдер", "giga.chat (web)", "ai_provider")
-        self.ai_model_entry = self._ai_field(box, "модель", "Кандинский 3.1", "ai_model")
-        self.ai_prompts_entry = self._ai_field(box, "промпты", "prompts.jsonl", "ai_prompts")
-        self.ai_batch_entry = self._ai_field(box, "пакет", "имя пакета", "ai_batch")
-        self.ai_prompt_entry = self._ai_field(box, "подпись", "что рисуем", "ai_prompt")
-        self.ai_size_entry = self._ai_field(box, "размер", "например, 4024x1920", "ai_size")
-
-        self.ai_plan_btn = Gtk.Button(label="план пакета")
-        self.ai_plan_btn.connect("clicked", self._on_ai_plan)
-        self.ai_sweep_btn = Gtk.Button(label="свип (браузер)")
-        self.ai_sweep_btn.connect("clicked", self._on_ai_sweep)
-        self.ai_pack_btn = Gtk.Button(label="упаковать в обои")
-        self.ai_pack_btn.get_style_context().add_class("suggested-action")
-        self.ai_pack_btn.connect("clicked", self._on_ai_pack)
-        # Три кнопки одной строкой выносят рельс за 340 px (замер: min 391).
-        self._row(box, self.ai_plan_btn, self.ai_sweep_btn)
-        self._row(box, self.ai_pack_btn)
-
-        self.ai_status_label = self._label("", "mono")
-        box.pack_start(self.ai_status_label, False, False, 0)
-        self.ai_sweep_btn.set_sensitive(bool(shutil.which("node")))
-        self.ai_sweep_btn.set_tooltip_text(
-            "нужен node и открытая вкладка giga.chat в Chromium 158: логин и капча — за вами")
-        self._ai_refresh_status()
-
-    def _ai_batch(self) -> str:
-        return self.ai_batch_entry.get_text().strip() or "gui"
-
-    def _on_ai_plan(self, *_):
-        from . import ai
-        try:
-            _, out = ai.make_plan(self.cfg, Path(os.path.expanduser(
-                self.ai_prompts_entry.get_text().strip())), self._ai_batch(),
-                ai.desk_sizes(wallfit.probe()))
-            self.ai_status_label.set_text(f"план записан: {out.name}")
-        except (ai.AiPlanError, ai.AiGeometryError, wallfit.WallfitMissing) as exc:
-            self.ai_status_label.set_text(f"план не собран: {exc}")
-        save_config(self.cfg)
-
-    def _on_ai_sweep(self, *_):
-        from . import ai
-        script = Path(__file__).resolve().parents[1] / "scripts" / "giga_sweep.mjs"
-        if not script.is_file():
-            self.ai_status_label.set_text(f"нет скрипта свипа: {script}")
-            return
-        subprocess.Popen(["node", str(script), "--dir", str(ai.batch_dir(self.cfg, self._ai_batch()))])
-        self.ai_status_label.set_text("свип запущен, статус обновится сам")
-
-    def _ai_refresh_status(self):
-        from . import ai
-        try:
-            got = ai.package_status(self.cfg, self._ai_batch())
-        except ai.AiPlanError as exc:
-            self.ai_status_label.set_text(str(exc))
-            return
-        self.ai_status_label.set_text(
-            f"{got['ok']}/{got['jobs']} кадров · отказов {got['refused']} · аварий {got['failed']}")
-
-    def _on_ai_pack(self, *_):
-        from . import ai
-        try:
-            lines, failed = ai.pack_batch(self.cfg, self._ai_batch(), wallfit.probe())
-        except (ai.AiPlanError, ai.AiGeometryError, wallfit.WallfitMissing) as exc:
-            self.ai_status_label.set_text(f"упаковка не вышла: {exc}")
-            return
-        for line in lines:
-            print(line)
-        self._ai_refresh_status()
-        self.refresh_library()
-        if failed:
-            self.ai_status_label.set_text(f"собрано, отказов {failed}")
-
-    def _ai_field(self, box, label_text, placeholder, key):
-        """Поле wallai: значение принадлежит конфигу, а не виджету.
-
-        На диск уходит только по «enter» и уходу фокуса — набор по буквам не должен
-        перезаписывать файл конфига на каждый символ.
-        """
-        entry = Gtk.Entry()
-        entry.set_placeholder_text(placeholder)
-        entry.set_text(getattr(self.cfg, key))
-        entry.connect("changed", lambda widget: setattr(self.cfg, key, widget.get_text()))
-        for signal in ("activate", "focus-out-event"):
-            entry.connect(signal, lambda *_: save_config(self.cfg))
-        self._field_row(box, label_text, entry)
-        return entry
 
     def _field_row(self, box, label_text, widget, extra=None, help_text=""):
         name = Gtk.Label(label=label_text)

@@ -1,11 +1,12 @@
-"""Режимы окна: три страницы рельса и список кнопки режима в шапке.
+"""Режимы окна: страницы рельса и список кнопки режима в шапке.
 
 Решение владельца от 28.11.2026 (правки, п. 1–2): шесть секций в одном рельсе
 превратились в восемь экранов, до библиотеки нельзя было доползти, а кадр резался
-вслепую. Теперь рельс = страница одного из трёх режимов, а режим и библиотека
-обоев лежат в списке кнопки режима в левом углу шапки. Вечером того же дня
-(п. 3) в список добавился четвёртый пункт — «библиотека»: он не страница, а режим,
-занимающий место предпросмотра, поэтому страниц стека по-прежнему три.
+вслепую. Теперь рельс = страница одного из режимов, а режим и библиотека обоев
+лежат в списке кнопки режима в левом углу шапки. Вечером того же дня (п. 3) в
+список добавился ещё один пункт — «библиотека»: он не страница, а режим,
+занимающий место предпросмотра. 12.12 по слову владельца снят режим `wallai`:
+генерация через AI из приложения убрана, поэтому страниц рельса стало две.
 """
 
 import os
@@ -17,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.test_window_sizing import _walk  # noqa: E402
 
-MODES = ("wallfit", "wallgen", "wallai")
+MODES = ("wallfit", "wallgen")
 SHELL = Path(__file__).resolve().parents[2] / "tools" / "wallfit-desk.html"
 
 
@@ -58,7 +59,7 @@ class ModesTest(unittest.TestCase):
 
     # ------------------------------------------------------------ страницы
 
-    def test_the_rail_holds_exactly_three_mode_pages(self):
+    def test_the_rail_holds_exactly_two_mode_pages(self):
         win = self.make_window()
         # у Gtk.Stack нет get_child_name: имя проверяют через get_child_by_name
         found = {name for name in MODES if win.pages.get_child_by_name(name) is not None}
@@ -79,16 +80,6 @@ class ModesTest(unittest.TestCase):
         self.assertIn(win.gen_btn, walked)
         self.assertIn(win.style_combo, walked)
 
-    def test_the_ai_page_says_the_backend_is_missing(self):
-        """Честность страницы: кадр приносит внешний чат, внутри окна сети нет."""
-        win = self.make_window()
-        page = win.pages.get_child_by_name("wallai")
-        texts = " ".join(w.get_text() for w in _walk(page, self.Gtk)
-                         if isinstance(w, self.Gtk.Label) and w.get_text()).lower()
-        self.assertIn("не подключ", texts)
-        self.assertTrue(win.ai_pack_btn.get_sensitive(),
-                        "упаковка готовых кадров не требует сети и обязана быть доступна")
-
     # ------------------------------------------------------- переключатель
 
     def test_the_mode_button_is_the_default_mode_on_the_left(self):
@@ -103,10 +94,10 @@ class ModesTest(unittest.TestCase):
                          int(self.Gtk.PackType.START))
 
     def test_the_mode_list_names_the_modes_and_the_library(self):
-        """Список = `#studioPop`: четыре `input[name=mode]`, а не меню из «w».
+        """Список = `#studioPop`: три `input[name=mode]`, а не меню из «w».
 
-        Четвёртый — «библиотека» (правка 28.11, вечер, п. 3): он не страница рельса,
-        а режим, занимающий место предпросмотра, поэтому страниц стека остаётся три.
+        Третий — «библиотека» (правка 28.11, вечер, п. 3): он не страница рельса,
+        а режим, занимающий место предпросмотра.
         """
         win = self.make_window()
         self.assertIsNone(win.mode_btn.get_popup(), "от «w» осталась выпадающая менюшка")

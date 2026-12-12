@@ -335,3 +335,37 @@ Xvfb-отклонение `test_owner_edits_2811c.WindowDeck.test_the_status_row
   `./wallgenctl ai status --batch live3` → «18 job'ов — готово 17, отказ содержимого 0, аварии 1».
 - Открытый вопрос (к WallAI не относится): `~/Документы/wallgen` — отдельный репозиторий на
   `32507ca` без `ai.py`, а не симлинк на monorepo; живой апп запускается из основной копии `wallfit`.
+
+## WallAI снят из приложения (12.12)
+
+- Развилка закрыта словом владельца «Развилка 1 - А / Развилка 2 - D / Развилка 3 - C»: WallAI
+  удаляется полностью, векторные обои — через внешний Inkscape (приложение только пакетует),
+  MCP — готовый `inkscape-mcp` (sandraschi), не свой сервер.
+- Удалено `git rm`: `wallgen_app/ai.py` (19 249 Б), `scripts/giga_sweep.mjs`,
+  `scripts/giga-lib.mjs`, `tools/ai_stats.py`, `tests/test_ai_{plan,manifest,pack,batch,cli,fields}.py`
+  (66 функций `def test_`). Правки: `gui.py` (импорты `os`/`shutil`/`subprocess`, докстрока,
+  `PAGES`, `MODE_LABELS`, `ORIGINS`, вызов и тело `_build_ai_section`), `cli.py` (импорт `ai`,
+  четыре `cmd_ai_*` и подкоманда `ai` с четырьмя субпарсерами), `settings.py` (шесть полей `ai_*`).
+- Макет `tools/wallfit-desk.html` (единственный источник правды по GUI) приведён в тот же вид:
+  радио `wallai`, ключ в `MODE_BTN`, два ожидания selftest и три комментария. Гейт
+  «число режимов в окне = число радио в макете» сохранён: было 4, стало 3.
+- Тесты, где снятый режим был в списке: `test_modes.py` (`MODES`, тест страницы AI, счётчик
+  радио), `test_window_sizing.py` (`SECTIONS` без `ai`), `test_config_fields.py` (шесть виджетов,
+  счёт полей 17 → 11), `test_owner_edits_2811{,b,c}.py`, `test_owner_edits_2911{,c}.py`
+  (`MODE_LABELS`, режимы деки, счётчик радио 4 → 3). Инструменты: `tools/measure_layout.py`,
+  `tools/measure_header.py`.
+- Прогон `xvfb-run -a -s "-screen 0 1280x800x24" python3 -m unittest discover -s wallgen/tests
+  -t wallgen`: `Ran 412 tests in 199.194s`, `FAILED (errors=1, skipped=4)`. Ошибка —
+  `test_the_status_row_survives_a_missing_layout`: `wallfit.probe` на снимке трёх панелей против
+  одного `screen` под Xvfb (`rc 4`). Воспроизведена на голом `HEAD` в detached-worktree
+  с симлинком на собранный бинарь: полный прогон там — `Ran 479 tests in 215.628s`,
+  `FAILED (errors=1, skipped=4)`, та же единственная ошибка. Значит среда прогона, а не правка,
+  и дельта −67 (= 479 − 412) сошлась со счётчиком удалённых функций. Worktree снят.
+  `compileall` — rc 0.
+- Библиотека: ковра с `mode == "ai"` нет и быть не может — `service.library()` выдаёт только
+  `legacy`/`modern`/`classic`/`sliced`, `~/.local/state/wallgen-app/state.json` на машине
+  отсутствует, в `~/<папка>/WallGen` подпапок `ai` нет (лежат `gigachat|imagegen|shedevrum
+  {minimal,fotorealistic}` и `sliced`).
+- Открытым осталось: как ставить Inkscape (apt `1.2.2-2ubuntu12` против сборки из исходников —
+  правило владельца «сборка из исходников») и что именно WallGen отдаёт/принимает через
+  inkscape-mcp. Оба — задача № 2, до ответа на развилку установки дизайн не фиксируется.

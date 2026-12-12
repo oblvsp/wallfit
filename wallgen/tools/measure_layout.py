@@ -36,7 +36,7 @@ from gi.repository import Gio, Gdk, GLib, Gtk  # noqa: E402
 
 from wallgen_app import deskview, gui  # noqa: E402
 
-MODES = ("wallfit", "wallgen", "wallai", "library")
+MODES = ("wallfit", "wallgen", "library")
 
 
 def rect(w):

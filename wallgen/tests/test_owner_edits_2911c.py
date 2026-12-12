@@ -36,8 +36,7 @@ from wallgen_app import deskview, gui, service  # noqa: E402
 from tests.test_owner_edits_2811b import css_rule, html  # noqa: E402
 from tests.test_window_sizing import _walk  # noqa: E402
 
-MODE_LABELS = {"wallfit": "WallFit", "wallgen": "WallGen",
-               "wallai": "WallAI", "library": "WallVault"}
+MODE_LABELS = {"wallfit": "WallFit", "wallgen": "WallGen", "library": "WallVault"}
 
 
 def js_body(src: str, start: str) -> str:

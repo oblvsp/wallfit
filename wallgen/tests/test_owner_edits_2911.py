@@ -13,8 +13,7 @@
   (`application_id`, `APP = "wallgen-app"`, пакет `wallgen_app`, шимы `wallgenctl` /
   `wallgen-gui`, `Icon=`, `StartupWMClass`) не меняются — это поведение и живой каталог
   конфига, а не вывеска;
-* кнопка режима показывает текущий режим (`WallFit` / `WallGen` / `WallAI` /
-  `WallVault`), а акцентная кнопка деки называется `WallSlice` — иначе в wallfit в одном
+* кнопка режима показывает текущий режим (`WallFit` / `WallGen` / `WallVault`), а акцентная кнопка деки называется `WallSlice` — иначе в wallfit в одном
   окне два «WallFit».
 
 Живой стол и живой фон не трогаются: окно поднимается с песочницей конфига, раскладка —
@@ -35,8 +34,7 @@ from wallgen_app import gui  # noqa: E402
 from tests.test_owner_edits_2811b import html  # noqa: E402
 
 CATCHPHRASE = "стол измерен линейкой"
-MODE_LABELS = {"wallfit": "WallFit", "wallgen": "WallGen",
-               "wallai": "WallAI", "library": "WallVault"}
+MODE_LABELS = {"wallfit": "WallFit", "wallgen": "WallGen", "library": "WallVault"}
 SOURCES = Path(gui.__file__).resolve()
 
 

@@ -381,13 +381,13 @@ class WindowTest(unittest.TestCase):
                          "без кадра нечего сохранять — кнопка не вправе включиться")
         self.assertEqual(win.slice_run_btn.get_tooltip_text(), "кадр не загружен")
 
-    def test_the_fourth_radio_is_the_library(self):
+    def test_the_last_radio_is_the_library(self):
         win = self.make_window()
         labels = [w.get_label() for w in self.walk(win.mode_btn.get_popover())
                   if isinstance(w, self.Gtk.RadioButton)]
-        self.assertEqual(len(labels), 4, f"режимов в списке: {labels}")
+        self.assertEqual(len(labels), 3, f"режимов в списке: {labels}")
         # Правка 29.11 (ночь): подписи списка = имена режимов, пояснение «библиотека»
-        # ушло — четвёртый режим называется `WallVault`.
+        # ушло — режим библиотеки называется `WallVault`; 12.12 из списка ушёл `wallai`.
         self.assertEqual(labels[-1], "WallVault")
 
     # ----------------------------------------------------------------- меню
