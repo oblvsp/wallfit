@@ -670,7 +670,10 @@ SCENES = {
                   ("poly", [(0.0, 0.55), (0.18, 0.47), (0.30, 0.55)], 2))),
     "f07": Scene("f07", "Двухтонный круг", "плакат баухаус",
                  ("#FCECD4", "#042C64", "#042C6C"),
-                 (("bg",), ("band", 0.62, 1.0, 1), ("disc", 0.42, 0.40, 0.30, 2))),
+                 (("bg",),
+                  ("poly", [(0.0, 0.0), (0.3, 0.0), (0.3, 1.0), (0.0, 1.0)], 1),
+                  ("poly", [(0.7, 0.0), (1.0, 0.0), (1.0, 1.0), (0.7, 1.0)], 2),
+                  ("disc", 0.48, 0.45, 0.28, 1))),
     "f30": Scene("f30", "Орбитальные кольца", "кольца вокруг точки-планеты",
                  ("#040C24", "#041C3C", "#04143C"),
                  (("bg",), ("ring", 0.50, 0.50, 0.12, 2, 1), ("ring", 0.50, 0.50, 0.22, 2, 1),
@@ -1249,7 +1252,8 @@ def _vector_lum(panels) -> tuple[float, float]:
 - [ ] **Шаг 4: прогон.**
   `LC_ALL=C xvfb-run -a -s "-screen 0 1280x800x24" python3 -m unittest tests.test_vector_origin -v`
   → `Ran 8 tests … OK` (без Inkscape — `1 skipped`); затем вся сюита →
-  `Ran 445 tests`, `errors=1`, `skipped=4`.
+  `Ran 445 tests`, `errors=1`, `skipped` = базовые 4 плюс по одному на каждый тест, зависящий
+  от живого стола или Inkscape (после задачи 4 замерено `skipped=5`: добавился `LiveDesk`).
 - [ ] **Шаг 5: коммит.**
 ```bash
 git -C ~/Документы/wallfit add wallgen/wallgen_app/settings.py wallgen/wallgen_app/service.py \
@@ -1629,7 +1633,9 @@ cd ~/Документы/wallfit && LC_ALL=C xvfb-run -a -s "-screen 0 1280x800x2
     python3 -m unittest discover -s wallgen/tests -t wallgen
 LC_ALL=C ./.preflight
 ```
-  Ожидаем `Ran 446 tests`, `FAILED (errors=1, skipped=4)`, где единственная ошибка — та же `_guard`
+  Ожидаем `Ran 446 tests`, `FAILED (errors=1, skipped=…)` — пропуски: базовые 4 плюс по одному
+  на каждый тест, зависящий от живого стола или Inkscape (после задачи 4 замерено `skipped=5`),
+  где единственная ошибка — та же `_guard`
   под xvfb; `.preflight` — `cargo nextest run` и `cargo clippy --all-targets -- -D warnings` зелёные,
   `compileall -q` молчит.
 - [ ] **Шаг 8: отчёт и запись.** Отчёт `report-30.txt` и числа базовой линии — в
