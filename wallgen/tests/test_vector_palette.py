@@ -43,7 +43,7 @@ class Registry(unittest.TestCase):
             self.assertIn(slug, sc.title, f"{slug}: title не содержит слаг")
 
     def test_every_palette_color_is_a_theme_token(self):
-        # Задача 10 (12.12): палитры сняты с кадров отменены — теперь каждый цвет
+        # Палитры сняты с кадров отменены — теперь каждый цвет
         # палитры сюжета обязан быть токеном варианта v1 темы LMintAI. Набор берётся
         # из API приложения (palettes.get), а не хардкодится и не читается из JSON.
         from wallgen_app import palettes

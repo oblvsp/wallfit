@@ -1,6 +1,6 @@
 """Реестр 30 векторных сюжетов (спека §4): слаг, фраза, палитра, набор примитивов.
 
-Задача 10 (12.12): геометрия переписана под предмет из `note` и гайды `PANEL_GUIDES`,
+Геометрия переписана под предмет из `note` и гайды `PANEL_GUIDES`,
 палитры — токены варианта v1 темы LMintAI (`palette.json`, `palettes.get("v1")`).
 title/note не меняются — источник истины о сюжете (Ruling 8). Повторяющиеся мотивы
 (сосны, колосья, звёзды, rings, гравировка) собраны в чистые функции-хелперы ниже:
@@ -32,12 +32,8 @@ class Scene:
     ops: tuple = ()
 
 
-# Палитры — прогон 12.12 (`~/.cache/wallgen-evidence/svg-probe/best_contrast.py`,
-# лог `~/.cache/wallgen-evidence/svg-probe/palettes.log`): фон — самая частая корзина шага 8,
-# акценты — две самые дальние от фона корзины с долей >= 0,5 % (у f10/f17 — 0,05 %).
-# Порядок кортежа: фон, затем акценты по убыванию удалённости. title/note — `prompts.txt`,
-# раздел `== gigachat minimal ==` (Ruling 8): заголовок `fNN name` и первая
-# описательная строка base-промпта левой панели.
+# title/note — `prompts.txt`, раздел `== gigachat minimal ==` (Ruling 8): заголовок
+# `fNN name` и первая описательная строка base-промпта левой панели.
 # Токены темы LMintAI, вариант v1 (`palette.json`): bg #0F1115, surface/panel #171A21,
 # line #232833, text #E6E8EB, muted #9AA4B2, accent #4CC38A, accent2 #6FD7A1,
 # warn #E0B341, bad #E5484D, link #7CB3FF. Порядок кортежа сюжета: фон (тёмный),
@@ -163,14 +159,14 @@ def _ripples(cx, cy, count, r0, dr, ks, w=3):
                  for i in range(count))
 
 
-def _dot_grid(cols, rows, k, k_fade, k_acc, r0=0.006, r1=0.002, seed=0.0):
+def _dot_grid(cols, rows, k, k_fade, k_acc, r0=0.006, r1=0.002, seed=0.0, acc_thresh=0.03):
     """Регулярная сетка точек: радиус и цвет угасают к правому краю (гайд f10)."""
     out = []
     for iy in range(rows):
         for ix in range(cols):
             t = ix / max(cols - 1, 1)
             r = r0 + (r1 - r0) * t
-            if _jit(ix * 13 + iy * 7, seed) < 0.03:
+            if _jit(ix * 13 + iy * 7, seed) < acc_thresh:
                 kk = k_acc
             elif t > 0.88:
                 kk = k_fade
@@ -476,8 +472,10 @@ SCENES: dict[str, Scene] = {
              "and rhythmic",
         palette=("#171A21", "#9AA4B2", "#232833", "#E0B341"),
         ops=(("bg",),
-             *_dot_grid(17, 8, 1, 2, 3, r0=0.006, r1=0.0045, seed=1.0),
-             ("disc", 0.24, 0.31, 0.008, 3), ("disc", 0.82, 0.50, 0.008, 3)),
+             # acc_thresh=0.01 при seed=1.0 акцентирует ровно одну точку сетки —
+             # суммарно с явным диском «one or two» из note
+             *_dot_grid(17, 8, 1, 2, 3, r0=0.006, r1=0.0045, seed=1.0, acc_thresh=0.01),
+             ("disc", 0.82, 0.50, 0.008, 3)),
     ),
     # f11 — тёмная дюна под ночным небом с полумесяцем
     "f11": Scene(
@@ -947,14 +945,19 @@ SCENES: dict[str, Scene] = {
              ("band", 0.84, 1.00, 0),
              ("hline", 0.56, 1, 3), ("hline", 0.62, 1, 2), ("hline", 0.68, 1, 4),
              ("hline", 0.76, 1, 4), ("hline", 0.86, 1, 2), ("hline", 0.94, 1, 4),
-             ("disc", 0.50, 0.34, 0.05, 1), ("ring", 0.50, 0.34, 0.08, 2, 2),
-             ("disc", 0.50, 0.66, 0.05, 1), ("ring", 0.50, 0.66, 0.08, 2, 2),
-             *_star_sky(8, 3, 2, seed=6.0, y_max=0.24, r_min=0.002, r_max=0.004),
              ("hline", 0.24, 1, 3), ("hline", 0.36, 1, 2), ("hline", 0.44, 1, 3),
              ("hline", 0.10, 1, 2), ("hline", 0.20, 1, 4), ("hline", 0.28, 1, 3),
              ("hline", 0.34, 1, 2), ("hline", 0.40, 1, 4), ("hline", 0.46, 1, 2),
              ("hline", 0.60, 1, 4), ("hline", 0.72, 1, 2), ("hline", 0.80, 1, 4),
-             *_star_sky(3, 3, 2, seed=12.0, y_max=0.14, r_min=0.002, r_max=0.003)),
+             # компенсация «no objects» / «pure reflection gradient»: тонкие линии
+             # градиента неба, парами 0.50±d симметрично над и под горизонтом;
+             # слот выбран контрастным фоновой полосе; предметных примитивов нет
+             ("hline", 0.48, 1, 3), ("hline", 0.52, 1, 3),
+             ("hline", 0.42, 1, 4), ("hline", 0.58, 1, 4),
+             ("hline", 0.26, 1, 2), ("hline", 0.74, 1, 2),
+             ("hline", 0.18, 1, 3), ("hline", 0.82, 1, 3),
+             ("hline", 0.12, 1, 4), ("hline", 0.88, 1, 4),
+             ("hline", 0.08, 1, 2), ("hline", 0.92, 1, 2)),
     ),
     # f30 — тонкие дуги орбитальных колец с правого края на тёмно-синем фоне
     "f30": Scene(
