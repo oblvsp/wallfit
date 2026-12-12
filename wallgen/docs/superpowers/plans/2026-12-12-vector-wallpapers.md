@@ -339,8 +339,10 @@ if __name__ == "__main__":
 - [ ] **Шаг 2: показать падение.** `LC_ALL=C python3 -m unittest tests.test_vector_palette -v`
   Ожидаем `ModuleNotFoundError: No module named 'wallgen_app.vector_engine'`.
 - [ ] **Шаг 3: замер палитр 16 сюжетов.** Шаг **обязателен**, а не «если нужно»: файл
-  `/tmp/palettes.txt`, на который ссылается шаг 4, на 12.12 отсутствует. Прибор уже создан и
-  проверен контролёром — `~/.cache/wallgen-evidence/svg-probe/best_contrast.py` (вне git, numpy
+  `~/.cache/wallgen-evidence/svg-probe/palettes.log`, на который ссылается шаг 4, на 12.12
+  отсутствовал (лог лежал в `/tmp` и умирал вместе с ним — поэтому постоянный путь в каталоге
+  прибора). Прибор уже создан и проверен контролёром —
+  `~/.cache/wallgen-evidence/svg-probe/best_contrast.py` (вне git, numpy
   разрешён: он во внешнем приборе, в `wallgen_app` numpy запрещён). Метод спеки §4 **опознан и
   воспроизведён**: 14/14 фонов таблицы совпали дословно, доли в 0,1–0,4 п.п.
 
@@ -359,7 +361,7 @@ if __name__ == "__main__":
 
   Прогон и сырой лог:
 ```bash
-LC_ALL=C python3 ~/.cache/wallgen-evidence/svg-probe/best_contrast.py 2>&1 | tee /tmp/palettes.txt
+LC_ALL=C python3 ~/.cache/wallgen-evidence/svg-probe/best_contrast.py 2>&1 | tee ~/.cache/wallgen-evidence/svg-probe/palettes.log
 ```
 
 - [ ] **Шаг 4: перенести таблицу в реестр.** В `wallgen_app/vector_engine.py`:
@@ -394,8 +396,9 @@ class Scene:
     ops: tuple = ()
 ```
 
-и далее по одному блоку на сюжет: палитра — из `/tmp/palettes.txt`, для 14 сюжетов таблицы §4 —
-дословно оттуда же (тест `test_measured_palettes_are_untouched` держит f07/f12/f22/f30).
+и далее по одному блоку на сюжет: палитра — из `~/.cache/wallgen-evidence/svg-probe/palettes.log`,
+для 14 сюжетов таблицы §4 — дословно оттуда же (тест `test_measured_palettes_are_untouched`
+держит f07/f12/f22/f30).
 `title` — имя из заголовка `fNN name` в `prompts.txt`, раздел `== gigachat minimal ==`;
 `note` — первая описательная строка base-промпта левой панели того же блока (Ruling 8 в ledger).
 
@@ -663,7 +666,8 @@ def primitive_count(svg_text: str) -> int:
 2–5 примитивов, ни одного цвета вне `palette`):
 
 **Откуда берётся содержимое остальных 26, а не «придумается».** Два источника, оба читаются
-исполнителем перед правкой: палитра — строка сюжета в `/tmp/palettes.txt` (вывод шага 3 задачи 3),
+исполнителем перед правкой: палитра — строка сюжета в `~/.cache/wallgen-evidence/svg-probe/palettes.log`
+(вывод шага 3 задачи 3),
 что изображено — строка сюжета `fNN` в `~/<папка>/WallGen/prompts.txt`. `ops` описывает именно
 то, что названо в промпте (диск, полосы, кольца, волны, точки, многоугольник), а не «чтобы было
 4 примитива». Выдуманный сюжет под чужой слаг — тот же дефект, что выдуманная палитра (спека §4).
