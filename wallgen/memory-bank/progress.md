@@ -369,3 +369,28 @@ Xvfb-отклонение `test_owner_edits_2811c.WindowDeck.test_the_status_row
 - Открытым осталось: как ставить Inkscape (apt `1.2.2-2ubuntu12` против сборки из исходников —
   правило владельца «сборка из исходников») и что именно WallGen отдаёт/принимает через
   inkscape-mcp. Оба — задача № 2, до ответа на развилку установки дизайн не фиксируется.
+
+## Задача 1 плана векторных обоев: базовая линия и форма `gui.MODES` (12.12)
+
+- Базовая линия сюиты (замер 12.12, из корня `wallfit`): `LC_ALL=C xvfb-run -a -s "-screen 0
+  1280x800x24" python3 -m unittest discover -s wallgen/tests -t wallgen` → дословно
+  `Ran 412 tests in 207.856s`, `FAILED (errors=1, skipped=4)` — числа сошлись с замером спеки §8
+  (412 / errors=1 / skipped=4, окно времени 180–230 с). Единственная ошибка —
+  `test_the_status_row_survives_a_missing_layout` (`tests/test_owner_edits_2811c.py:183`):
+  `wallfit.probe` → `_guard()` (`wallfit.py:153`) кидает `WallfitGeometry` (rc 4), потому что под
+  Xvfb виртуальный дисплей отдаёт один монитор `screen` против трёх мониторов в файле раскладки —
+  это среда прогона по построению (спека §2.3), а не правка; тот же тест и та же ошибка зафиксированы
+  в прогоне 12.12 выше и в detached-worktree на голом `HEAD`. Сырой лог —
+  `.superpowers/sdd/2026-12-12-vector-wallpapers/baseline-1212.txt`.
+- Страж приватности зелёный на тексте плана (план закоммичен как `c39e51f`, `PublicHygiene`
+  сканирует его как tracked-файл): из `~/Документы/wallfit/wallgen` —
+  `LC_ALL=C python3 -m unittest tests.test_public_hygiene -v` → `Ran 8 tests in 3.047s`, `OK`
+  во всех пяти классах: `HistoryHygiene`, `PublicHygiene`, `GuardSeesItself`, `GuardWorks`,
+  `GuardListsSplit`.
+- gui MODES: список пар (slug, подпись). Замер дословно (`gui.py:35-38`): `MODES = [
+  ("modern", "Modern — спокойные градиенты"), ("classic", "Classic — демосцена")]`; использования
+  ровно четыре: `:35` объявление, `:1911` `for slug, text in MODES` (распаковка пары — третий
+  режим обязан приходить парой), `:2043` и `:2645` `dict(MODES)` (подпись — вторая строка пары).
+  Строка — вход задачи 7.
+- `compileall` из корня репозитория — rc 0. Коммит задачи 1 — только этот файл; план уже в дереве
+  (`c39e51f`), повторно не добавлялся (решение контролёра, Ruling 1).
