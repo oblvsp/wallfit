@@ -2002,7 +2002,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.syncing = True
         try:
             for slug, var in palettes.VARIANTS.items():
-                text = f"{var.title} · {var.tag}"
+                text = var.title
                 item = Gtk.RadioMenuItem.new_with_label(group, text)
                 group.append(item)
                 item.set_active(slug == self.cfg.palette)

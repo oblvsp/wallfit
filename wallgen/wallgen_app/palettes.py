@@ -18,7 +18,6 @@ DEFAULT_VARIANT = "v1"
 class Variant:
     slug: str
     title: str
-    tag: str
     source: str
     tokens: dict[str, str]
 
@@ -43,7 +42,6 @@ def _load() -> dict[str, Variant]:
         out[slug] = Variant(
             slug=slug,
             title=raw.get("title", slug),
-            tag=raw.get("tag", ""),
             source=raw.get("source", ""),
             tokens=dict(raw.get("tokens") or {}),
         )

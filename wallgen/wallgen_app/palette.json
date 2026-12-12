@@ -1,6 +1,6 @@
 {
-  "version": 1,
-  "updated": "2026-10-31",
+  "version": 2,
+  "updated": "2026-12-12",
   "reference": {
     "name": "Текущая палитра хаба и desklet",
     "tokens": {
@@ -24,11 +24,9 @@
     ["accent", "surface"],
     ["link", "bg"]
   ],
-  "recommended": "v1",
   "variants": {
     "v0": {
       "title": "V0 · Натив",
-      "tag": "минимум риска",
       "source": "Mint-Y-Dark-Teal + Papirus-Dark + Inter / JetBrains Mono",
       "license": "GPL-3.0 / OFL-1.1",
       "tokens": {
@@ -47,7 +45,6 @@
     },
     "v1": {
       "title": "V1 · Мятный",
-      "tag": "рекомендую",
       "source": "Mint-Y-Dark, перекрашена в токены хаба + Papirus-Dark + Inter / JetBrains Mono",
       "license": "GPL-3.0 / OFL-1.1",
       "tokens": {
@@ -66,7 +63,6 @@
     },
     "v2": {
       "title": "V2 · Сад",
-      "tag": "материал",
       "source": "Orchis Dark (green) + Papirus-Dark + Inter / JetBrains Mono",
       "license": "GPL-3.0 / OFL-1.1",
       "tokens": {
@@ -85,7 +81,6 @@
     },
     "v3": {
       "title": "V3 · Сумерки",
-      "tag": "контраст",
       "source": "Dracula GTK + Papirus-Dark + Inter / JetBrains Mono",
       "license": "GPL-3.0 / OFL-1.1",
       "tokens": {
@@ -100,6 +95,78 @@
         "warn": "#FFB86C",
         "bad": "#FF5555",
         "link": "#13B1D5"
+      }
+    },
+    "v4": {
+      "title": "V4 · Норд",
+      "source": "Nord (arctic, colors from nord-theme)",
+      "license": "MIT",
+      "tokens": {
+        "bg": "#2E3440",
+        "surface": "#3B4252",
+        "panel": "#434C5E",
+        "line": "#4C566A",
+        "text": "#ECEFF4",
+        "muted": "#8FBCBB",
+        "accent": "#88C0D0",
+        "accent2": "#B48EAD",
+        "warn": "#EBCB8B",
+        "bad": "#BF616A",
+        "link": "#81A1C1"
+      }
+    },
+    "v5": {
+      "title": "V5 · Токио-ночь",
+      "source": "Tokyo Night (folke/tokyo-night)",
+      "license": "MIT",
+      "tokens": {
+        "bg": "#1A1B26",
+        "surface": "#16161D",
+        "panel": "#24283B",
+        "line": "#414868",
+        "text": "#C0CAF5",
+        "muted": "#565F82",
+        "accent": "#7AA2F7",
+        "accent2": "#BB9AF7",
+        "warn": "#E0AF68",
+        "bad": "#F7768E",
+        "link": "#7DCFFF"
+      }
+    },
+    "v6": {
+      "title": "V6 · Грувбокс",
+      "source": "Gruvbox Dark (morhetz/gruvbox)",
+      "license": "MIT",
+      "tokens": {
+        "bg": "#282828",
+        "surface": "#3C3836",
+        "panel": "#504945",
+        "line": "#665C54",
+        "text": "#EBDBB2",
+        "muted": "#A89984",
+        "accent": "#83A598",
+        "accent2": "#8EC07C",
+        "warn": "#FABD2F",
+        "bad": "#FB4934",
+        "link": "#83A598"
+      }
+    },
+    "v7": {
+      "title": "V7 · Каппучино",
+      "source": "Catppuccin Mocha (catppuccin)",
+      "license": "MIT",
+      "tokens": {
+        "bg": "#1E1E2E",
+        "surface": "#313244",
+        "panel": "#45475A",
+        "line": "#585B70",
+        "text": "#CDD6F4",
+        "muted": "#A6ADC8",
+        "accent": "#89B4FA",
+        "accent2": "#94E2D5",
+        "warn": "#F9E2AF",
+        "bad": "#F38BA8",
+        "link": "#74C7EC"
       }
     }
   }

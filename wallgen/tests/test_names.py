@@ -26,7 +26,9 @@ CLASSIC = {
     "18-palette": "Лестница палитры", "19-zx-clash": "Стычка на ZX",
     "20-copper-sky": "Медное небо",
 }
-PALETTE = {"v0": "V0 · Натив", "v1": "V1 · Мятный", "v2": "V2 · Сад", "v3": "V3 · Сумерки"}
+PALETTE = {"v0": "V0 · Натив", "v1": "V1 · Мятный", "v2": "V2 · Сад", "v3": "V3 · Сумерки",
+           "v4": "V4 · Норд", "v5": "V5 · Токио-ночь", "v6": "V6 · Грувбокс",
+           "v7": "V7 · Каппучино"}
 
 
 class Modern(unittest.TestCase):
@@ -52,13 +54,41 @@ class Classic(unittest.TestCase):
 
 
 class PaletteFile(unittest.TestCase):
-    def test_four_variant_titles(self):
-        raw = json.loads((Path(__file__).resolve().parents[1] / "wallgen_app" / "palette.json")
-                         .read_text(encoding="utf-8"))
+    """Палитр восемь; в меню — только название, полей-ярлыков и рекомендации в файле нет."""
+
+    def _raw(self):
+        return json.loads(
+            (Path(__file__).resolve().parents[1] / "wallgen_app" / "palette.json")
+            .read_text(encoding="utf-8"))
+
+    def test_eight_variant_titles(self):
+        raw = self._raw()
         self.assertEqual({k: v["title"] for k, v in raw["variants"].items()}, PALETTE)
-        self.assertEqual(raw["recommended"], "v1")
         for v in raw["variants"].values():          # происхождение и лицензия не тронуты
             self.assertIn("license", v)
+            self.assertEqual(len(v["tokens"]), 11)
+
+    def test_no_tags_and_no_recommended(self):
+        """Владелец 12.12: «оставь только названия палитр, без рекомендаций» —
+        поля `tag` и `recommended` удалены из файла, а не скрыты в интерфейсе."""
+        raw = self._raw()
+        self.assertNotIn("recommended", raw)
+        for slug, v in raw["variants"].items():
+            self.assertNotIn("tag", v, slug)
+
+    def test_variant_dataclass_has_no_tag(self):
+        import dataclasses
+        from wallgen_app import palettes
+        fields = {f.name for f in dataclasses.fields(palettes.Variant)}
+        self.assertNotIn("tag", fields)
+        self.assertEqual(len(palettes.VARIANTS), len(PALETTE))
+
+    def test_gui_menu_shows_palette_name_only(self):
+        src = (Path(__file__).resolve().parents[1] / "wallgen_app" / "gui.py").read_text(
+            encoding="utf-8")
+        self.assertNotIn("var.tag", src, "меню палитр всё ещё склеивает тег с названием")
+        line = next(l for l in src.splitlines() if "text = " in l and "var.title" in l)
+        self.assertIn("var.title", line)
 
 
 class Search(unittest.TestCase):
