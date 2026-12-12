@@ -42,12 +42,29 @@ class Registry(unittest.TestCase):
             self.assertTrue(sc.note.strip(), f"{slug}: пустой note")
             self.assertIn(slug, sc.title, f"{slug}: title не содержит слаг")
 
-    def test_measured_palettes_are_untouched(self):
-        # 4 сюжета, где hex снят прогоном 12.12 и воспроизведён дословно (спека §4)
-        self.assertEqual(vector_engine.SCENES["f12"].palette[:2], ("#FCF4DC", "#ECBC5C"))
-        self.assertEqual(vector_engine.SCENES["f22"].palette[:2], ("#FCF4E4", "#E4C49C"))
-        self.assertEqual(vector_engine.SCENES["f30"].palette[:2], ("#040C24", "#041C3C"))
-        self.assertEqual(vector_engine.SCENES["f07"].palette[:2], ("#FCECD4", "#042C64"))
+    def test_every_palette_color_is_a_theme_token(self):
+        # Задача 10 (12.12): палитры сняты с кадров отменены — теперь каждый цвет
+        # палитры сюжета обязан быть токеном варианта v1 темы LMintAI. Набор берётся
+        # из API приложения (palettes.get), а не хардкодится и не читается из JSON.
+        from wallgen_app import palettes
+
+        # 10 различных значений варианта v1; hex в palette.json заглавный, в файлах
+        # темы строчный, поэтому сравниваем через приведение регистра
+        theme_tokens = frozenset(v.upper() for v in palettes.get("v1").tokens.values())
+        for slug, sc in vector_engine.SCENES.items():
+            for hx in sc.palette:
+                self.assertIn(hx.upper(), theme_tokens, f"{slug}: {hx} не токен темы v1")
+
+    def test_every_palette_starts_with_a_dark_theme_background(self):
+        # Фон кортежа палитры — тёмный токен темы (bg или surface/panel); на тёмном
+        # фоне тёмный предмет дал бы сплошную панель без контуров (дефект задачи 10).
+        from wallgen_app import palettes
+
+        dark_bg = frozenset(
+            {palettes.get("v1").tokens["bg"].upper(),
+             palettes.get("v1").tokens["surface"].upper()})
+        for slug, sc in vector_engine.SCENES.items():
+            self.assertIn(sc.palette[0].upper(), dark_bg, f"{slug}: фон {sc.palette[0]}")
 
 
 if __name__ == "__main__":
