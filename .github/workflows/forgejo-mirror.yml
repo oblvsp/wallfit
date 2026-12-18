@@ -7,7 +7,7 @@ jobs:
   mirror:
     runs-on: ubuntu-latest
     steps:
-      - name: Clone and mirror-push to Forgejo
+      - name: Clone and FF-mirror-push to Forgejo
         env:
           TOKEN: ${{ secrets.FORGEJO_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -16,5 +16,6 @@ jobs:
           set -eu
           git clone -q --mirror "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" m.git
           hdr=$(printf 'github:%s' "$TOKEN" | base64 -w0)
-          git -C m.git -c http.extraHeader="Authorization: Basic ${hdr}" push -q --force "$URL" \
-            "+refs/heads/*:refs/heads/*" "+refs/tags/*:refs/tags/*"
+          git -C m.git -c http.extraHeader="Authorization: Basic ${hdr}" push -q --atomic "$URL" \
+            "refs/heads/*:refs/heads/*" "refs/tags/*:refs/tags/*" \
+            || echo "::warning title=forgejo-mirror::FF push rejected (Forgejo ahead or conflict); DeskMini sync engine owns resolution"
