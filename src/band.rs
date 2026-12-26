@@ -233,37 +233,44 @@ pub fn paint(built: &mut Built, src: &RgbaImage, band: &Band) {
     let x1 = dst.x.saturating_add(dst.w);
     let panel_bottom = dst.y.saturating_add(dst.h);
     let y1 = dst.y.saturating_add(band_px).min(panel_bottom);
-    for y in dst.y..y1 {
-        for x in dst.x..x1 {
-            put(&mut built.canvas, x, y, [fill[0], fill[1], fill[2], 255]);
-        }
-    }
+    fill_rows(&mut built.canvas, dst.x, dst.y, x1, y1, fill);
     let y2 = y1.saturating_add(edge_px).min(panel_bottom);
-    for y in y1..y2 {
-        for x in dst.x..x1 {
-            put(&mut built.canvas, x, y, [edge[0], edge[1], edge[2], 255]);
-        }
-    }
+    fill_rows(&mut built.canvas, dst.x, y1, x1, y2, edge);
     if let Some(patch) = built.patches.get_mut(i) {
-        for y in 0..band_px.min(patch.height()) {
-            for x in 0..patch.width() {
-                patch.put_pixel(x, y, Rgba([fill[0], fill[1], fill[2], 255]));
-            }
-        }
-        for y in band_px..(band_px + edge_px).min(patch.height()) {
-            for x in 0..patch.width() {
-                patch.put_pixel(x, y, Rgba([edge[0], edge[1], edge[2], 255]));
-            }
-        }
+        fill_rows(patch, 0, 0, patch.width(), band_px.min(patch.height()), fill);
+        fill_rows(
+            patch,
+            0,
+            band_px,
+            patch.width(),
+            band_px.saturating_add(edge_px).min(patch.height()),
+            edge,
+        );
     }
 }
 
-/// Запись с усечением по холсту: панель обязана лежать внутри канваса, но
-/// `dst.h + band_px` складывается в u32, и на вырожденной раскладке край мог бы
-/// выйти за последнюю строку.
-fn put(img: &mut RgbaImage, x: u32, y: u32, p: [u8; 4]) {
-    if x < img.width() && y < img.height() {
-        img.put_pixel(x, y, Rgba(p));
+/// Залить прямоугольник `[x0, x1) x [y0, y1)` сплошным цветом с усечением по
+/// границам картинки. Одна функция на холст и тайл панели: полоса рисуется в
+/// оба буфера по одинаковому правилу.
+fn fill_rows(img: &mut RgbaImage, x0: u32, y0: u32, x1: u32, y1: u32, color: [u8; 3]) {
+    let (w, h) = img.dimensions();
+    let x0 = x0.min(w);
+    let x1 = x1.min(w);
+    let y0 = y0.min(h);
+    let y1 = y1.min(h);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let px = [color[0], color[1], color[2], 255];
+    let row_len = (x1 - x0) as usize * 4;
+    let stride = w as usize * 4;
+    let raw: &mut [u8] = &mut *img;
+    for y in y0..y1 {
+        let start = y as usize * stride + x0 as usize * 4;
+        let row = &mut raw[start..start + row_len];
+        for chunk in row.chunks_exact_mut(4) {
+            chunk.copy_from_slice(&px);
+        }
     }
 }
 

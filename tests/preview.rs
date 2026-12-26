@@ -51,7 +51,8 @@ fn built_clean() -> &'static Built {
         let src = source();
         let l = layout();
         let fits = plan_with_layout((src.width(), src.height()), &l, &opts).expect("plan");
-        build(&src, &l, &fits).expect("build")
+        let desk = wallfit::desk::desk_geometry(&l).expect("desk");
+        build(&src, &l, &fits, desk).expect("build")
     })
 }
 

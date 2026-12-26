@@ -213,15 +213,29 @@ pub fn desk_preview(built: &Built, px_per_mm: f64) -> Result<RgbaImage, crate::e
         // ширина панели), поэтому усекается именно хвост, а не растягивается
         // оставшееся содержимое.
         let blit = r.clamped_into(frame);
-        for dy in 0..blit.h {
-            for dx in 0..blit.w {
-                let sx = (u64::from(dx) * u64::from(patch.width()) / u64::from(r.w.max(1))) as u32;
-                let sy = (u64::from(dy) * u64::from(patch.height()) / u64::from(r.h.max(1))) as u32;
-                img.put_pixel(
-                    blit.x + dx,
-                    blit.y + dy,
-                    *patch.get_pixel(sx.min(patch.width() - 1), sy.min(patch.height() - 1)),
-                );
+        let pw = patch.width();
+        let ph = patch.height();
+        let rw = u64::from(r.w.max(1));
+        let rh = u64::from(r.h.max(1));
+        // Индексы столбцов/строк считаются один раз, а не делением на каждый
+        // пиксель: на листе 4K это миллионы одинаковых делений.
+        let xs: Vec<u32> = (0..blit.w)
+            .map(|dx| ((u64::from(dx) * u64::from(pw) / rw) as u32).min(pw - 1))
+            .collect();
+        let ys: Vec<u32> = (0..blit.h)
+            .map(|dy| ((u64::from(dy) * u64::from(ph) / rh) as u32).min(ph - 1))
+            .collect();
+        let src_raw = patch.as_raw();
+        let src_stride = pw as usize * 4;
+        let dst_stride = img.width() as usize * 4;
+        let dst_raw: &mut [u8] = &mut *img;
+        for (dy, &sy) in ys.iter().enumerate() {
+            let srow = sy as usize * src_stride;
+            let drow = (blit.y as usize + dy) * dst_stride + blit.x as usize * 4;
+            for (dx, &sx) in xs.iter().enumerate() {
+                let di = drow + dx * 4;
+                let si = srow + sx as usize * 4;
+                dst_raw[di..di + 4].copy_from_slice(&src_raw[si..si + 4]);
             }
         }
     }

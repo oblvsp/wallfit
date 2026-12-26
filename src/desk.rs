@@ -94,8 +94,8 @@ fn canvas_too_small(
 /// Монитор на время расчёта: он же плюс его место в мм, которое по вертикали
 /// ещё не известно — `top_mm` проставляется вторым проходом, как `raw` у
 /// апстрима.
-struct Acc {
-    m: Monitor,
+struct Acc<'a> {
+    m: &'a Monitor,
     left_mm: f64,
     top_mm: f64,
 }
@@ -137,7 +137,7 @@ const MAX_TOP_SPAN_MM: f64 = 10_000.0;
 /// но направление одно: вниз. Высота верха панели над столешницей даёт тот же
 /// набор чисел с обратным знаком, то есть зеркальный стол, который ничем не
 /// отличается от правильного, пока не приложишь линейку к готовому кадру.
-fn measured_tops(mons: &[Monitor]) -> Result<Option<Vec<f64>>, Error> {
+fn measured_tops(mons: &[&Monitor]) -> Result<Option<Vec<f64>>, Error> {
     let given = mons.iter().filter(|m| m.top_mm.is_some()).count();
     if given == 0 {
         return Ok(None);
@@ -220,19 +220,19 @@ pub fn desk_geometry(layout: &Layout) -> Result<Desk, Error> {
         });
     }
 
-    let mut mons = layout.monitors.clone();
+    let mut mons: Vec<&Monitor> = layout.monitors.iter().collect();
     mons.sort_by_key(|m| (m.x, m.y));
     // раскладка непустая — проверка выше, так что первый монитор есть всегда
-    let reference = &mons[0];
+    let reference = mons[0];
     let ref_px_y = f64::from(reference.h) / reference.mm_h;
     let ref_bottom = i64::from(reference.y) + i64::from(reference.h);
     let ref_top = i64::from(reference.y);
 
     let mut acc: Vec<Acc> = Vec::with_capacity(mons.len());
     let mut cursor = 0.0f64;
-    for m in mons.iter() {
+    for m in mons.iter().copied() {
         acc.push(Acc {
-            m: m.clone(),
+            m,
             left_mm: cursor + m.bezel_mm,
             top_mm: 0.0,
         });
@@ -269,8 +269,8 @@ pub fn desk_geometry(layout: &Layout) -> Result<Desk, Error> {
 
     let mut panels: Vec<DeskPanel> = Vec::with_capacity(acc.len());
     for p in &acc {
-        let x = u32::try_from(p.m.x).map_err(|_| negative_offset(&p.m))?;
-        let y = u32::try_from(p.m.y).map_err(|_| negative_offset(&p.m))?;
+        let x = u32::try_from(p.m.x).map_err(|_| negative_offset(p.m))?;
+        let y = u32::try_from(p.m.y).map_err(|_| negative_offset(p.m))?;
         panels.push(DeskPanel {
             name: p.m.name.clone(),
             left_mm: p.left_mm,

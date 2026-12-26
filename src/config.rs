@@ -239,31 +239,30 @@ fn number_map(
     key: &str,
     label: &str,
 ) -> Result<BTreeMap<String, f64>, Error> {
-    let raw = match value.get(key) {
-        Some(serde_json::Value::Object(map)) => Some(map.clone()),
+    let mut out: BTreeMap<String, f64> = BTreeMap::new();
+    match value.get(key) {
+        Some(serde_json::Value::Object(map)) => {
+            for (k, v) in map {
+                match v.as_f64() {
+                    Some(n) => {
+                        out.insert(k.clone(), n);
+                    }
+                    None => {
+                        return Err(config_invalid(
+                            path,
+                            format!("{label} `{k}` is not a number"),
+                        ))
+                    }
+                }
+            }
+        }
         Some(other) => {
             return Err(config_invalid(
                 path,
                 format!("`{key}` must be an object, found {other}"),
             ))
         }
-        None => None,
-    };
-    let mut out: BTreeMap<String, f64> = BTreeMap::new();
-    if let Some(map) = raw {
-        for (k, v) in map {
-            match v.as_f64() {
-                Some(n) => {
-                    out.insert(k, n);
-                }
-                None => {
-                    return Err(config_invalid(
-                        path,
-                        format!("{label} `{k}` is not a number"),
-                    ))
-                }
-            }
-        }
+        None => {}
     }
     Ok(out)
 }
@@ -333,7 +332,9 @@ pub fn apply_tops(layout: &mut Layout, tops: &BTreeMap<String, f64>) {
 /// Хардкода `~/.wallgen` нет: путь собирается из переменных окружения.
 pub fn default_config_path() -> Option<PathBuf> {
     let root = match std::env::var_os("XDG_CONFIG_HOME") {
-        Some(v) if !v.is_empty() => PathBuf::from(v),
+        // По спецификации XDG относительный путь в `XDG_CONFIG_HOME`
+        // невалиден и должен игнорироваться — берём `$HOME/.config`.
+        Some(v) if !v.is_empty() && Path::new(&v).is_absolute() => PathBuf::from(v),
         _ => {
             let home = std::env::var_os("HOME")?;
             PathBuf::from(home).join(".config")

@@ -34,7 +34,7 @@
 use image::imageops::FilterType;
 use image::RgbaImage;
 
-use crate::desk::{desk_geometry, Desk};
+use crate::desk::Desk;
 use crate::error::Error;
 use crate::fit::PanelFit;
 use crate::geom::RectF64;
@@ -167,8 +167,8 @@ pub fn build(
     src: &RgbaImage,
     layout: &Layout,
     fits: &[PanelFit],
+    desk: Desk,
 ) -> Result<Built, Error> {
-    let desk = desk_geometry(layout)?;
     build_with_desk(src, layout, fits, desk)
 }
 
@@ -212,6 +212,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use crate::desk::desk_geometry;
     use crate::fit::{desk_fit, panel_fits, Anchor};
 
     fn layout() -> Layout {

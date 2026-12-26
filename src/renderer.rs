@@ -67,10 +67,18 @@ pub fn paste_panel(canvas: &mut RgbaImage, patch: &RgbaImage, dst: RectPx) {
     let y0 = dst.y.min(ch);
     let w = pw.min(cw - x0);
     let h = ph.min(ch - y0);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let row_bytes = w as usize * 4;
+    let src_stride = pw as usize * 4;
+    let dst_stride = cw as usize * 4;
+    let src = patch.as_raw();
+    let dst: &mut [u8] = &mut *canvas;
     for dy in 0..h {
-        for dx in 0..w {
-            canvas.put_pixel(x0 + dx, y0 + dy, *patch.get_pixel(dx, dy));
-        }
+        let s0 = dy as usize * src_stride;
+        let d0 = (y0 + dy) as usize * dst_stride + x0 as usize * 4;
+        dst[d0..d0 + row_bytes].copy_from_slice(&src[s0..s0 + row_bytes]);
     }
 }
 

@@ -165,23 +165,13 @@ pub fn parse_bezels(flag: &str, text: &str) -> Result<BTreeMap<String, f64>, Err
     Ok(out)
 }
 
-/// `u,v` и `dx,dy`: одна и та же форма, поэтому один разбор.
+/// `u,v` и `dx,dy`: одна и та же форма, поэтому один разбор. Каждую половину
+/// разбирает общий [`parse_f64_flag`] — один набор правил на все числовые флаги.
 pub fn parse_pair(flag: &str, text: &str) -> Result<(f64, f64), Error> {
     let (a, b) = text
         .split_once(',')
         .ok_or_else(|| bad(flag, text, "expected two comma-separated numbers"))?;
-    let a = a
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| bad(flag, text, "first number is invalid"))?;
-    let b = b
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| bad(flag, text, "second number is invalid"))?;
-    if !a.is_finite() || !b.is_finite() {
-        return Err(bad(flag, text, "numbers must be finite"));
-    }
-    Ok((a, b))
+    Ok((parse_f64_flag(flag, a)?, parse_f64_flag(flag, b)?))
 }
 
 /// Один цифровый разряд hex. Разбор по байтам ASCII-hex, а не `str::parse`:
@@ -222,13 +212,7 @@ pub fn parse_hex(flag: &str, text: &str) -> Result<[u8; 3], Error> {
 /// из `inf` — законное число, которое `floor` превращает в мусор.
 pub fn parse_band_mm(text: &str) -> Result<f64, Error> {
     let flag = "--band-mm";
-    let v = text
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| bad(flag, text, "expected a number of millimetres"))?;
-    if !v.is_finite() {
-        return Err(bad(flag, text, "must be a finite number"));
-    }
+    let v = parse_f64_flag(flag, text)?;
     if v < 0.0 {
         return Err(bad(flag, text, "must not be negative"));
     }
@@ -243,11 +227,19 @@ pub fn parse_band_mm(text: &str) -> Result<f64, Error> {
 }
 
 /// Разбор числового флага (FIND-004): нечисловая форма — `ConfigInvalid` (rc 3)
-/// с именем флага, как у `--focus`/`--shift`/`--band-mm` (решение 102).
+/// с именем флага, как у `--focus`/`--shift`/`--band-mm` (решение 102). Здесь
+/// же отсекаются `nan`/`inf`: `f64` их разбирает, а дальше они либо дали бы
+/// мусор в расчёте, либо запоздалый отказ не тем кодом. Один разбор на все
+/// числовые флаги.
 pub fn parse_f64_flag(flag: &str, text: &str) -> Result<f64, Error> {
-    text.trim()
+    let value = text
+        .trim()
         .parse::<f64>()
-        .map_err(|_| bad(flag, text, "expected a number"))
+        .map_err(|_| bad(flag, text, "expected a number"))?;
+    if !value.is_finite() {
+        return Err(bad(flag, text, "must be a finite number"));
+    }
+    Ok(value)
 }
 
 /// Верхний предел масштаба листа предпросмотра: `1e12` даёт попытку
