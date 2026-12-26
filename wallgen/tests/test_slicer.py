@@ -225,6 +225,14 @@ class Library(EnvCase):
         self.assertEqual(removed, ["aurora-00000001.png"])
         self.assertTrue(cut.exists())
 
+    def test_prune_rejects_negative_keep(self):
+        """Отрицательный --keep не должен удалять свежие обои из-за среза files[-N:]."""
+        p = self.cfg.modern_path / "aurora-00000001.png"
+        self.png(p, **{"wallgen.style": "aurora"})
+        with self.assertRaises(ValueError):
+            service.prune(self.cfg, keep=-5)
+        self.assertTrue(p.exists())
+
     def test_delete_generated_ignores_the_sliced_folder(self):
         cut = self.cfg.sliced_path / "Отпуск-2026-1a2b3c4d.png"
         self.png(cut, **{"wallgen.style": "aurora"})

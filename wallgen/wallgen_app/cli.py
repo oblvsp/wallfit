@@ -17,6 +17,16 @@ def _print(obj):
     print(json.dumps(obj, ensure_ascii=False, indent=2))
 
 
+def _nonneg_int(s):
+    try:
+        value = int(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError("ожидается целое число >= 0")
+    if value < 0:
+        raise argparse.ArgumentTypeError("--keep должен быть >= 0")
+    return value
+
+
 def cmd_generate(args):
     cfg = load_config()
     # `all` — стили того режима, который стоит в конфиге: в classic список другой,
@@ -195,7 +205,7 @@ def main(argv=None) -> int:
     r.set_defaults(func=cmd_restore)
 
     p = sub.add_parser("prune", help="почистить старые сгенерированные обои")
-    p.add_argument("--keep", type=int, default=None)
+    p.add_argument("--keep", type=_nonneg_int, default=None)
     p.set_defaults(func=cmd_prune)
 
     sh = sub.add_parser("sheet", help="контактный лист по библиотеке")

@@ -425,6 +425,8 @@ def _generated_files(cfg: Config) -> list[Path]:
 
 def prune(cfg: Config, keep: int | None = None):
     keep = keep if keep is not None else cfg.keep
+    if keep < 0:
+        raise ValueError("keep не может быть отрицательным")
     current = desktop.current_path()
     files = _generated_files(cfg)
     files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
