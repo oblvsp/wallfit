@@ -210,6 +210,7 @@ pub fn desk_geometry(layout: &Layout) -> Result<Desk, Error> {
                 .to_string(),
         });
     }
+
     if layout.monitors.iter().any(|m| invalid_mm(m.mm_w) || invalid_mm(m.mm_h)) {
         return Err(Error::GeometryUnavailable {
             reason: "xrandr reported non-positive or non-finite mm for at least \

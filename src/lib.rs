@@ -182,6 +182,9 @@ pub struct Report {
 /// Лист рисуется по тайлам из [`Built`] — тот же один проход, что дал
 /// записанный кадр (R84).
 pub fn fit_file(args: &FitArgs, layout: &Layout) -> Result<Report, Error> {
+    if args.preview.is_some() {
+        crate::cli::check_preview_px_per_mm(args.preview_px_per_mm)?;
+    }
     let built = render_core(&args.input, layout, &args.opts)?;
     let dims = (built.canvas.width(), built.canvas.height());
     built.canvas.save(&args.out).map_err(|e| Error::ImageEncode {
@@ -189,7 +192,7 @@ pub fn fit_file(args: &FitArgs, layout: &Layout) -> Result<Report, Error> {
         reason: e.to_string(),
     })?;
     if let Some(path) = &args.preview {
-        preview::desk_preview(&built, args.preview_px_per_mm)
+        preview::desk_preview(&built, args.preview_px_per_mm)?
             .save(path)
             .map_err(|e| Error::ImageEncode { path: path.clone(), reason: e.to_string() })?;
     }

@@ -168,6 +168,24 @@ pub fn build(
     layout: &Layout,
     fits: &[PanelFit],
 ) -> Result<Built, Error> {
+    // Потолок холста до аллокации (FIND-001): путь в обход config::validate
+    // (библиотека/редактор) иначе просит `RgbaImage::from_pixel` десятки
+    // гигабайт и падает OOM вместо rc 4.
+    if layout.width > crate::config::MAX_CANVAS_SIDE
+        || layout.height > crate::config::MAX_CANVAS_SIDE
+        || u64::from(layout.width) * u64::from(layout.height)
+            > crate::config::MAX_CANVAS_PIXELS
+    {
+        return Err(Error::GeometryUnavailable {
+            reason: format!(
+                "canvas {}x{} exceeds limit (side <= {}, area <= {} px)",
+                layout.width,
+                layout.height,
+                crate::config::MAX_CANVAS_SIDE,
+                crate::config::MAX_CANVAS_PIXELS
+            ),
+        });
+    }
     let t = tiles(src, fits, crate::renderer::canvas(layout))?;
     Ok(Built {
         canvas: t.canvas,

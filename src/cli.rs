@@ -230,7 +230,33 @@ pub fn parse_band_mm(text: &str) -> Result<f64, Error> {
     if v < 0.0 {
         return Err(bad(flag, text, "must not be negative"));
     }
+    if v > crate::band::MAX_BAND_MM {
+        return Err(bad(
+            flag,
+            text,
+            &format!("must not exceed {} mm", crate::band::MAX_BAND_MM),
+        ));
+    }
     Ok(v)
+}
+
+/// Верхний предел масштаба листа предпросмотра: `1e12` даёт попытку
+/// аллокации листа в петабайты (FIND-001).
+pub const MAX_PREVIEW_PX_PER_MM: f64 = 64.0;
+
+/// Проверить `--preview-px-per-mm`: конечное, строго положительное и не выше
+/// `MAX_PREVIEW_PX_PER_MM`.
+pub fn check_preview_px_per_mm(value: f64) -> Result<(), Error> {
+    check_number("preview-px-per-mm", value, true)?;
+    if value > MAX_PREVIEW_PX_PER_MM {
+        return Err(Error::ConfigInvalid {
+            path: PathBuf::from("--preview-px-per-mm"),
+            reason: format!(
+                "must be <= {MAX_PREVIEW_PX_PER_MM} px/mm, got {value}"
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Ошибка разбора argv. В `path` — ИМЯ ФЛАГА, а не пустота (решение 105):

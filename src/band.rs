@@ -28,6 +28,9 @@ use crate::render::Built;
 pub const DEFAULT_BAND_MM: f64 = 40.0;
 /// Толщина линии между полосой и изображением, мм.
 pub const DEFAULT_EDGE_MM: f64 = 2.0;
+/// Верхний предел ширины полосы: больше панели она физически бессмысленна
+/// и раньше переполняла `dst.y + band_px` (FIND-002).
+pub const MAX_BAND_MM: f64 = 100.0;
 /// Сколько отсчётов берёт сетка: при большем кадре шаг растёт, при меньшем
 /// остаётся 1, так что цена анализа не зависит от разрешения кадра.
 pub const SAMPLE_TARGET: u64 = 65_536;
@@ -224,14 +227,19 @@ pub fn paint(built: &mut Built, src: &RgbaImage, band: &Band) {
     let Some(colors) = dominant(src) else { return };
     let fill = band.fill.unwrap_or(colors.fill);
     let edge = band.edge.unwrap_or(colors.edge);
-    let x1 = dst.x + dst.w;
-    let y1 = dst.y + band_px;
+    // Полоса и линия живут только внутри панели (FIND-002): без клампа
+    // полоса шире панели закрашивала соседей и мёртвую зону, а
+    // `dst.y + band_px` переполнял u32. saturating_add + min(bottom) + u64.
+    let x1 = dst.x.saturating_add(dst.w);
+    let panel_bottom = dst.y.saturating_add(dst.h);
+    let y1 = dst.y.saturating_add(band_px).min(panel_bottom);
     for y in dst.y..y1 {
         for x in dst.x..x1 {
             put(&mut built.canvas, x, y, [fill[0], fill[1], fill[2], 255]);
         }
     }
-    for y in y1..y1 + edge_px {
+    let y2 = y1.saturating_add(edge_px).min(panel_bottom);
+    for y in y1..y2 {
         for x in dst.x..x1 {
             put(&mut built.canvas, x, y, [edge[0], edge[1], edge[2], 255]);
         }

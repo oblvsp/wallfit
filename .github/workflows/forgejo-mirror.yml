@@ -11,11 +11,20 @@ jobs:
         env:
           TOKEN: ${{ secrets.FORGEJO_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
-          URL: https://recklessly-unique-screamer.cloudpub.ru/github/${{ github.event.repository.name }}.git
+          # Адрес Forgejo вынесен из публичного файла в переменные репозитория
+          # (FIND-003): внутренний хост не должен лежать в открытом репо.
+          URL: ${{ vars.FORGEJO_URL }}
         run: |
           set -eu
-          git clone -q --mirror "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" m.git
+          if [ -z "${URL:-}" ]; then
+            echo "::error title=forgejo-mirror::FORGEJO_URL variable is not configured"
+            exit 1
+          fi
+          gh_hdr=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
+          git -c http.extraHeader="Authorization: Basic ${gh_hdr}" \
+            clone -q --mirror "https://github.com/${GITHUB_REPOSITORY}.git" m.git
           hdr=$(printf 'github:%s' "$TOKEN" | base64 -w0)
+          # Без «|| echo ::warning»: ошибка зеркалирования обязана валить job,
+          # а не оставаться зелёной (FIND-003).
           git -C m.git -c http.extraHeader="Authorization: Basic ${hdr}" push -q --atomic "$URL" \
-            "refs/heads/*:refs/heads/*" "refs/tags/*:refs/tags/*" \
-            || echo "::warning title=forgejo-mirror::FF push rejected (Forgejo ahead or conflict); DeskMini sync engine owns resolution"
+            "refs/heads/*:refs/heads/*" "refs/tags/*:refs/tags/*"

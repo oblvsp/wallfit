@@ -64,7 +64,7 @@ fn count(im: &RgbaImage, color: [u8; 4]) -> usize {
 
 #[test]
 fn preview_is_the_desk_including_bezels_at_four_pixels_per_mm() {
-    let img = preview::desk_preview(built_clean(), 4.0);
+    let img = preview::desk_preview(built_clean(), 4.0).expect("лист");
     assert_eq!((img.width(), img.height()), (3732, 1520), "(893+40) x (340+40) мм при 4 px/мм");
     // Корпус рисуется НАРУЖУ от прямоугольника панели: у HDMI-0 рамка 20 мм,
     // pad = round(20 x 4) = 80 px, поэтому кольцо занимает x 0..1160,
@@ -81,7 +81,7 @@ fn dead_gap_is_hatched_and_counts_exactly() {
     let gap = rects.iter().find(|r| r.w == 100).expect("25 мм зазора = 100 px");
     assert_eq!(gap.h, 1360, "зазор на всю высоту стола");
     assert_eq!(gap.x, 1160, "x = pad 80 + 270 мм*4");
-    let img = preview::desk_preview(b, 4.0);
+    let img = preview::desk_preview(b, 4.0).expect("лист");
     let hatched = (80..1440u32)
         .flat_map(|y| (1160..1260u32).map(move |x| (x, y)))
         .filter(|(x, y)| img.get_pixel(*x, *y).0 == [200, 200, 200, 255])
@@ -135,7 +135,7 @@ fn sheet_reads_the_bezel_from_monitors_not_from_the_bezels_map() {
         desk: wallfit::desk::desk_geometry(&l).expect("desk"),
         layout: l,
     };
-    let img = preview::desk_preview(&built, 4.0);
+    let img = preview::desk_preview(&built, 4.0).expect("лист");
     assert_eq!(
         (img.width(), img.height()),
         (3732, 1520),
@@ -168,7 +168,7 @@ fn sheet_reads_the_bezel_from_monitors_not_from_the_bezels_map() {
 fn panel_bodies_show_the_patched_tiles() {
     let b = built_clean();
     assert_eq!(b.patches.len(), b.fits.len(), "тайль есть у каждой панели плана");
-    let img = preview::desk_preview(b, 4.0);
+    let img = preview::desk_preview(b, 4.0).expect("лист");
     assert_eq!(
         img.get_pixel(400, 700).0,
         [0, 0, 0, 255],
@@ -190,6 +190,6 @@ fn panel_bodies_show_the_patched_tiles() {
 /// продукт больше не рисует.
 #[test]
 fn the_sheet_has_no_field_boundary_colour() {
-    let img = preview::desk_preview(built_clean(), 4.0);
+    let img = preview::desk_preview(built_clean(), 4.0).expect("лист");
     assert_eq!(count(&img, [255, 0, 255, 255]), 0, "цвета границы достройки на листе нет");
 }

@@ -160,7 +160,8 @@ fn panel_rect(desk: &Desk, p: &DeskPanel, px_per_mm: f64, pad_px: u32) -> RectPx
 /// наружное кольцо до 1240), и это осознанно: в 25 мм зазора нет ни одного
 /// пикселя, который показывает хоть один экран, так что «мёртвая» раскраска
 /// главнее корпуса (M6).
-pub fn desk_preview(built: &Built, px_per_mm: f64) -> RgbaImage {
+pub fn desk_preview(built: &Built, px_per_mm: f64) -> Result<RgbaImage, crate::error::Error> {
+    crate::cli::check_preview_px_per_mm(px_per_mm)?;
     let max_bezel = built
         .layout
         .monitors
@@ -168,6 +169,22 @@ pub fn desk_preview(built: &Built, px_per_mm: f64) -> RgbaImage {
         .map(|m| m.bezel_mm)
         .fold(0.0f64, f64::max);
     let (w, h) = canvas_size(&built.desk, max_bezel, px_per_mm);
+    // Проверка после расчёта: даже при допустимом масштабе габарит стола из
+    // внешнего файла мог бы дать лист сверх потолка (FIND-001).
+    if w > crate::config::MAX_CANVAS_SIDE
+        || h > crate::config::MAX_CANVAS_SIDE
+        || u64::from(w) * u64::from(h) > crate::config::MAX_CANVAS_PIXELS
+    {
+        return Err(crate::error::Error::GeometryUnavailable {
+            reason: format!(
+                "preview sheet {}x{} exceeds limit (side <= {}, area <= {} px)",
+                w,
+                h,
+                crate::config::MAX_CANVAS_SIDE,
+                crate::config::MAX_CANVAS_PIXELS
+            ),
+        });
+    }
     let pad_px = ((max_bezel * px_per_mm).round() as u32).min(w / 2).min(h / 2);
     let frame = RectPx { x: 0, y: 0, w, h };
     let mut img = RgbaImage::from_pixel(w, h, BACKGROUND);
@@ -213,7 +230,7 @@ pub fn desk_preview(built: &Built, px_per_mm: f64) -> RgbaImage {
         hatch(&mut img, r, HATCH_STEP, DEAD);
     }
 
-    img
+    Ok(img)
 }
 
 #[cfg(test)]
@@ -332,7 +349,7 @@ mod tests {
             desk,
             layout,
         };
-        let img = desk_preview(&built, 4.0);
+        let img = desk_preview(&built, 4.0).expect("лист");
         assert_eq!((img.width(), img.height()), (803, 402), "лист = стол без отступа при нулевых рамках");
         assert_eq!(img.get_pixel(802, 0).0, [0, 255, 0, 255], "последний столбец кадра взят из тайля B");
         assert_eq!(img.get_pixel(400, 0).0, [255, 0, 0, 255], "панель A до своего правого края цела");

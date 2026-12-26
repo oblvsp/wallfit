@@ -87,7 +87,7 @@ fn fit(f: cli::Fit) -> Result<(), Error> {
     if f.preview.is_some() {
         // Масштаб листа проверяется только когда лист вообще рисуется:
         // `FitArgs.preview_px_per_mm` без `--preview` не читается.
-        cli::check_number("preview-px-per-mm", f.preview_px_per_mm, true)?;
+        cli::check_preview_px_per_mm(f.preview_px_per_mm)?;
     }
     let args = FitArgs {
         input: f.input,

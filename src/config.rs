@@ -11,6 +11,13 @@ use crate::layout::{bezel_for, Layout, Monitor};
 /// §4 спеки: инвариант нарушен, значит это явная ошибка пользователя.
 pub const MAX_BEZEL_MM: f64 = 40.0;
 
+/// Потолок холста: сторона и суммарная площадь (FIND-001). Без него
+/// `--monitors` с `width/height: 4e9` просит у `RgbaImage::from_pixel`
+/// десятки гигабайт и валит процесс OOM/паникой вместо rc 3.
+pub const MAX_CANVAS_SIDE: u32 = 32_767;
+/// 100 Мпикс — с большим запасом для любого многомониторного стола.
+pub const MAX_CANVAS_PIXELS: u64 = 100_000_000;
+
 /// Ключ в ключ с `Layout.as_dict()` (`engine.py:278`): `width`, `height`,
 /// `monitors`, `bezels`; поля монитора — в том же порядке, что `Monitor.__dict__`
 /// (`engine.py:168-176`). Поэтому дамп Python-приложения читается без перевода,
@@ -59,6 +66,18 @@ fn validate(layout: &Layout, path: &Path) -> Result<(), Error> {
         return Err(config_invalid(
             path,
             "canvas width and height must be non-zero".to_string(),
+        ));
+    }
+    if layout.width > MAX_CANVAS_SIDE
+        || layout.height > MAX_CANVAS_SIDE
+        || u64::from(layout.width) * u64::from(layout.height) > MAX_CANVAS_PIXELS
+    {
+        return Err(config_invalid(
+            path,
+            format!(
+                "canvas {}x{} exceeds limit (side <= {MAX_CANVAS_SIDE}, area <= {MAX_CANVAS_PIXELS} px)",
+                layout.width, layout.height
+            ),
         ));
     }
     if layout.monitors.is_empty() {
