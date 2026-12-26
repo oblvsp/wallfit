@@ -198,11 +198,29 @@ def load_config() -> Config:
     return cfg
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Уникальный временный файл рядом с целью и атомарная замена (W-016)."""
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def save_config(cfg: Config):
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = CONFIG_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg.as_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(CONFIG_PATH)
+    _atomic_write_text(CONFIG_PATH, json.dumps(cfg.as_dict(), ensure_ascii=False, indent=2))
 
 
 def load_state() -> State:
@@ -224,9 +242,7 @@ def load_state() -> State:
 def save_state(st: State):
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     st.history = st.history[-200:]
-    tmp = STATE_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(st.as_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(STATE_PATH)
+    _atomic_write_text(STATE_PATH, json.dumps(st.as_dict(), ensure_ascii=False, indent=2))
 
 
 class Lock:

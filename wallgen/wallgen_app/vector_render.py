@@ -17,6 +17,14 @@ from . import vector_engine
 
 CANVAS = (vector_engine.CANVAS_W, vector_engine.CANVAS_H)
 
+
+def _safe_component(name: str) -> str:
+    """Безопасная часть имени файла (W-012): без слэшей, `..` и мусора."""
+    import re
+
+    cleaned = re.sub(r"[^0-9A-Za-z_\u0400-\u04FF.-]+", "-", str(name)).strip(".-")
+    return cleaned or "panel"
+
 # Источник истины SVG — каталог данных приложения (спека §1, развилка №6). Это НЕ
 # `cfg.vector_path`: там живут PNG-кадры библиотеки. Два каталога разделены намеренно,
 # уборка библиотеки SVG не удаляет (спека §6).
@@ -49,17 +57,29 @@ def render_canvas(svg: Path, out: Path) -> float:
     # Холст предыдущего провала обязан исчезнуть до запуска: иначе проверка
     # «файл создан» ниже засчитывает устаревший кадр как свежий рендер.
     out.unlink(missing_ok=True)
+    # W-011: путь экспорта — отдельным флагом, а не внутри строки действий:
+    # `;`/`:` в имени каталога не разрывают список действий Inkscape. Пишем во
+    # временное имя и заменяем цель только при успехе.
+    tmp = out.with_name(f".{out.name}.{os.getpid()}.{time.monotonic_ns()}.png")
+    tmp.unlink(missing_ok=True)
     t0 = time.monotonic()
-    proc = subprocess.run(
-        [str(find_inkscape()),
-         f"--actions=select-all;export-type:png;export-filename:{out};export-do",
-         str(svg)],
-        capture_output=True, text=True)
-    if proc.returncode != 0:
-        raise RenderRefused(f"inkscape, rc {proc.returncode}: {(proc.stderr or '').strip()}\n"
-                            f"источник: {svg}")
-    if not out.is_file():
-        raise RenderRefused(f"inkscape отработал (rc 0), но файл не создан: {out}")
+    try:
+        proc = subprocess.run(
+            [str(find_inkscape()),
+             "--export-type=png",
+             f"--export-filename={tmp}",
+             "--actions=select-all;export-do",
+             str(svg)],
+            capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RenderRefused(
+                f"inkscape, rc {proc.returncode}: {(proc.stderr or '').strip()}\n"
+                f"источник: {svg}")
+        if not tmp.is_file():
+            raise RenderRefused(f"inkscape отработал (rc 0), но файл не создан: {out}")
+        os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
     return time.monotonic() - t0
 
 
@@ -81,7 +101,14 @@ def crop_panels(canvas: Path, desk, out_dir: Path, pnginfo=None,
                                     "не имеет смысла, геометрия изменилась между рендером и кропом")
             for panel in desk.panels:
                 x, y, w, h = panel.canvas
-                path = out_dir / f"{base}-{panel.name}_desk.png"
+                # W-012: имя панели из probe --json санитизируется, а итоговый
+                # путь обязан остаться внутри out_dir.
+                safe_panel = _safe_component(panel.name)
+                path = out_dir / f"{base}-{safe_panel}_desk.png"
+                root = out_dir.resolve()
+                if not path.resolve().is_relative_to(root):
+                    raise RenderRefused(
+                        f"имя панели {panel.name!r} уводит кадр из {out_dir}")
                 im.crop((x, y, x + w, y + h)).save(path, "PNG", pnginfo=pnginfo)
                 written.append(path)
     except BaseException:

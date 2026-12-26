@@ -129,8 +129,11 @@ def _discover(dirs: list[Path], canvas, taken: set[str]) -> list[Item]:
             key = str(path.resolve())
             if key in taken or not _is_finished(path, canvas):
                 continue
+            try:
+                st = path.stat()
+            except OSError:
+                continue
             taken.add(key)
-            st = path.stat()
             found.append(Item(path, "source", "", "", None, path.stem,
                               st.st_mtime, st.st_size))
     return found
@@ -150,7 +153,10 @@ def library(cfg: Config | None = None, canvas: tuple[int, int] | None = None,
     items: list[Item] = []
     taken: set[str] = set()
     for path in sorted(cfg.wall_path.glob("*.png")):
-        st = path.stat()
+        try:
+            st = path.stat()
+        except OSError:
+            continue  # W-017: файл исчез между glob и stat (prune/CLI)
         taken.add(str(path.resolve()))
         items.append(
             Item(path, "classic", "legacy", "", None, path.stem, st.st_mtime, st.st_size)
@@ -160,7 +166,10 @@ def library(cfg: Config | None = None, canvas: tuple[int, int] | None = None,
         if not folder.is_dir():
             continue
         for path in sorted(folder.glob("*.png")):
-            st = path.stat()
+            try:
+                st = path.stat()
+            except OSError:
+                continue
             taken.add(str(path.resolve()))
             style, seed = _png_meta(path)
             if mode == "vector":
@@ -183,7 +192,10 @@ def library(cfg: Config | None = None, canvas: tuple[int, int] | None = None,
             )
     if cfg.sliced_path.is_dir():
         for path in sorted(cfg.sliced_path.glob("*.png")):
-            st = path.stat()
+            try:
+                st = path.stat()
+            except OSError:
+                continue
             taken.add(str(path.resolve()))
             items.append(
                 Item(path, "sliced", "sliced", "", None,
@@ -196,9 +208,13 @@ def library(cfg: Config | None = None, canvas: tuple[int, int] | None = None,
 
 
 def thumb_path(path: Path, width: int = 440) -> Path:
-    stat = path.stat()
+    try:
+        stat = path.stat()
+    except OSError:
+        stat = None
     key = hashlib.sha1(
-        f"{path}:{stat.st_mtime}:{stat.st_size}:{width}".encode("utf-8")
+        f"{path}:{getattr(stat, 'st_mtime', 0)}:{getattr(stat, 'st_size', 0)}:{width}"
+        .encode("utf-8")
     ).hexdigest()[:16]
     return THUMB_DIR / f"{key}.png"
 
@@ -208,13 +224,24 @@ def make_thumb(path: Path, width: int = 440) -> Path:
     if out.exists():
         return out
     THUMB_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_suffix(".tmp")
-    with Image.open(path) as im:
-        im = im.convert("RGB")
-        h = max(1, int(width * im.height / im.width))
-        im = im.resize((width, h), Image.Resampling.LANCZOS)
-        im.save(tmp, "PNG", compress_level=9)
-    tmp.replace(out)
+    # W-016/WG-06: уникальное имя временного файла, чтобы параллельные потоки
+    # не писали в один и тот же `<hash>.tmp`.
+    import os
+    import tempfile
+
+    fd, tmp_name = tempfile.mkstemp(dir=THUMB_DIR, prefix=".thumb-", suffix=".tmp")
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            h = max(1, int(width * im.height / im.width))
+            im = im.resize((width, h), Image.Resampling.LANCZOS)
+            im.save(tmp, "PNG", compress_level=9)
+        tmp.replace(out)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return out
 
 

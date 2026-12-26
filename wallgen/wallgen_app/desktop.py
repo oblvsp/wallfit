@@ -15,13 +15,31 @@ LOCAL_BIN = Path.home() / ".local" / "bin"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
-def _run(cmd, check=False):
-    return subprocess.run(cmd, capture_output=True, text=True)
+def _run(cmd, check=False, timeout=10):
+    # W-010/WG-07: таймаут не даёт зависшему gsettings/systemctl повесить GUI.
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"{cmd[0]} завершился с rc {r.returncode}: {r.stderr.strip()}")
+    return r
+
+
+def _gvariant_string(text: str) -> str:
+    """Строковый литерал GVariant: экранируем обратный слэш и апостроф (W-010)."""
+    escaped = text.replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{escaped}'"
+
+
+def _unwrap_gvariant_string(text: str) -> str:
+    """Снять ровно одну пару кавычек и раскрыть экранирование, не портя края."""
+    text = text.strip()
+    if len(text) >= 2 and text[0] == text[-1] == "'":
+        text = text[1:-1]
+    return text.replace("\\'", "'").replace("\\\\", "\\")
 
 
 def gsettings_get(key: str) -> str:
     r = _run(["gsettings", "get", SCHEMA, key])
-    return r.stdout.strip().strip("'")
+    return _unwrap_gvariant_string(r.stdout)
 
 
 def current_uri() -> str:
@@ -39,7 +57,7 @@ def current_path() -> Path | None:
 
 def apply_picture(path: Path) -> str:
     uri = path.expanduser().as_uri()
-    r = _run(["gsettings", "set", SCHEMA, KEY, f"'{uri}'"])
+    r = _run(["gsettings", "set", SCHEMA, KEY, _gvariant_string(uri)])
     if r.returncode != 0:
         raise RuntimeError(f"gsettings set не сработал: {r.stderr.strip()}")
     _run(["gsettings", "set", SCHEMA, OPTIONS, "spanned"])
@@ -50,7 +68,7 @@ def apply_picture(path: Path) -> str:
 
 
 def restore_uri(uri: str):
-    r = _run(["gsettings", "set", SCHEMA, KEY, f"'{uri}'"])
+    r = _run(["gsettings", "set", SCHEMA, KEY, _gvariant_string(uri)])
     if r.returncode != 0:
         raise RuntimeError(f"gsettings set не сработал: {r.stderr.strip()}")
     _run(["gsettings", "set", SCHEMA, OPTIONS, "spanned"])
@@ -65,7 +83,7 @@ def legacy_original_uri() -> str | None:
     try:
         for line in LEGACY_BACKUP.read_text(encoding="utf-8").splitlines():
             if line.strip().startswith("picture-uri"):
-                return line.split("=", 1)[1].strip().strip("'")
+                return _unwrap_gvariant_string(line.split("=", 1)[1])
     except OSError:
         return None
     return None

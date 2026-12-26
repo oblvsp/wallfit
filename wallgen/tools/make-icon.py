@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -16,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from wallgen_app.engine import Layout, Monitor, render  # noqa: E402
+from wallgen_app.wallfit import Desk, PanelDesk  # noqa: E402
 
 SIZE = 256
 SCALE = 4  # суперсемплинг: рисуем в 4 раза крупнее, уменьшаем один раз в конце
@@ -35,12 +37,25 @@ def rounded_mask(w: int, h: int, radius: int) -> Image.Image:
 
 def build() -> Image.Image:
     w, h = SCREEN_W * SCALE, SCREEN_H * SCALE
-    layout = Layout(w, h, (Monitor("icon", 0, 0, w, h),))
-    tmp = ROOT / "wallgen_app" / "assets" / "_wallpaper.png"
-    tmp.parent.mkdir(parents=True, exist_ok=True)
-    render("aurora", 20261031, tmp, layout=layout, comfort=False)
-    wallpaper = Image.open(tmp).convert("RGB")
-    tmp.unlink()
+    # W-014: engine.render требует desk в Layout; миллиметры 1 px = 1 мм.
+    desk = Desk(
+        canvas_w=w, canvas_h=h, left_mm=0.0, top_mm=0.0,
+        width_mm=float(w), height_mm=float(h),
+        panels=(PanelDesk(
+            name="icon",
+            mm_rect=(0.0, 0.0, float(w), float(h)),
+            canvas=(0, 0, w, h),
+            px_per_mm=(1.0, 1.0),
+            bezel_mm=0.0,
+            top_mm=None,
+        ),),
+    )
+    layout = Layout(w, h, (Monitor("icon", 0, 0, w, h),), desk=desk)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir) / "wallpaper.png"
+        render("aurora", 20261031, tmp, layout=layout, comfort=False)
+        with Image.open(tmp) as opened:
+            wallpaper = opened.convert("RGB")
 
     canvas = Image.new("RGBA", (SIZE * SCALE, SIZE * SCALE), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)

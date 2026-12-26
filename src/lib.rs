@@ -149,8 +149,12 @@ pub(crate) fn atomic_temp_path(path: &Path) -> PathBuf {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "wallfit".to_string());
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png");
     path.with_file_name(format!(
-        ".{name}.tmp-{}-{seq}",
+        ".{name}.tmp-{}-{seq}.{ext}",
         std::process::id()
     ))
 }

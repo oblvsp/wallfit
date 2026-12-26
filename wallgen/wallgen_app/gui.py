@@ -302,6 +302,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.css_provider = None
         self.syncing = True
         self.desk = None          # измеренный стол (wallfit probe)
+        self.desk_failed = False  # W-008: отказ probe кэшируется до пересъёмки
         self.pixmap = None        # полотно обоев: сбрасывается при смене источника
         self.pixmap_path = None
         self._folded = None
@@ -1025,21 +1026,29 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         # Как `onDrop` в макете: сброшенные файлы становятся новым списком, а не
         # дописываются в папку, с которой человек мог не иметь дела.
-        images = [Path(GLib.filename_from_uri(uri)[0]) for uri in uris]
+        images = []
+        for uri in uris:
+            filename, _host = GLib.filename_from_uri(uri)
+            if filename:
+                images.append(Path(filename))
         images = [p for p in images if p.is_file() and slicer.is_image(p)]
-        if images:
-            self.folder_files = images
-            self.folder_index = 0
-            self.folder_root = None
-            self._show_photo(images[0])
+        if not images:
+            return
+        self.folder_files = images
+        self.folder_index = 0
+        self.folder_root = None
+        self._show_photo(images[0])
         self._slice_run()
 
     def _current_desk(self):
-        if self.desk is None:
+        if self.desk is None and not self.desk_failed:
             try:
                 self.desk = wallfit.probe(Path(self.layout_path))
+                self.desk_failed = False
             except (wallfit.WallfitMissing, wallfit.WallfitRefused,
                       wallfit.WallfitGeometry) as exc:
+                # W-008: отказ кэшируется — redraw стадии не запускает probe заново.
+                self.desk_failed = True
                 self._say(f"стол не измерен: {exc}")
             else:
                 # Стол известен только теперь, а поля деки считались по полосе без
@@ -2391,6 +2400,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _reprobe(self, *_):
         self.desk = None
+        self.desk_failed = False
         path = Path(self.layout_path)
         try:
             wallfit.write_layout(path)
@@ -2398,6 +2408,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self._say(f"снимок не обновлён: {exc}")
             return
         self.desk = wallfit.probe(path)
+        self.desk_failed = False
         self._apply_gutters()
         self._repaint()
         self.refresh_status()
@@ -2555,6 +2566,7 @@ class MainWindow(Gtk.ApplicationWindow):
         save_config(cfg)
         self._say("настройки сохранены")
         self.desk = None
+        self.desk_failed = False
         self.refresh_status()
 
     # ------------------------------------------------------------------

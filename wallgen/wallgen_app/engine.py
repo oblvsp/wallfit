@@ -1227,14 +1227,24 @@ def render(
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_path.with_name(out_path.stem + ".tmp")
+    # W-016: уникальный временный файл рядом с целью.
+    import os
+    import tempfile
+
+    fd, tmp_name = tempfile.mkstemp(dir=out_path.parent, prefix=f".{out_path.stem}.", suffix=".tmp")
+    os.close(fd)
+    tmp = Path(tmp_name)
     info = PngImagePlugin.PngInfo()
     info.add_text("wallgen.style", style)
     info.add_text("wallgen.seed", str(seed))
     info.add_text("wallgen.canvas", f"{layout.width}x{layout.height}")
     info.add_text("wallgen.metrics", str(after.as_dict()))
-    im.save(tmp, "PNG", compress_level=6, pnginfo=info)
-    tmp.replace(out_path)
+    try:
+        im.save(tmp, "PNG", compress_level=6, pnginfo=info)
+        os.replace(tmp, out_path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return RenderResult(
         path=out_path,
         style=style,

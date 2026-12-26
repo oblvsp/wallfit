@@ -97,14 +97,18 @@ def slug(photo: Path | str) -> str:
     return (cleaned[:MAX_STEM].rstrip("-")) or FALLBACK_STEM
 
 
-def digest(opts: dict) -> str:
+def digest(opts: dict, photo: Path | str | None = None) -> str:
     blob = json.dumps(opts, ensure_ascii=False, sort_keys=True)
+    # W-009: путь источника входит в хеш — два разных файла с одинаковым
+    # именем из разных папок не перезаписывают один и тот же срез.
+    if photo is not None:
+        blob = f"{blob}\n{Path(photo).expanduser().resolve(strict=False)}"
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:8]
 
 
 def out_name(photo: Path | str, values: dict) -> str:
     """Одни и те же настройки одного и того же фото дают одно и то же имя."""
-    return f"{slug(photo)}-{digest(options(values))}.png"
+    return f"{slug(photo)}-{digest(options(values), photo)}.png"
 
 
 def out_path(cfg: Config, photo: Path | str, values: dict) -> Path:
