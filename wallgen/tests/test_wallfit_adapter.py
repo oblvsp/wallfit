@@ -139,8 +139,11 @@ class WriteLayout(unittest.TestCase):
                 with unittest.mock.patch.object(wallfit, "monitors_file",
                                                 return_value=out):
                     got = wallfit.write_layout()
-        self.assertEqual(got, out)
-        self.assertEqual(run.call_args[0][0], ["probe", "-o", str(out)])
+            self.assertEqual(got, out)
+            args = run.call_args[0][0]
+            self.assertEqual(args[:2], ["probe", "-o"])
+            self.assertTrue(args[2].startswith(str(out) + "."))
+            self.assertTrue(args[2].endswith(".tmp"))
 
 
 class StaleLayout(unittest.TestCase):

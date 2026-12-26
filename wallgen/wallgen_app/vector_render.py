@@ -5,6 +5,7 @@ rc != 0 или геометрия разошлась — отказ вслух, 
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import time
@@ -19,7 +20,12 @@ CANVAS = (vector_engine.CANVAS_W, vector_engine.CANVAS_H)
 # Источник истины SVG — каталог данных приложения (спека §1, развилка №6). Это НЕ
 # `cfg.vector_path`: там живут PNG-кадры библиотеки. Два каталога разделены намеренно,
 # уборка библиотеки SVG не удаляет (спека §6).
-SVG_DIR = Path("~/.local/share/wallgen-app/vector").expanduser()
+_DATA_HOME = Path(
+    os.environ.get("XDG_DATA_HOME")
+    if os.environ.get("XDG_DATA_HOME", "").startswith("/")
+    else Path.home() / ".local" / "share"
+)
+SVG_DIR = _DATA_HOME / "wallgen-app" / "vector"
 
 
 class InkscapeMissing(RuntimeError):

@@ -120,7 +120,22 @@ def _call_json(args: list[str]) -> dict:
 
 
 def _positions(raw: dict) -> dict[str, tuple[int, int]]:
-    return {m["name"]: (int(m["x"]), int(m["y"])) for m in raw.get("monitors") or []}
+    if not isinstance(raw, dict):
+        raise ValueError("ожидался JSON-объект раскладки")
+    monitors = raw.get("monitors") or []
+    if not isinstance(monitors, list):
+        raise ValueError("monitors должен быть списком")
+    out: dict[str, tuple[int, int]] = {}
+    for m in monitors:
+        if not isinstance(m, dict) or "name" not in m:
+            raise ValueError("у монитора нет поля name")
+        try:
+            out[str(m["name"])] = (int(m["x"]), int(m["y"]))
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(
+                f"монитор {m.get('name')!r}: нужны целые x и y"
+            ) from None
+    return out
 
 
 def check_freshness(declared: dict, live: dict) -> list[str]:
@@ -147,31 +162,49 @@ def _guard(monitors: Path) -> None:
         raise WallfitGeometry(4, f"нет файла раскладки {monitors}. Переснимите: "
                                  f"wallfit probe -o {monitors}")
     declared = _positions(_call_json(["probe", "--json"]))
-    file_raw = json.loads(monitors.read_text(encoding="utf-8"))
-    bad = check_freshness(_positions(file_raw), declared)
+    try:
+        file_raw = json.loads(monitors.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise WallfitGeometry(
+            4, f"файл раскладки {monitors} не читается: {exc}"
+        ) from None
+    try:
+        file_positions = _positions(file_raw)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise WallfitGeometry(
+            4, f"файл раскладки {monitors}: битый формат: {exc}"
+        ) from None
+    bad = check_freshness(file_positions, declared)
     if bad:
         raise WallfitGeometry(4, "файл раскладки отстаёт от живого стола: " + "; ".join(bad) +
                               f". Переснимите: wallfit probe -o {monitors}")
 
 
 def parse_desk(raw: dict) -> Desk:
-    desk, canvas = raw["desk"], raw["canvas"]
-    scalars = {m["name"]: m for m in raw.get("monitors") or []}
-    panels = []
-    for p in desk["panels"]:
-        src = scalars[p["name"]]
-        panels.append(PanelDesk(
-            name=p["name"],
-            mm_rect=tuple(float(v) for v in p["mm_rect"]),
-            canvas=(p["canvas"]["x"], p["canvas"]["y"], p["canvas"]["w"], p["canvas"]["h"]),
-            px_per_mm=tuple(src["px_per_mm"]),
-            bezel_mm=float(src["bezel_mm"]),
-            top_mm=None if src.get("top_mm") is None else float(src["top_mm"]),
-        ))
-    return Desk(canvas_w=canvas["w"], canvas_h=canvas["h"],
-                left_mm=float(desk["left_mm"]), top_mm=float(desk["top_mm"]),
-                width_mm=float(desk["width_mm"]), height_mm=float(desk["height_mm"]),
-                panels=tuple(panels), raw=raw)
+    if not isinstance(raw, dict):
+        raise WallfitGeometry(4, "ответ wallfit probe --json: ожидался объект")
+    try:
+        desk, canvas = raw["desk"], raw["canvas"]
+        scalars = {m["name"]: m for m in raw.get("monitors") or []}
+        panels = []
+        for p in desk["panels"]:
+            src = scalars[p["name"]]
+            panels.append(PanelDesk(
+                name=p["name"],
+                mm_rect=tuple(float(v) for v in p["mm_rect"]),
+                canvas=(p["canvas"]["x"], p["canvas"]["y"], p["canvas"]["w"], p["canvas"]["h"]),
+                px_per_mm=tuple(src["px_per_mm"]),
+                bezel_mm=float(src["bezel_mm"]),
+                top_mm=None if src.get("top_mm") is None else float(src["top_mm"]),
+            ))
+        return Desk(canvas_w=canvas["w"], canvas_h=canvas["h"],
+                    left_mm=float(desk["left_mm"]), top_mm=float(desk["top_mm"]),
+                    width_mm=float(desk["width_mm"]), height_mm=float(desk["height_mm"]),
+                    panels=tuple(panels), raw=raw)
+    except (KeyError, TypeError, ValueError, IndexError) as exc:
+        raise WallfitGeometry(
+            4, f"ответ wallfit probe --json не разобран: {exc}"
+        ) from None
 
 
 def probe(monitors: Path | None = None) -> Desk:
@@ -185,14 +218,21 @@ def write_layout(path: Path | None = None) -> Path:
 
     Миллиметры считаем не здесь: файл пишет движок, иначе в приложении завёлся бы
     второй источник раскладки.
+
+    `probe` пишет во временный файл рядом, а существующий снимок заменяется
+    только при успехе: неудачный probe не должен удалять последний валидный
+    снимок раскладки (W-003).
     """
     out = Path(path) if path else monitors_file()
     out.parent.mkdir(parents=True, exist_ok=True)
-    rc, _stdout, err = _run(["probe", "-o", str(out)])
-    if rc != 0 or not out.is_file():
-        out.unlink(missing_ok=True)
+    tmp = out.with_name(f"{out.name}.{os.getpid()}.tmp")
+    tmp.unlink(missing_ok=True)
+    rc, _stdout, err = _run(["probe", "-o", str(tmp)])
+    if rc != 0 or not tmp.is_file():
+        tmp.unlink(missing_ok=True)
         detail = (err or "").strip() or f"файл не записан (rc {rc})"
         raise WallfitGeometry(rc, f"wallfit probe -o {out}: {detail}")
+    tmp.replace(out)
     return out
 
 
