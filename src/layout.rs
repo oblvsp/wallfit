@@ -218,16 +218,28 @@ pub fn layout_from_lines(out: &str, bezels: &BTreeMap<String, f64>) -> Option<La
     // размах bbox не обязан влезать в u32: i64 тут как раз для этого
     let u = u32::try_from(x1 - x0).ok()?;
     let v = u32::try_from(y1 - y0).ok()?;
+    let mut seen_names: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
     let monitors = raw
         .into_iter()
         .map(|m| -> Option<Monitor> {
             let (mm_w, mm_h) = panel_mm(m.w, m.h, m.mm_w, m.mm_h);
             let bezel_mm = bezel_for(bezels, &m.name).unwrap_or(0.0);
+            // FIND-006: имена выводов xrandr уникальны, кроме `[unknown]`;
+            // дубли тёзок получают индекс, чтобы рамка и поиск на листе не
+            // путали панели.
+            let count = seen_names.entry(m.name.clone()).or_insert(0);
+            let name = if *count == 0 {
+                m.name.clone()
+            } else {
+                format!("{}-{}", m.name, count)
+            };
+            *count += 1;
             // сдвиг к нулю тоже в i64: `m.x - x0` при x0 около i32::MIN не влезает в i32
             let x = i32::try_from(i64::from(m.x) - x0).ok()?;
             let y = i32::try_from(i64::from(m.y) - y0).ok()?;
             Some(Monitor {
-                name: m.name,
+                name,
                 x,
                 y,
                 w: m.w,

@@ -13,6 +13,7 @@ pub mod render;
 pub mod renderer;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use image::RgbaImage;
 
@@ -131,10 +132,46 @@ pub fn render_with_layout(path: &Path, layout: &Layout, opts: &Render) -> Result
 /// тайлов, и расхождение двух картинок одного прогона поймал бы глаз.
 fn render_core(path: &Path, layout: &Layout, opts: &Render) -> Result<Built, Error> {
     let src = load_source(path)?;
-    let fits = plan_with_layout((src.width, src.height), layout, opts)?;
-    let mut built = render::build(&src.data, layout, &fits)?;
+    // FIND-009: геометрия считается один раз и передаётся в `build`, а не
+    // пересчитывается второй раз внутри него.
+    let (desk, fits) = plan_with_desk((src.width, src.height), layout, opts)?;
+    let mut built = render::build_with_desk(&src.data, layout, &fits, desk)?;
     band::paint(&mut built, &src.data, &opts.band);
     Ok(built)
+}
+
+/// Уникальный временный путь рядом с целью: атомарная запись не должна
+/// сталкиваться с другим процессом/потоком (FIND-007).
+pub(crate) fn atomic_temp_path(path: &Path) -> PathBuf {
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "wallfit".to_string());
+    path.with_file_name(format!(
+        ".{name}.tmp-{}-{seq}",
+        std::process::id()
+    ))
+}
+
+fn save_image_atomic(image: &RgbaImage, path: &Path) -> Result<(), Error> {
+    let tmp = atomic_temp_path(path);
+    if let Err(err) = image.save(&tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::ImageEncode {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        });
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::ImageEncode {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Аргументы сквозного прогона «файл -> файл».
@@ -182,19 +219,23 @@ pub struct Report {
 /// Лист рисуется по тайлам из [`Built`] — тот же один проход, что дал
 /// записанный кадр (R84).
 pub fn fit_file(args: &FitArgs, layout: &Layout) -> Result<Report, Error> {
-    if args.preview.is_some() {
+    if let Some(path) = &args.preview {
+        // FIND-008: один путь для холста и листа молча перезаписывал бы холст.
+        if path == &args.out {
+            return Err(Error::ConfigInvalid {
+                path: PathBuf::from("--preview"),
+                reason: "preview path must differ from --out".to_string(),
+            });
+        }
         crate::cli::check_preview_px_per_mm(args.preview_px_per_mm)?;
     }
     let built = render_core(&args.input, layout, &args.opts)?;
     let dims = (built.canvas.width(), built.canvas.height());
-    built.canvas.save(&args.out).map_err(|e| Error::ImageEncode {
-        path: args.out.clone(),
-        reason: e.to_string(),
-    })?;
+    // FIND-007: атомарная запись — прежний файл не усекается до кодирования.
+    save_image_atomic(&built.canvas, &args.out)?;
     if let Some(path) = &args.preview {
-        preview::desk_preview(&built, args.preview_px_per_mm)?
-            .save(path)
-            .map_err(|e| Error::ImageEncode { path: path.clone(), reason: e.to_string() })?;
+        let sheet = preview::desk_preview(&built, args.preview_px_per_mm)?;
+        save_image_atomic(&sheet, path)?;
     }
     Ok(Report { canvas: dims, desk: built.desk, fits: built.fits, out: args.out.clone() })
 }
@@ -212,10 +253,19 @@ pub fn plan_with_layout(
     layout: &Layout,
     opts: &Render,
 ) -> Result<Vec<PanelFit>, Error> {
+    Ok(plan_with_desk(src, layout, opts)?.1)
+}
+
+fn plan_with_desk(
+    src: (u32, u32),
+    layout: &Layout,
+    opts: &Render,
+) -> Result<(crate::desk::Desk, Vec<PanelFit>), Error> {
     let desk = desk_geometry(layout)?;
     let win =
         desk_fit(src, &desk, opts.anchor, opts.shift_mm, opts.allow_upscale, opts.mm_per_px)?;
-    Ok(panel_fits(&win, &desk))
+    let fits = panel_fits(&win, &desk);
+    Ok((desk, fits))
 }
 
 pub fn version() -> &'static str {

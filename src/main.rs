@@ -71,7 +71,14 @@ fn fit(f: cli::Fit) -> Result<(), Error> {
         .map(|text| cli::parse_pair("--shift", text))
         .transpose()?;
     let anchor = cli::anchor_of(focus, f.gravity.as_deref())?;
-    cli::check_number("allow-upscale", f.allow_upscale, false)?;
+    let mm_per_px = f
+        .mm_per_px
+        .as_deref()
+        .map(|text| cli::parse_f64_flag("--mm-per-px", text))
+        .transpose()?;
+    let allow_upscale = cli::parse_f64_flag("--allow-upscale", &f.allow_upscale)?;
+    let preview_px_per_mm = cli::parse_f64_flag("--preview-px-per-mm", &f.preview_px_per_mm)?;
+    cli::check_number("allow-upscale", allow_upscale, false)?;
     // Полосу (R165) разбираем мы, а не clap: см. док флага `band_mm`.
     let band_mm = cli::parse_band_mm(&f.band_mm)?;
     let band_fill = f
@@ -87,13 +94,13 @@ fn fit(f: cli::Fit) -> Result<(), Error> {
     if f.preview.is_some() {
         // Масштаб листа проверяется только когда лист вообще рисуется:
         // `FitArgs.preview_px_per_mm` без `--preview` не читается.
-        cli::check_preview_px_per_mm(f.preview_px_per_mm)?;
+        cli::check_preview_px_per_mm(preview_px_per_mm)?;
     }
     let args = FitArgs {
         input: f.input,
         out: f.out,
         preview: f.preview,
-        preview_px_per_mm: f.preview_px_per_mm,
+        preview_px_per_mm,
         opts: Render {
             // Боевой путь geometry берёт из `layout` выше, а не отсюда:
             // `Render.monitors` — путь тестовой фикстуры и только (см. док
@@ -101,8 +108,8 @@ fn fit(f: cli::Fit) -> Result<(), Error> {
             monitors: f.monitors.clone().unwrap_or_default(),
             anchor,
             shift_mm: shift.unwrap_or((0.0, 0.0)),
-            mm_per_px: f.mm_per_px,
-            allow_upscale: f.allow_upscale,
+            mm_per_px,
+            allow_upscale,
             band: wallfit::band::Band {
                 width_mm: band_mm,
                 edge_mm: wallfit::band::DEFAULT_EDGE_MM,

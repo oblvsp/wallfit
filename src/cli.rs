@@ -101,18 +101,20 @@ pub struct Fit {
     pub shift: Option<String>,
     /// Явный масштаб мм/px вместо cover-правила по входному кадру.
     ///
-    /// Значение проверяет `desk_fit`, а не разбор argv: отказ обязан быть и на
-    /// библиотечном пути, а `clap` из `--mm-per-px inf` и `--mm-per-px -1`
-    /// делает законные числа — без `allow_hyphen_values` последнее ушло бы в
-    /// usage-ошибку rc 2 там, где `0` честно отдаёт rc 3 (решение 102).
+    /// `String`, а не `f64` с `value_parser` (FIND-004, решение 102): битая
+    /// форма обязана давать rc 3 с именем флага, а не usage-ошибку rc 2 от
+    /// clap. `allow_hyphen_values`: отрицательное значение — рабочий случай
+    /// отказа, а не неизвестный флаг.
     #[arg(long, allow_hyphen_values = true)]
-    pub mm_per_px: Option<f64>,
-    #[arg(long, default_value_t = DEFAULT_ALLOW_UPSCALE)]
-    pub allow_upscale: f64,
+    pub mm_per_px: Option<String>,
+    /// Потолок физического растяжения источника; разбор ours (FIND-004).
+    #[arg(long, allow_hyphen_values = true, default_value = "2.0")]
+    pub allow_upscale: String,
     #[arg(long)]
     pub preview: Option<PathBuf>,
-    #[arg(long, default_value_t = DEFAULT_PREVIEW_PX_PER_MM)]
-    pub preview_px_per_mm: f64,
+    /// px/мм листа предпросмотра; разбор ours (FIND-004).
+    #[arg(long, allow_hyphen_values = true, default_value = "4.0")]
+    pub preview_px_per_mm: String,
     #[arg(long)]
     pub json: bool,
     /// Ширина полосы под иконки на верхней панели, мм (R165). `0` — полосы нет.
@@ -238,6 +240,14 @@ pub fn parse_band_mm(text: &str) -> Result<f64, Error> {
         ));
     }
     Ok(v)
+}
+
+/// Разбор числового флага (FIND-004): нечисловая форма — `ConfigInvalid` (rc 3)
+/// с именем флага, как у `--focus`/`--shift`/`--band-mm` (решение 102).
+pub fn parse_f64_flag(flag: &str, text: &str) -> Result<f64, Error> {
+    text.trim()
+        .parse::<f64>()
+        .map_err(|_| bad(flag, text, "expected a number"))
 }
 
 /// Верхний предел масштаба листа предпросмотра: `1e12` даёт попытку
@@ -705,6 +715,21 @@ mod tests {
     ) {
         let got = anchor_of(Some(pair), None).err().map(|e| e.rc()).unwrap_or(0);
         assert_eq!(got, want, "{pair:?}");
+    }
+
+    #[test]
+    fn numeric_flags_parse_ours_with_config_code_3() {
+        for (flag, text) in [
+            ("--mm-per-px", "abc"),
+            ("--allow-upscale", "abc"),
+            ("--preview-px-per-mm", "abc"),
+            ("--mm-per-px", ""),
+        ] {
+            let err = parse_f64_flag(flag, text).expect_err("rc 3");
+            assert_eq!(err.rc(), 3, "{flag} {text}");
+            flagged(err, flag);
+        }
+        assert_eq!(parse_f64_flag("--mm-per-px", " 0.5 ").expect("ok"), 0.5);
     }
 
     #[test]

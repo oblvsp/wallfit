@@ -86,6 +86,17 @@ fn validate(layout: &Layout, path: &Path) -> Result<(), Error> {
             "no monitors in layout".to_string(),
         ));
     }
+    // FIND-006: имена мониторов — ключ для `--bezels`, `apply_bezels` и поиска
+    // рамки на листе превью. Дубли молча применяли бы одну рамку ко всем тёзкам.
+    let mut seen = std::collections::BTreeSet::new();
+    for m in &layout.monitors {
+        if !seen.insert(m.name.as_str()) {
+            return Err(config_invalid(
+                path,
+                format!("duplicate monitor name `{}` in layout", m.name),
+            ));
+        }
+    }
     for m in &layout.monitors {
         if m.w == 0 || m.h == 0 {
             return Err(config_invalid(
@@ -180,11 +191,22 @@ pub fn read_monitors_from_str<P: AsRef<Path>>(text: &str, path: P) -> Result<Lay
 }
 
 /// Дамп раскладки в тот же формат, что читает `read_monitors`.
+///
+/// Запись атомарная (FIND-007): сначала уникальный временный файл рядом с
+/// целью, затем `rename`; при ошибке прежний файл остаётся нетронутым.
 pub fn write_monitors(layout: &Layout, path: &Path) -> Result<(), Error> {
     let dto = to_dto(layout);
     let text =
         serde_json::to_string_pretty(&dto).map_err(|e| config_invalid(path, e.to_string()))?;
-    std::fs::write(path, text)?;
+    let tmp = crate::atomic_temp_path(path);
+    if let Err(err) = std::fs::write(&tmp, text) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::Io(err));
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::Io(err));
+    }
     Ok(())
 }
 

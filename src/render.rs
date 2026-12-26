@@ -168,6 +168,17 @@ pub fn build(
     layout: &Layout,
     fits: &[PanelFit],
 ) -> Result<Built, Error> {
+    let desk = desk_geometry(layout)?;
+    build_with_desk(src, layout, fits, desk)
+}
+
+/// То же, что `build`, но с уже посчитанным столом (FIND-009).
+pub(crate) fn build_with_desk(
+    src: &RgbaImage,
+    layout: &Layout,
+    fits: &[PanelFit],
+    desk: Desk,
+) -> Result<Built, Error> {
     // Потолок холста до аллокации (FIND-001): путь в обход config::validate
     // (библиотека/редактор) иначе просит `RgbaImage::from_pixel` десятки
     // гигабайт и падает OOM вместо rc 4.
@@ -191,7 +202,7 @@ pub fn build(
         canvas: t.canvas,
         patches: t.patches,
         fits: fits.to_vec(),
-        desk: desk_geometry(layout)?,
+        desk,
         layout: layout.clone(),
     })
 }
