@@ -10,7 +10,6 @@
 Живой стол, живой фон и живой config.json не трогаются.
 """
 
-import os
 import re
 import sys
 import unittest
@@ -464,7 +463,6 @@ class WindowVerdict(WindowCase):
 
     def test_the_status_is_one_line(self):
         """`#status` (329) — flex-строка: второй ряд поднимал минимум колонки стадии."""
-        from tests.test_window_sizing import _walk
 
         self.assertEqual(len(self.win.status_strip.get_children()), 1,
                          "полоса состояния снова в два ряда")

@@ -64,7 +64,7 @@ ALL_STYLES = (
     "waves",
     "zen",
 )
-MODES = ("modern", "classic", "vector")
+MODES = ("modern", "classic")
 
 
 def known_styles() -> set[str]:
@@ -97,11 +97,12 @@ class Config:
 
     @property
     def generated_path(self) -> Path:
-        """Куда пишет `generate()`. Для vector это ровно `vector_path`: иначе кадры
-        легли бы в папку modern-движка, а библиотека и уборка смотрят в `vector_path`.
+        """Куда пишет `generate()`: папка того режима, который стоит в конфиге.
+
+        Классик обязан попадать ровно в `classic_path` — иначе его кадры легли бы
+        в подпапку modern-движка, а библиотека и уборка смотрят в `mode_paths`.
         """
-        sub = {"classic": "classic", "vector": "vector"}.get(self.mode, self.generated_subdir)
-        return self.wall_path / sub
+        return self.classic_path if self.mode == "classic" else self.modern_path
 
     @property
     def modern_path(self) -> Path:
@@ -121,16 +122,9 @@ class Config:
         return self.wall_path / "sliced"
 
     @property
-    def vector_path(self) -> Path:
-        """Кадры векторного рендера. В `mode_paths` намеренно: их создаёт приложение,
-        а не человек, — как `modern_path` и `classic_path` (спека §6).
-        """
-        return self.wall_path / "vector"
-
-    @property
-    def mode_paths(self) -> tuple[Path, Path, Path]:
-        """Папки обоев всех трёх движков — библиотека показывает их вместе."""
-        return (self.modern_path, self.classic_path, self.vector_path)
+    def mode_paths(self) -> tuple[Path, Path]:
+        """Папки обоев обоих движков — библиотека показывает их вместе."""
+        return (self.modern_path, self.classic_path)
 
     def as_dict(self):
         return asdict(self)

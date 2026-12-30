@@ -291,7 +291,7 @@ class StageVeil(Base):
 
     def test_the_photo_shows_dimmed_outside_the_panels(self):
         win = self.make_window()
-        pixbuf = self.show_frame(win)
+        self.show_frame(win)
         surface = self.paint_stage(win)
         view = self.deskview.fit_mm(self.desk, STAGE_W, STAGE_H)
         inside = self.pixel(surface, int(view.x(315 + 598 / 2)), int(view.y(72 + 336 / 2)))

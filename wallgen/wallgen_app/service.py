@@ -30,9 +30,6 @@ def styles_for(mode: str) -> dict[str, tuple[str, str]]:
         return {
             slug: (title, "демосцена") for slug, title in classic.CLASSIC_TITLES.items()
         }
-    if mode == "vector":
-        from .vector_engine import SCENES
-        return {slug: (sc.title, sc.note) for slug, sc in SCENES.items()}
     return {slug: (st.title, st.note) for slug, st in STYLES.items()}
 
 
@@ -75,18 +72,11 @@ def _png_meta(path: Path):
         return None, None
 
 
-def _vector_title(style, fallback: str) -> str:
-    """Название векторного кадра из реестра; слаг не найден — имя файла, не отказ."""
-    from .vector_engine import SCENES
-    scene = SCENES.get(style or "")
-    return scene.title if scene else fallback
-
-
 def history_dirs(history: list) -> list[Path]:
     """Папки уже поставленных обоев — в порядке первой встречи, без повторов.
 
     Библиотека обязана находить готовые ковры там, куда их положил человек или
-    прежний прогон: четыре подпапки `wall_dir` — про движки, а про «что вообще
+    прежний прогон: три подпапки `wall_dir` — про движки, а про «что вообще
     стояло на столе» знает только история.
     """
     seen: set[str] = set()
@@ -141,9 +131,9 @@ def _discover(dirs: list[Path], canvas, taken: set[str]) -> list[Item]:
 
 def library(cfg: Config | None = None, canvas: tuple[int, int] | None = None,
             extra_dirs: list[Path] | None = None) -> list[Item]:
-    """Все обои приложения: современные, классические, векторные и нарезанные из фото.
+    """Все обои приложения: современные, классические и нарезанные из фото.
 
-    Три папки движка (`cfg.mode_paths`: modern, classic, vector) обходятся тем же циклом —
+    Обе папки движка (`cfg.mode_paths`: modern, classic) обходятся тем же циклом —
     они и есть выход движков, их размер знать не надо. Сверху кладётся обход `wall_dir`
     рекурсивно и папки из истории (`extra_dirs`): там лежат готовые ковры, и отбираются они
     по размеру холста. `kind="source"` у найденного — не случайность: «Удалить все
@@ -161,8 +151,7 @@ def library(cfg: Config | None = None, canvas: tuple[int, int] | None = None,
         items.append(
             Item(path, "classic", "legacy", "", None, path.stem, st.st_mtime, st.st_size)
         )
-    for mode, folder in (("modern", cfg.modern_path), ("classic", cfg.classic_path),
-                         ("vector", cfg.vector_path)):
+    for mode, folder in (("modern", cfg.modern_path), ("classic", cfg.classic_path)):
         if not folder.is_dir():
             continue
         for path in sorted(folder.glob("*.png")):
@@ -172,9 +161,7 @@ def library(cfg: Config | None = None, canvas: tuple[int, int] | None = None,
                 continue
             taken.add(str(path.resolve()))
             style, seed = _png_meta(path)
-            if mode == "vector":
-                title = _vector_title(style, path.stem)
-            elif style in STYLES:
+            if style in STYLES:
                 title = STYLES[style].title
             else:
                 title = classic.CLASSIC_TITLES.get(style or "", path.stem)
@@ -245,47 +232,6 @@ def make_thumb(path: Path, width: int = 440) -> Path:
     return out
 
 
-def _vector_apply_refusal(cfg: Config, apply_after: bool) -> None:
-    """Векторный режим не применяет фон сам.
-
-    `render_desk` даёт три кадра по панелям, а фон ставится одним файлом
-    (`desktop.apply_picture:40-49` — `picture-uri` плюс `options spanned`), поэтому
-    применение векторных обоев на стол — отдельный шаг. Отказ до первого экспорта:
-    29 отрендеренных кадров и отказ на последнем — работа впустую, а не «отказ вслух».
-    """
-    if apply_after and cfg.mode == "vector":
-        raise ValueError(
-            "векторный режим не применяет фон сам: три кадра по панелям не становятся "
-            "одним picture-uri; применение векторных обоев на стол — отдельный шаг")
-
-
-def _vector_lum(panels) -> tuple[float, float]:
-    """Средняя яркость и p95 по кадрам — ключи те же, что печатает `cli.py:33`.
-
-    Числа режимов между собой несравнимы: здесь Rec.601 по полному кадру через
-    гистограмму, у движка `engine._lum_stats` — Rec.709 по даунскейлу 368×160,
-    и p95 берётся по первому уровню, достигшему 95 % массы, а не по `s[int(n*0.95)]`.
-
-    Только Pillow: numpy в приложении запрещён (спека §1 граница 5). Гистограмма 256
-    ячеек на кадр, порядок миллисекунд.
-    """
-    hist = [0] * 256
-    total = 0
-    for p in panels:
-        with Image.open(p) as im:
-            for level, n in enumerate(im.convert("L").histogram()):
-                hist[level] += n
-                total += n
-    mean = sum(i * n for i, n in enumerate(hist)) / max(total, 1)
-    acc, p95 = 0, 255
-    for level, n in enumerate(hist):
-        acc += n
-        if acc >= total * 0.95:
-            p95 = level
-            break
-    return round(mean, 2), round(float(p95), 2)
-
-
 def generate(
     cfg: Config,
     style: str,
@@ -293,27 +239,10 @@ def generate(
     apply_after: bool = False,
     layout: Layout | None = None,
 ) -> dict:
-    _vector_apply_refusal(cfg, apply_after)
     cfg.generated_path.mkdir(parents=True, exist_ok=True)
     layout = layout or layout_for(cfg)
     use_seed = seed_for(style, seed)
     path = cfg.generated_path / f"{style}-{use_seed:08x}.png"
-    if cfg.mode == "vector":
-        from . import vector_render
-        from .vector_engine import SCENES
-        if style not in SCENES:
-            raise ValueError(f"неизвестный векторный сюжет: {style}")
-        if layout.desk is None:
-            raise ValueError("геометрия стола не получена: кроп по панелям невозможен")
-        t0 = time.time()
-        res = vector_render.render_desk(style, layout.desk, cfg.vector_path,
-                                        seed=use_seed, style=style)
-        mean, p95 = _vector_lum(res["panels"])
-        return {"path": str(res["panels"][0]), "style": style, "seed": use_seed,
-                "elapsed": time.time() - t0,
-                "size": sum(p.stat().st_size for p in res["panels"]),
-                "metrics": {"mean": mean, "p95": p95},
-                "panels": [str(p) for p in res["panels"]], "svg": str(res["svg"])}
     if cfg.mode == "classic":
         if style not in classic.CLASSIC_STYLES:
             raise ValueError(f"неизвестный классический пресет: {style}")
@@ -340,7 +269,6 @@ def generate_many(
     progress=None,
 ) -> list[dict]:
     """Пакетная генерация: count картинок по кругу из списка стилей."""
-    _vector_apply_refusal(cfg, apply_after)
     styles = [s for s in styles]
     if not styles:
         raise ValueError("нет стилей для генерации")

@@ -14,8 +14,12 @@ import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .engine import DeskGeometryError
+
+if TYPE_CHECKING:
+    from .engine import Layout
 
 _DATA_HOME = Path(os.environ.get("XDG_DATA_HOME")
                   if os.environ.get("XDG_DATA_HOME", "").startswith("/")
@@ -263,7 +267,7 @@ def _option_args(opts: dict) -> list[str]:
     return out
 
 
-def layout(desk: Desk | None = None) -> "Layout":
+def layout(desk: Desk | None = None) -> Layout:
     """Layout, у которого миллиметры взяты из probe --json, а не выведены из пикселей.
 
     Ни рамок, ни верхов в аргументах нет: их применяет движок, читая тот же

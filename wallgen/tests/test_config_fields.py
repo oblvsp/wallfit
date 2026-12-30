@@ -2,7 +2,6 @@
 это тот же класс дефекта, что потеря top_mm при записи конфига (R183)."""
 
 import dataclasses
-import re
 import sys
 import unittest
 from pathlib import Path

@@ -27,6 +27,8 @@ class StageCropTest(unittest.TestCase):
     seq = 0
 
     def setUp(self):
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            self.skipTest("нет графической сессии")
         self.desk = wallfit.parse_desk(json.loads(FIXTURE.read_text(encoding="utf-8")))
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(self._rm)
@@ -324,7 +326,7 @@ class StageCropTest(unittest.TestCase):
     def test_a_snapped_edge_is_marked_on_the_stage(self):
         """Метка прилипания из макета (880): линия `#ff4fd8` ровно по краю панели."""
         win = self.make_window()
-        pixbuf = self.show_frame(win)
+        self.show_frame(win)
         mpp = deskview.fit_cover(self.desk, PHOTO_W, PHOTO_H).mm_per_px
         target = PHOTO_W - (913.0 - self.desk.left_mm) / mpp
         win.slice_fields["mm_per_px"].set_text(f"{mpp:.6f}")
@@ -356,7 +358,7 @@ class StageCropTest(unittest.TestCase):
     def test_the_wheel_takes_the_snap_marks_off(self):
         """Масштаб руками: края кадра уезжают сами — метки снимаются, а не пересчитываются."""
         win = self.make_window()
-        pixbuf = self.show_frame(win)
+        self.show_frame(win)
         mpp = deskview.fit_cover(self.desk, PHOTO_W, PHOTO_H).mm_per_px
         target = PHOTO_W - (913.0 - self.desk.left_mm) / mpp
         win.slice_fields["mm_per_px"].set_text(f"{mpp:.6f}")
@@ -420,7 +422,6 @@ class StageCropTest(unittest.TestCase):
         win.set_mode("wallgen")
         fields = {key: w.get_text() if isinstance(w, Gtk.Entry) else ""
                   for key, w in win.slice_fields.items()}
-        alloc = win.stage.get_allocation()
         self.press(win, 60.0, 60.0)
         self.move(win, 260.0, 160.0)
         self.release(win, 260.0, 160.0)

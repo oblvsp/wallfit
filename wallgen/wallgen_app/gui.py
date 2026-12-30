@@ -35,7 +35,6 @@ from .settings import load_config, load_state, save_config  # noqa: E402
 MODES = [
     ("modern", "Modern — спокойные градиенты"),
     ("classic", "Classic — демосцена"),
-    ("vector", "Vector — векторные обои 4024×1920"),
 ]
 
 # страницы рельса: (имя режима, ((ключ секции, заголовок), ...)). Порядок = порядок на экране.
@@ -75,7 +74,7 @@ DEFAULT_MODE = "wallfit"
 
 # Метка происхождения ковра = `libBadge` из макета: откуда обои, а не только имя.
 ORIGINS = {"sliced": "нарезка", "modern": "wallgen", "classic": "wallgen",
-           "legacy": "wallgen", "vector": "вектор"}
+           "legacy": "wallgen"}
 
 # Вуаль «это отрежется» (п. 3) и затемнение вне окна стола на превью (п. 5) —
 # те же два слоя, что `mask("#0d0f12", …)` при `globalAlpha = .55` и `#0000008c`.

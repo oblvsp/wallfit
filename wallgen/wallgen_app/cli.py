@@ -8,9 +8,9 @@ import sys
 import time
 from pathlib import Path
 
-from . import desktop, service, wallfit
+from . import desktop, service
 from .engine import STYLES, Layout, contact_sheet
-from .settings import load_config, save_config
+from .settings import load_config
 
 
 def _print(obj):
