@@ -252,6 +252,10 @@ pub fn paint(built: &mut Built, src: &RgbaImage, band: &Band) {
 /// Залить прямоугольник `[x0, x1) x [y0, y1)` сплошным цветом с усечением по
 /// границам картинки. Одна функция на холст и тайл панели: полоса рисуется в
 /// оба буфера по одинаковому правилу.
+// `as_chunks_mut` из предложения clippy 1.100 нестабилен на 1.85 и работает на
+// 1.90+ (замер зондом); тулчейнов 1.88–1.89 на машине нет, поэтому заявленный в
+// README MSRV 1.88 им не проверяем — остаёмся на `chunks_exact_mut`.
+#[allow(clippy::chunks_exact_to_as_chunks)]
 fn fill_rows(img: &mut RgbaImage, x0: u32, y0: u32, x1: u32, y1: u32, color: [u8; 3]) {
     let (w, h) = img.dimensions();
     let x0 = x0.min(w);

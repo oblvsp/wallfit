@@ -228,7 +228,7 @@ pub fn desk_preview(built: &Built, px_per_mm: f64) -> Result<RgbaImage, crate::e
         let src_raw = patch.as_raw();
         let src_stride = pw as usize * 4;
         let dst_stride = img.width() as usize * 4;
-        let dst_raw: &mut [u8] = &mut *img;
+        let dst_raw: &mut [u8] = &mut img;
         for (dy, &sy) in ys.iter().enumerate() {
             let srow = sy as usize * src_stride;
             let drow = (blit.y as usize + dy) * dst_stride + blit.x as usize * 4;
