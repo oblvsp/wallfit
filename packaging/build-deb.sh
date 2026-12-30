@@ -153,8 +153,10 @@ dpkg-deb --build --root-owner-group "$stage" "$deb" >/dev/null
 echo "== 5/5 проверки без GUI"
 desktop-file-validate "$stage/usr/share/applications/$PKG.desktop"
 dpkg-deb --info "$deb" | sed -n '1,20p'
-dpkg-deb --contents "$deb" | awk '{print $6}' | grep -c '^./usr/' |
-    xargs -I{} echo "файлов в /usr: {}"
+# `--contents` печатает и каталоги: счётчик «файлов» без фильтра по trailing
+# slash давал 35 вместо 21 (записи вместе с 15 каталогами).
+dpkg-deb --contents "$deb" | awk '$6 ~ /^\.\/usr\// { if ($6 ~ /\/$/) d++; else f++ }
+    END { printf "в /usr: файлов %d, каталогов %d\n", f, d }'
 lintian --tag-display-limit 0 "$deb" 2>&1 | tail -12 || true
 
 probe="$(mktemp -d)"
