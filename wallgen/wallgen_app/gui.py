@@ -303,6 +303,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.syncing = True
         self.desk = None          # измеренный стол (wallfit probe)
         self.desk_failed = False  # W-008: отказ probe кэшируется до пересъёмки
+        self.desk_error = ""      # текст последнего отказа probe, повторяется в ряду статуса
         self.pixmap = None        # полотно обоев: сбрасывается при смене источника
         self.pixmap_path = None
         self._folded = None
@@ -1045,16 +1046,20 @@ class MainWindow(Gtk.ApplicationWindow):
             try:
                 self.desk = wallfit.probe(Path(self.layout_path))
                 self.desk_failed = False
+                self.desk_error = ""
             except (wallfit.WallfitMissing, wallfit.WallfitRefused,
                       wallfit.WallfitGeometry) as exc:
                 # W-008: отказ кэшируется — redraw стадии не запускает probe заново.
                 self.desk_failed = True
-                self._say(f"стол не измерен: {exc}")
+                self.desk_error = f"стол не измерен: {exc}"
+                self._say(self.desk_error)
             else:
                 # Стол известен только теперь, а поля деки считались по полосе без
                 # него: без пересчёта ряд остаётся на центре полосы (+3,7 px на
                 # тестовом окне 960).
                 self._apply_gutters()
+        if self.desk is None and self.desk_failed and self.desk_error:
+            self._say(self.desk_error)
         return self.desk
 
     def _source_pixbuf(self):

@@ -208,6 +208,20 @@ class WindowDeck(unittest.TestCase):
             row = self.win.status_label.get_text()
         self.assertIn("нет файла раскладки", row, f"причина не измерена: {row!r}")
 
+    def test_the_cached_refusal_survives_next_refresh(self):
+        """Повторный refresh_status (тик таймера, focus-in) не стирает отказ причиной режима."""
+        missing = str(Path("/tmp") / "wallgen-нет-раскладки" / "live-layout.json")
+        with unittest.mock.patch.dict(os.environ, {"WALLFIT_MONITORS": missing}):
+            self.win.desk = None
+            self.win.desk_failed = False
+            self.win.layout_path = missing
+            self.win.refresh_status()
+            self.win.set_mode("wallfit")
+            self.win.refresh_status()
+            row = self.win.status_label.get_text()
+        self.assertIn("стол не измерен", row, f"отказ затёрт сводкой: {row!r}")
+        self.assertIn("live-layout.json", row, f"потеряно имя файла раскладки: {row!r}")
+
     def test_the_deck_lands_on_the_axis_when_the_desk_arrives_late(self):
         """Стол пришёл после первой аллокации — поля деки обязаны пересчитаться.
 
