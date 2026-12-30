@@ -102,7 +102,7 @@ Section: graphics
 Priority: optional
 Architecture: $ARCH
 Maintainer: $MAINTAINER
-Depends: libc6 (>= 2.39), python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, python3-pil, python3-cairo, libglib2.0-bin, x11-xserver-utils
+Depends: libc6 (>= 2.39), python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, python3-pil, python3-cairo, libglib2.0-bin, x11-xserver-utils, python3-dbus
 Recommends: python3-gi-cairo
 Description: обои мультимонитора с непрерывностью в миллиметрах
  Движок wallfit (Rust) собирает из одного фото PNG-обои на bounding box
@@ -110,9 +110,12 @@ Description: обои мультимонитора с непрерывность
  wallgen (Python, GTK3) даёт генерацию сюжетов, библиотеку, нарезку и
  установку фона. Раскладка берётся из xrandr --listmonitors (X11).
  .
- Установка фона реализована для Cinnamon (gsettings); на других столах
- генерация, библиотека и нарезка работают, а применение фона нужно
- делать средствами стола.
+ Установка фона реализована для Cinnamon (gsettings, spanned) и KDE Plasma
+ (D-Bus plasmashell, FillMode=Stretch). Плазма ставит фон каждому экрану
+ отдельно и режима «растянуть на все экраны» не имеет, поэтому на Plasma
+ непрерывность через рамки держится при одноэкранной раскладке. На прочих
+ столах генерация, библиотека и нарезка работают, а фон ставится средствами
+ стола.
 EOF
 
 cat > "$stage/DEBIAN/postinst" <<'EOF'
@@ -171,12 +174,16 @@ dpkg-deb --contents "$deb" > "$probe/contents.txt"
 grep -q 'usr/lib/wallgen/wallgen_app/cli.py' "$probe/contents.txt" &&
     echo "путь обёртки /usr/lib/$PKG есть в содержимом пакета"
 # Движок из пакета на фикстуре раскладки: без X-сессии и без живого xrandr.
-"$probe/usr/bin/wallfit" probe --monitors "$root/tests/fixtures/layout.json" --json | head -4
+# `| head -4` рвал канал: движок ловил SIGPIPE, скрипт с pipefail выходил rc=6
+# и финальные гейты (wallgenctl --help, status) не выполнялись вовсе.
+probe_json="$("$probe/usr/bin/wallfit" probe --monitors "$root/tests/fixtures/layout.json" --json)"
+printf '%s\n' "$probe_json" | head -4
 PYTHONPATH="$probe/usr/lib/$PKG" WALLFIT_BIN="$probe/usr/bin/wallfit" \
     "$probe/usr/bin/wallgenctl" --help >/dev/null && echo "wallgenctl --help: ok"
 # `status` требует живую X-сессию: без DISPLAY это не дефект пакета.
 if [ -n "${DISPLAY:-}" ]; then
-    PYTHONPATH="$probe/usr/lib/$PKG" "$probe/usr/bin/wallgenctl" status | head -6
+    status_out="$(PYTHONPATH="$probe/usr/lib/$PKG" "$probe/usr/bin/wallgenctl" status)"
+    printf '%s\n' "$status_out" | head -6
 else
     echo "wallgenctl status: пропущен (нет DISPLAY, гейт без GUI)"
 fi
