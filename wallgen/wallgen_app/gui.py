@@ -82,6 +82,15 @@ CUT_VEIL = "#0d0f12"
 CUT_VEIL_ALPHA = 0.55
 THUMB_DIM = 0x8C / 255.0
 
+# Жест (тяга и колесо) рисуется по замеру 31.12.2026 на DeskMin: событие с полного
+# источника 6000x4000 стоит 215,41 мс (4,6 кадра/с), с копии 1400x1000 и фильтром
+# FAST — 4,38 мс. Копия длинной стороной 1400 px: сборка NEAREST стоит 2,03 мс один
+# раз, BILINEAR — 47,73 мс, и hitch'а не скрыть. Меньше 1400 источник не уменьшают
+# вовсе: на 1280x1024 копия дороже пользы (25,90 мс против 24,02 мс).
+LOD_MAX_PX = 1400
+# У колеса нет release — концом жеста считает тишину.
+GESTURE_QUIET_MS = 120
+
 # Штриховка «стол вне кадра» = `hatch()` макета (832): тайл 12 px, линия 4 px,
 # #ff3b30 поверх всего со globalAlpha .55. Сплошной красный читался бы как
 # «здесь достроят», полосатый — как запрет, чем rc 8 и является.
@@ -308,6 +317,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self._folded = None
         self._stage_size = (0, 0)  # последний видимый размер стадии — для оси деки
         self._drag = None         # (x, y, кадр) на время тяги стадии
+        self._gesture = False     # тяга или колесо: стадия рисует быстро, а не красиво
+        self._gesture_timer = 0   # тишина колеса, по которой жест считается конченным
+        self._lod = None          # уменьшенная копия источника для жеста
+        self._lod_src = None      # от какого полотна она собрана
         self.snap_marks = ()      # края, к которым встал кадр, — `S.snapMark` макета
         self._snap_key = None     # напечатанный рецепт, для которого сняты метки
         self._settings_dlg = None
@@ -1164,6 +1177,63 @@ class MainWindow(Gtk.ApplicationWindow):
         fields = crop.to_fields()
         return tuple(fields[key] for key in ("mm_per_px", "focus", "shift"))
 
+    def _begin_gesture(self, quiet_ms: int = 0):
+        """Тяга или колесо начались: стадия переходит на быстрый кадр.
+
+        Тяга гасится release'ом (GTK держит захват кнопки, поэтому он приходит и
+        за пределами окна), колесо — тишиной в `quiet_ms`: release у него нет.
+        """
+        self._gesture = True
+        if self._gesture_timer:
+            GLib.Source.remove(self._gesture_timer)
+            self._gesture_timer = 0
+        if quiet_ms:
+            self._gesture_timer = GLib.timeout_add(quiet_ms, self._end_gesture)
+
+    def _end_gesture(self):
+        """Жест кончился: возвращаем полный источник, GOOD-фильтр и превью.
+
+        Возвращает False — как одноразовый источник GLib, чтобы тот же метод
+        работал и из release, и из таймера тишины.
+        """
+        if self._gesture_timer:
+            GLib.Source.remove(self._gesture_timer)
+            self._gesture_timer = 0
+        was, self._gesture = self._gesture, False
+        if was:
+            self._repaint()
+        return False
+
+    def _lod_pixbuf(self):
+        """Уменьшенная копия полотна для кадра жеста, None — если копировать нечего.
+
+        Цена блита считается мегапикселями ИСТОЧНИКА, а не стадии: конверсия
+        pixbuf→surface и сэмплирование проходят по всему полотну. Копия привязана
+        к объекту источника, поэтому любая перезагрузка картинки её сбрасывает,
+        и пересобирается один раз на картинку, а не на кадр.
+        """
+        src = self.pixmap
+        if src is None:
+            return None
+        w, h = src.get_width(), src.get_height()
+        if max(w, h) <= LOD_MAX_PX:
+            return None
+        if self._lod is not None and self._lod_src is src:
+            return self._lod
+        k = LOD_MAX_PX / float(max(w, h))
+        self._lod_src = src
+        self._lod = src.scale_simple(max(1, int(w * k)), max(1, int(h * k)),
+                                     GdkPixbuf.InterpType.NEAREST)
+        return self._lod
+
+    def _blit_filter(self):
+        """Фильтр источника: FAST только пока рука ведёт, в покое — GOOD.
+
+        Замер (6000x4000, стадия 700x500): GOOD 127,86 мс, FAST 62,64 мс, BEST
+        1247,47 мс — BEST здесь не вариант ни при каком вкусе владельца.
+        """
+        return cairo.FILTER_FAST if self._gesture else cairo.FILTER_GOOD
+
     def _on_stage_press(self, area, event):
         if event.button != 1:
             return False
@@ -1172,6 +1242,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if crop is None:
             return False
         self._drag = (event.x, event.y, crop)
+        self._begin_gesture()
         return True
 
     def _on_stage_motion(self, area, event):
@@ -1179,6 +1250,7 @@ class MainWindow(Gtk.ApplicationWindow):
             return False
         if not (event.state & Gdk.ModifierType.BUTTON1_MASK):
             self._drag = None
+            self._end_gesture()
             return False
         desk, pixbuf = self._current_desk(), self._source_pixbuf()
         if desk is None or pixbuf is None:
@@ -1198,7 +1270,10 @@ class MainWindow(Gtk.ApplicationWindow):
         if self._drag is None:
             return False
         self._drag = None
-        self._repaint()
+        if self._gesture:
+            self._end_gesture()      # он же и перерисует: кадр с полного источника
+        else:
+            self._repaint()
         return True
 
     def _on_stage_scroll(self, area, event):
@@ -1213,6 +1288,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                area.get_allocation().height)
         rel_x = (event.x - view.ox) / view.scale - desk.left_mm
         rel_y = (event.y - view.oy) / view.scale - desk.top_mm
+        self._begin_gesture(GESTURE_QUIET_MS)   # до полей: их changed зовёт _repaint
         self._apply_crop(crop.zoom_at(deskview.wheel_step(notches), rel_x, rel_y))
         self._repaint()
         return True
@@ -1241,14 +1317,21 @@ class MainWindow(Gtk.ApplicationWindow):
             sum_ = deskview.summary(desk, frame[0], pixbuf.get_width(),
                                     pixbuf.get_height())
             covered = [p.covered for p in sum_.plan]
+        filt = self._blit_filter()
         if frame is None:
             for box, src in windows:
-                self._blit(cr, pixbuf, box, src)
+                self._blit(cr, pixbuf, box, src, filt)
         else:
             # порядок как в макете: кадр целиком, поверх — штриховка «вне кадра»
-            # и вуаль «отрежется»
-            self._blit(cr, pixbuf, frame[1],
-                       (0, 0, pixbuf.get_width(), pixbuf.get_height()))
+            # и вуаль «отрежется». На жесту целиком = LOD-копия: геометрия кадра
+            # считается по полному полотну, а кладётся та же картинка мельче.
+            shown = pixbuf
+            if self._gesture:
+                lod = self._lod_pixbuf()
+                if lod is not None:
+                    shown = lod
+            self._blit(cr, shown, frame[1],
+                       (0, 0, shown.get_width(), shown.get_height()), filt)
             self._hatch_outside(cr, boxes, frame[1])
             if self.cut_toggle.get_active():
                 self._cut_veil(cr, frame[1], boxes)
@@ -1310,8 +1393,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 cr.line_to(view.x(desk.left_mm + desk.width_mm), view.y(mark.mm) + 0.5)
             cr.stroke()
 
-    def _blit(self, cr, pixbuf, target, src):
-        """Окно полотна `src` — в прямоугольник стадии `target`, как blit в оболочке."""
+    def _blit(self, cr, pixbuf, target, src, filt=None):
+        """Окно полотна `src` — в прямоугольник стадии `target`, как blit в оболочке.
+
+        `filt` — фильтр источника: FAST на жесту, GOOD в покое. Без фильтра cairo
+        берёт GOOD всегда, и на большом полотне именно он даёт 97…99 % кадра.
+        """
         x, y, w, h = src
         if w <= 0 or h <= 0 or target.w < 1 or target.h < 1:
             return
@@ -1321,6 +1408,8 @@ class MainWindow(Gtk.ApplicationWindow):
         cr.clip()
         cr.scale(sx, sy)
         Gdk.cairo_set_source_pixbuf(cr, pixbuf, target.x / sx - x, target.y / sy - y)
+        if filt is not None:
+            cr.get_source().set_filter(filt)
         cr.paint()
         cr.restore()
 
@@ -1414,7 +1503,19 @@ class MainWindow(Gtk.ApplicationWindow):
         cr.save()
         cr.translate((alloc.width - img_w * k) / 2, (alloc.height - img_h * k) / 2)
         cr.scale(k, k)
-        Gdk.cairo_set_source_pixbuf(cr, pixbuf, 0, 0)
+        # Превью не перерисовывается на кадрах жеста (`_repaint` его не дергает),
+        # но expose от чужого окна никто не отменял: замер 31.12 — 87,63 мс из
+        # 93,14 мс случайного кадра приходят отсюда. Геометрия окна стола считается
+        # по полному полотну, мельче кладётся только картинка.
+        shown = pixbuf
+        if self._gesture:
+            lod = self._lod_pixbuf()
+            if lod is not None:
+                shown = lod
+        Gdk.cairo_set_source_pixbuf(cr, shown, 0, 0)
+        filt = self._blit_filter()
+        if filt is not None:
+            cr.get_source().set_filter(filt)
         cr.paint()
         cr.restore()
         rect = deskview.thumb_rect(desk, crop, img_w, img_h, alloc.width, alloc.height)
@@ -1440,9 +1541,14 @@ class MainWindow(Gtk.ApplicationWindow):
 
         Сетка перерисовывается пересборкой: карточек четыре, а метка «выбран» и
         зелёная рамка сидят на виджетах, которым `queue_draw` ничего не скажет.
+
+        На жесту превью молчит: его блит стоит те же мегапиксели источника, что и
+        стадия (9,29 мс на 1280x1024, 87,63 мс на 6000x4000), а читают его тогда,
+        когда рука уже лежит.
         """
         self.stage.queue_draw()
-        self.thumb.queue_draw()
+        if not self._gesture:
+            self.thumb.queue_draw()
         self._sync_thumb_note()
         self._apply_verdict()
         # Стол мог измениться между аллокациями (`_current_desk`, «переснять стол»),
