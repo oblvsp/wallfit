@@ -22,6 +22,8 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests._gui_rig import require_gui_rig  # noqa: E402
+
 from wallgen_app import deskview, gui, wallfit  # noqa: E402  # сначала gui: require_version
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
 
@@ -34,8 +36,7 @@ class GestureLodTest(unittest.TestCase):
     seq = 0
 
     def setUp(self):
-        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            self.skipTest("нет графической сессии")
+        require_gui_rig(self)
         self.desk = wallfit.parse_desk(json.loads(FIXTURE.read_text(encoding="utf-8")))
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(self._rm)

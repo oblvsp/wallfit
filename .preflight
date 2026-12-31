@@ -28,7 +28,21 @@ step() {
     [ "$rc" = 0 ] || fail=1
 }
 
-step "python: unittest" python3 -m unittest discover -s wallgen/tests -t wallgen
+# Python-стадия поднимает настоящие окна `WallStudio` (13 файлов сьюты идут с Gtk).
+# Пропуск по «нет DISPLAY» — не защита: на ноутбуке владельца `:0` занят его сеансом,
+# условие ложно, и прогон открывает окна чужого приложения на его столе (дважды
+# 31.12.2026; слово владельца 20:42 — «НИКОГДА»). Поэтому стадия идёт только при явном
+# WALLGEN_GUI_RIG=1. Без неё — отказ именно со fail=1: молча скипнуть значило бы
+# выдать PASS там, где GTK не проверялся вовсе.
+if [ "${WALLGEN_GUI_RIG:-}" = "1" ]; then
+    step "python: unittest" python3 -m unittest discover -s wallgen/tests -t wallgen
+else
+    echo "== python: unittest — ОТКАЗ: это не стенд GUI-тестов"
+    echo "   стадия поднимает окна; на машине владельца их запускать нельзя."
+    echo "   стенд: DeskMini (доступ и путь копии — в памяти проекта),"
+    echo "   запуск там: WALLGEN_GUI_RIG=1 ./.preflight"
+    fail=1
+fi
 step "rust: nextest" "$cargo" nextest run
 # Clippy умеет молча пройти по кэшу и ничего не проверить. Перед шагом все
 # отслеживаемые .rs принудительно помечаются свежими, а их список печатается

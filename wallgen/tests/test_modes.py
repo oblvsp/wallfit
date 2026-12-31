@@ -16,6 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests._gui_rig import require_gui_rig  # noqa: E402
+
 from tests.test_window_sizing import _walk  # noqa: E402
 
 MODES = ("wallfit", "wallgen")
@@ -26,8 +28,7 @@ class ModesTest(unittest.TestCase):
     seq = 0
 
     def setUp(self):
-        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            self.skipTest("нет графической сессии")
+        require_gui_rig(self)
         import gi
 
         gi.require_version("Gtk", "3.0")

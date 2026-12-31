@@ -25,6 +25,8 @@ from pathlib import Path
 
 sys.path.insert(0, Path(__file__).resolve().parents[1])
 
+from tests._gui_rig import require_gui_rig  # noqa: E402
+
 from wallgen_app import deskview, service, slicer, wallfit  # noqa: E402
 
 from tests.test_window_sizing import _walk  # noqa: E402
@@ -212,8 +214,7 @@ class WindowTest(unittest.TestCase):
     seq = 0
 
     def setUp(self):
-        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            self.skipTest("нет графической сессии")
+        require_gui_rig(self)
         try:
             import gi
 

@@ -14,6 +14,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests._gui_rig import require_gui_rig  # noqa: E402
+
 from wallgen_app import deskview  # noqa: E402
 
 # 960 = 1024 (ширина узкой DP-5) − 52 (тень CSD),
@@ -55,8 +57,7 @@ class OneScreenTest(unittest.TestCase):
     seq = 0
 
     def setUp(self):
-        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            self.skipTest("нет графической сессии")
+        require_gui_rig(self)
         mods = _gtk()
         if mods is None:
             self.skipTest("нет PyGObject/Gtk 3.0")

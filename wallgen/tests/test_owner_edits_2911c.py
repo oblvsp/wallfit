@@ -31,6 +31,8 @@ from pathlib import Path
 
 sys.path.insert(0, Path(__file__).resolve().parents[1])
 
+from tests._gui_rig import require_gui_rig  # noqa: E402
+
 from wallgen_app import deskview, gui, service  # noqa: E402
 
 from tests.test_owner_edits_2811b import css_rule, html  # noqa: E402
@@ -114,8 +116,7 @@ class WindowCase(unittest.TestCase):
     seq = 0
 
     def setUp(self):
-        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            self.skipTest("нет графической сессии")
+        require_gui_rig(self)
         try:
             import gi
 

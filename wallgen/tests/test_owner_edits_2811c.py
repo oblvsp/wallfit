@@ -26,6 +26,8 @@ from pathlib import Path
 
 sys.path.insert(0, Path(__file__).resolve().parents[1])
 
+from tests._gui_rig import require_gui_rig  # noqa: E402
+
 from PIL import Image  # noqa: E402
 
 from wallgen_app import service, settings  # noqa: E402
@@ -97,8 +99,7 @@ class WindowDeck(unittest.TestCase):
     seq = 0
 
     def setUp(self):
-        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            self.skipTest("нет графической сессии")
+        require_gui_rig(self)
         try:
             import gi
 
@@ -353,8 +354,7 @@ class DeckTestSurvivesMissingLayout(unittest.TestCase):
     """
 
     def test_the_desk_test_skips_when_no_layout_is_present(self):
-        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            self.skipTest("нет графической сессии")
+        require_gui_rig(self)
         env = dict(os.environ, WALLFIT_MONITORS=str(Path("/tmp") / "wallgen-нет-раскладки"
                                                     / "live-layout.json"))
         proc = subprocess.run([sys.executable, "-m", "unittest", "-v", DESK_TEST],

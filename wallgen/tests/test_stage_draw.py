@@ -14,6 +14,8 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests._gui_rig import require_gui_rig  # noqa: E402
+
 FIXTURE = Path(__file__).with_name("fixtures") / "probe-three.json"
 
 
@@ -34,8 +36,7 @@ class StageDrawTest(unittest.TestCase):
     seq = 0
 
     def setUp(self):
-        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            self.skipTest("нет графической сессии")
+        require_gui_rig(self)
         self.Gtk, self.GdkPixbuf, self.Gio = _gtk()
         if self.Gtk is None:
             self.skipTest("нет PyGObject/Gtk 3.0")

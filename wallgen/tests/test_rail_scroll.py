@@ -18,6 +18,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests._gui_rig import require_gui_rig  # noqa: E402
+
 from wallgen_app import gui  # noqa: E402  # сначала gui: он зовёт require_version("3.0")
 from gi.repository import Gdk, Gio, Gtk  # noqa: E402
 from tests.test_window_sizing import _walk  # noqa: E402
@@ -27,8 +29,7 @@ class RailScrollTest(unittest.TestCase):
     seq = 0
 
     def setUp(self):
-        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            self.skipTest("нет графической сессии")
+        require_gui_rig(self)
 
     def make_window(self, height=700):
         RailScrollTest.seq += 1

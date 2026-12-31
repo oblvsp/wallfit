@@ -32,10 +32,16 @@ CLI-инструмент на Rust: из одного фото собирает 
 ```bash
 cargo build --release            # бинарь: target/release/wallfit
 cargo test                       # библиотека, CLI и свойства (proptest)
-./.preflight                     # общий гейт: clippy + nextest + python-тесты wallgen
+./.preflight                     # общий гейт: rust + компиляция; python-стадия — только на стенде
+WALLGEN_GUI_RIG=1 ./.preflight   # полный гейт, включая GTK-тесты wallgen (только на стенде)
 wallfit fit -i photo.jpg         # -> wallfit.png
 wallfit fit -i photo.jpg --monitors layout.json --preview preview.png
 ```
+
+GTK-тесты `wallgen` поднимают настоящие окна, поэтому идут только при
+`WALLGEN_GUI_RIG=1`, а `.preflight` без этой переменной отказывает в python-стадии
+(`fail=1`). Стенд — DeskMini (доступ и путь копии — в памяти проекта); на машине владельца
+окна не поднимаются никогда.
 
 ## Конфигурация и секреты
 
