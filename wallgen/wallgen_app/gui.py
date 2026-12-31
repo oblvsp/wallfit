@@ -244,10 +244,22 @@ class WallGenApp(Gtk.Application):
         super().__init__(application_id="io.github.vsp.wallgen")
 
     def do_activate(self):
-        win = MainWindow(self)
-        self.add_window(win)
-        win.show_all()
-        win.refresh_all()
+        """Повторный запуск поднимает существующее окно, а не добавляет второе.
+
+        Приложение уникальное (`application_id`), так что второй запуск
+        `/usr/bin/wallgen-gui` не создаёт процесса, а будит уже висящий. Новый
+        `MainWindow` на каждую активацию означал два окна `WallStudio` на один
+        процесс и окно, которое нечем убить: приёмка 31.12.2026 оставила живое
+        на 7 ч 47 мин, потому что `kill` по pid запущенного процесса бил по
+        обёртке, вышедшей сразу после пробуждения основного инстанса.
+        """
+        win = next(iter(self.get_windows()), None)
+        if win is None:
+            win = MainWindow(self)
+            self.add_window(win)
+            win.show_all()
+            win.refresh_all()
+        win.present()
 
 
 def _pixbuf(path: Path, width: int, height: int):
