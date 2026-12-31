@@ -1,0 +1,131 @@
+.\" Исходник текста — вывод `wallgenctl --help` и `wallgenctl <команда> --help`
+.\" на собранной оболочке; стили — settings.ALL_STYLES.
+.TH WALLGENCTL 1 "декабрь 2026" "wallgen 0.1.0" "Пользовательские команды"
+.SH ИМЯ
+wallgenctl \- процедурные обои: генерация, библиотека, нарезка, установка фона
+.SH СИНТАКСИС
+.B wallgenctl
+.RI "\-h"
+.br
+.B wallgenctl
+.I команда
+.RI [ параметры ]
+.SH ОПИСАНИЕ
+CLI-оболочка пакета
+.IR wallgen :
+генерирует сюжеты движком, ведёт библиотеку, нарезает кадр под раскладку
+мониторов и ставит фон. Установка фона реализована для Cinnamon
+(.BR gsettings ,
+.IR spanned )
+и KDE Plasma (D-Bus
+.IR plasmashell ,
+.IR FillMode=Stretch ) ;
+на прочих рабочих столах генерация, библиотека и нарезка работают, а фон
+ставится средствами стола.
+.SH КОМАНДЫ
+.TP
+.B generate
+Сгенерировать обои.
+.RS
+.TP
+.BI "\-\-style " СТИЛЬ
+Один стиль или
+.IR all .
+.TP
+.BI "\-\-seed " ЧИСЛО
+Зерно генератора.
+.TP
+.B \-\-apply
+Сразу поставить на рабочий стол.
+.TP
+.BI "\-\-sheet " ФАЙЛ
+Собрать контактный лист в файл.
+.RE
+.TP
+.B list
+Список обоев библиотеки.
+.BI "\-\-kind " ТИП
+\-
+.IR all ,
+.IR modern ,
+.IR classic
+или
+.IR legacy .
+.TP
+.B apply
+.I путь
+\- поставить указанный файл обоев на рабочий стол.
+.TP
+.B tick
+Цикл ротации: генерация и смена. Без параметров; рассчитан на запуск по
+таймеру.
+.TP
+.B status
+Состояние: бэкенд стола, активный файл, библиотека.
+.B \-\-json
+\- то же машиночитаемо. Нужна живая X-сессия.
+.TP
+.B restore
+Вернуть исходный фон, снятый при первой установке.
+.TP
+.B prune
+почистить старые сгенерированные обои.
+.BI "\-\-keep " N
+\- сколько хранить.
+.TP
+.B sheet
+Контактный лист по библиотеке.
+.BI "\-\-out " ФАЙЛ
+\- куда положить.
+.TP
+.B bench
+Бюджет генерации: время и RSS по стилям. Без параметров.
+.SH СТИЛИ
+Двадцать: aurora, deepfield, orbit, gridhorizon, dune, rain, marble, mist,
+lattice, bokeh, ridge, ripple, mesh, strata, topo, prism, arcs, monolith,
+waves, zen.
+.SH ФАЙЛЫ
+.TP
+.I $XDG_CONFIG_HOME/wallgen-app/config.json
+настройки
+.TP
+.I $XDG_STATE_HOME/wallgen-app/state.json
+состояние и снимок исходного фона
+.TP
+.I $XDG_STATE_HOME/wallgen-app/lock
+блокировка на время генерации
+.TP
+.I $XDG_CACHE_HOME/wallgen-app/thumbs/
+миниатюры библиотеки
+.PP
+Каталог обоев \- подпапка WallGen в локализованной XDG-папке изображений
+(имя папки спрашивается у системы через user-dirs, а не зашито).
+.SH "ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ"
+.TP
+.B WALLFIT_BIN
+Путь к движку. Обёртка из пакета ставит
+.IR /usr/bin/wallfit .
+.TP
+.BR XDG_CONFIG_HOME , " " XDG_STATE_HOME , " " XDG_CACHE_HOME
+Префиксы настроек, состояния и кэша (по умолчанию
+.IR ~/.config ,
+.IR ~/.local/state ,
+.IR ~/.cache ) .
+.SH "ВОЗВРАЩАЕМЫЕ ЗНАЧЕНИЯ"
+0 \- успех; ненулевой код сопровождается сообщением в stderr. Команды,
+которым нужна живая сессия (
+.BR status ,
+.BR apply ,
+.BR restore )
+вне сеанса рабочего стола не выполняются.
+.SH ПРИМЕРЫ
+.nf
+wallgenctl status
+wallgenctl generate \-\-style aurora \-\-seed 7 \-\-apply
+wallgenctl list \-\-kind modern
+wallgenctl prune \-\-keep 12
+wallgenctl restore
+.fi
+.SH "СМ. ТАКЖЕ"
+.BR wallfit (1),
+.BR wallgen-gui (1)

@@ -63,7 +63,7 @@ EOF
     chmod 0755 "$stage/usr/bin/$name"
 done
 
-echo "== 3/5 ярлык, иконка, copyright"
+echo "== 3/5 ярлык, иконка, man, copyright"
 cat > "$stage/usr/share/applications/$PKG.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -81,6 +81,20 @@ EOF
 
 cp wallgen/wallgen_app/assets/wallgen-256.png \
    "$stage/usr/share/icons/hicolor/256x256/apps/$PKG.png"
+
+# man-страницы — в локализованный каталог `man/ru`: русские заголовки секций
+# иначе читаются как англоязычные, и lintian выдаёт неизвестные секции.
+mkdir -p "$stage/usr/share/man/ru/man1"
+for m in wallfit wallgenctl wallgen-gui; do
+    [ -f "packaging/man/$m.1" ] || { echo "нет man-источника packaging/man/$m.1" >&2; exit 1; }
+    gzip -9 -n < "packaging/man/$m.1" > "$stage/usr/share/man/ru/man1/$m.1.gz"
+done
+
+# Override только один и только на no-english-manual-page (см. комментарии в
+# самом файле): no-manual-page остаётся живым и ловит потерю man-страниц.
+[ -f packaging/lintian-overrides ] || { echo "нет packaging/lintian-overrides" >&2; exit 1; }
+mkdir -p "$stage/usr/share/lintian/overrides"
+install -m 0644 packaging/lintian-overrides "$stage/usr/share/lintian/overrides/$PKG"
 
 cat > "$stage/usr/share/doc/$PKG/copyright" <<EOF
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
@@ -141,6 +155,8 @@ $PKG ($VERSION) unstable; urgency=low
 
   * Единый пакет: движок wallfit (Rust) и оболочка wallgen (Python GTK3).
   * Векторный режим и зависимость от inkscape сняты 30.12.2026.
+  * man-страницы (ru) на wallfit, wallgenctl и wallgen-gui; lintian-override
+    ровно на no-english-manual-page, меток в пакете ноль.
 
  -- $MAINTAINER  $(date -R)
 EOF
@@ -160,7 +176,18 @@ dpkg-deb --info "$deb" | sed -n '1,20p'
 # slash давал 35 вместо 21 (записи вместе с 15 каталогами).
 dpkg-deb --contents "$deb" | awk '$6 ~ /^\.\/usr\// { if ($6 ~ /\/$/) d++; else f++ }
     END { printf "в /usr: файлов %d, каталогов %d\n", f, d }'
-lintian --tag-display-limit 0 "$deb" 2>&1 | tail -12 || true
+# Метки lintian — не хвост на просмотр, а проверка: ноль меток, иначе сборка
+# красная. До 31.12 здесь стоял `| tail -12 || true`, и предупреждения уходили
+# в лог, не влияя на rc: 3 × no-manual-page проходили как PASS.
+lint_log="$out/lintian.log"
+lintian --tag-display-limit 0 "$deb" > "$lint_log" 2>&1
+n_tags=$(grep -cE '^(W|E|I|P): ' "$lint_log" || true)
+if [ "${n_tags:-0}" != 0 ]; then
+    echo "lintian: $n_tags меток, полный вывод — $lint_log" >&2
+    grep -E '^(W|E|I|P): ' "$lint_log" >&2
+    exit 1
+fi
+echo "lintian: 0 меток (override: packaging/lintian-overrides, лог: $lint_log)"
 
 probe="$(mktemp -d)"
 trap 'rm -rf "$probe"' EXIT
@@ -173,6 +200,27 @@ PYTHONPATH="$probe/usr/lib/$PKG" WALLFIT_BIN="$probe/usr/bin/wallfit" \
 dpkg-deb --contents "$deb" > "$probe/contents.txt"
 grep -q 'usr/lib/wallgen/wallgen_app/cli.py' "$probe/contents.txt" &&
     echo "путь обёртки /usr/lib/$PKG есть в содержимом пакета"
+# man-страницы проверяются по собранному пакету: файл есть и рендерится без
+# предупреждений groff. Проверка «man лежит в пакете» без рендера была бы
+# ложным PASS: битый roff печатается мусором, а не ошибкой.
+for m in wallfit wallgenctl wallgen-gui; do
+    src="$stage/usr/share/man/ru/man1/$m.1.gz"
+    [ -f "$src" ] || { echo "man $m.1: НЕТ в пакете" >&2; exit 1; }
+    gunzip -c "$src" > "$probe/$m.1"
+    if ! MANWIDTH=80 man --warnings -l -E UTF-8 "$probe/$m.1" \
+            > "$probe/$m.txt" 2> "$probe/$m.err"; then
+        echo "man $m.1: рендер упал, см. $probe/$m.err" >&2
+        exit 1
+    fi
+    if [ -s "$probe/$m.err" ]; then
+        echo "man $m.1: предупреждения рендера:" >&2
+        cat "$probe/$m.err" >&2
+        exit 1
+    fi
+    printf 'man %s.1: рендерится, строк %s, самая длинная %s\n' "$m" \
+        "$(wc -l < "$probe/$m.txt")" \
+        "$(awk '{ if (length > m) m = length } END { print m+0 }' "$probe/$m.txt")"
+done
 # Движок из пакета на фикстуре раскладки: без X-сессии и без живого xrandr.
 # `| head -4` рвал канал: движок ловил SIGPIPE, скрипт с pipefail выходил rc=6
 # и финальные гейты (wallgenctl --help, status) не выполнялись вовсе.
